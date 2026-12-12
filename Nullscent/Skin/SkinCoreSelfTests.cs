@@ -41,6 +41,7 @@ namespace Nullscent.Skin
             TestStagePresentationNormalizationAndLayout();
             TestLongNoteBodyVisualRules();
             TestLegacyHoldMaskPreservesVisualCoordinates();
+            TestShortHeldTailUsesHeadJoinMask();
             TestLongNoteProjectionAcrossSv();
             TestLongNoteJudgementSurvivesOffscreenSv();
             TestSlowSvLookahead();
@@ -54,7 +55,31 @@ namespace Nullscent.Skin
             TestHitSoundSourcePrecedence();
             TestPairedHighResolutionLogicalSizing();
             TestTextureDownscalePreservesStraightAlphaEdges();
-            Console.WriteLine("[SkinTests] 41 deterministic skin checks passed.");
+            Console.WriteLine("[SkinTests] 42 deterministic skin checks passed.");
+        }
+
+        private static void TestShortHeldTailUsesHeadJoinMask()
+        {
+            foreach (bool down in new[] { true, false })
+            {
+                const int receptor = 500;
+                int Mirror(int y) => down ? y : 2 * receptor - y;
+                int cutoff = Nullscent.Rulesets.Mania.UI.Drawables.LongNoteRenderRules.GetHeldMaskBoundary(
+                    receptor, 100, 0, 0.5f, down);
+                Assert(cutoff == Mirror(450), "The held mask ends at the configured join under the head.");
+                var overlappedTail = new Microsoft.Xna.Framework.Rectangle(0, down ? 453 : Mirror(503), 100, 50);
+                Assert(!Nullscent.Rulesets.Mania.UI.Drawables.LongNoteRenderRules.TryClipTailToReceptor(
+                    overlappedTail, cutoff, down, 128, 64, down, out _, out _),
+                    "A tail entirely behind the held head's join must not bleed out beside its transparent corners.");
+                var crossingTail = new Microsoft.Xna.Framework.Rectangle(0, down ? 430 : Mirror(480), 100, 50);
+                Assert(Nullscent.Rulesets.Mania.UI.Drawables.LongNoteRenderRules.TryClipTailToReceptor(
+                    crossingTail, cutoff, down, 128, 64, down, out var visible, out var source)
+                    && visible.Height == 20 && source.Y == 38 && source.Height == 26,
+                    "A tail still approaching the held mask retains its original orientation and matching source rows.");
+                Assert(Nullscent.Rulesets.Mania.UI.Drawables.LongNoteRenderRules.GetHeldMaskBoundary(
+                    receptor, 100, 0, 0f, down) == receptor,
+                    "A configured edge join must retain the judgement line as the cutoff.");
+            }
         }
 
         private sealed class ProjectionProbe : Nullscent.Rulesets.Mania.UI.Drawables.DrawableLongNote

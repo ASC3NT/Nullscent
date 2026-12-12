@@ -168,7 +168,7 @@ namespace Nullscent
                     timelineSmoke.Run();
                     return;
                 }
-                if (args.Length is >= 5 and <= 8
+                if (args.Length is >= 5 and <= 9
                     && args[0] is "--skin-visual-at-ln-smoke" or "--skin-visual-at-ln-autocomplete-smoke"
                     && int.TryParse(args[2], out int atLnKeyCount)
                     && double.TryParse(args[4], System.Globalization.NumberStyles.Float,
@@ -177,6 +177,8 @@ namespace Nullscent
                     bool atLnDownScroll = args.Length < 6 || !args[5].Equals("up", StringComparison.OrdinalIgnoreCase);
                     int atLnWidth = args.Length >= 7 && int.TryParse(args[6], out int parsedAtLnWidth) ? parsedAtLnWidth : 1280;
                     int atLnHeight = args.Length >= 8 && int.TryParse(args[7], out int parsedAtLnHeight) ? parsedAtLnHeight : 720;
+                    double atLnSpeed = args.Length >= 9
+                        ? double.Parse(args[8], System.Globalization.CultureInfo.InvariantCulture) : 8;
                     string atLnOutputDirectory = Path.GetFullPath(args[3]);
                     Directory.CreateDirectory(atLnOutputDirectory);
                     using var atLnSmoke = new Skin.SkinVisualSmokeGame(args[1], atLnKeyCount,
@@ -184,7 +186,8 @@ namespace Nullscent
                         viewportWidth: atLnWidth, viewportHeight: atLnHeight,
                         atReleaseTimelineOutputDirectory: atLnOutputDirectory,
                         atReleaseTimelineDurationMs: atLnDuration,
-                        holdThroughAutoCompletion: args[0] == "--skin-visual-at-ln-autocomplete-smoke");
+                        holdThroughAutoCompletion: args[0] == "--skin-visual-at-ln-autocomplete-smoke",
+                        atReleaseScrollSpeed: atLnSpeed);
                     atLnSmoke.Run();
                     return;
                 }

@@ -170,6 +170,11 @@ namespace Nullscent.Rulesets.Mania.UI.Drawables
             ManiaHoldAssemblyDefinition assembly = resolvedMode?.Definition.HoldAssembly ?? ManiaHoldAssemblyDefinition.Default;
             int headOffset = (int)MathF.Round(headMetrics.OffsetY * layoutScale);
             int tailOffset = (int)MathF.Round(tailMetrics.OffsetY * layoutScale);
+            // Body and tail share the mask under the head. Clipping the tail at
+            // the hit line alone exposes it through the transparent head corners.
+            int heldMaskBoundary = tailMaskedAtReceptor
+                ? LongNoteRenderRules.GetHeldMaskBoundary(receptorY, headHeight, headOffset, assembly.HeadConnectionRatio, downScroll)
+                : receptorY;
             int chartHeadY = legacyMask && VisualHeadTime != _longNote.StartTime
                 ? CalculateYPosition(_longNote.StartTime, currentTime, scrollSpeed, receptorY, downScroll, screenHeight)
                 : rawHeadY;
@@ -182,13 +187,15 @@ namespace Nullscent.Rulesets.Mania.UI.Drawables
             int rawBodyBottomY = bodyBottomY;
 
             int? bodyMask = null;
-            if (legacyMask && (freezeHead || chartHeadY != headY))
+            if (tailMaskedAtReceptor)
+            {
+                bodyMask = heldMaskBoundary;
+            }
+            else if (legacyMask && chartHeadY != headY)
             {
                 int joinDepth = (int)MathF.Round(headHeight * assembly.HeadConnectionRatio);
                 int headJoin = headY + headOffset + bodyOffsetY + (downScroll ? -joinDepth : joinDepth);
-                bodyMask = freezeHead
-                    ? (downScroll ? Math.Min(receptorY, headJoin) : Math.Max(receptorY, headJoin))
-                    : headJoin;
+                bodyMask = headJoin;
             }
             else if (!legacyMask)
             {
@@ -381,7 +388,7 @@ namespace Nullscent.Rulesets.Mania.UI.Drawables
                         Rectangle destination = tailRect;
                         Rectangle source = new Rectangle(0, 0, tailFrame.Width, tailFrame.Height);
                         bool visible = !tailMaskedAtReceptor || LongNoteRenderRules.TryClipTailToReceptor(
-                            tailRect, receptorY, downScroll, tailFrame.Width, tailFrame.Height,
+                            tailRect, heldMaskBoundary, downScroll, tailFrame.Width, tailFrame.Height,
                             (effects & SpriteEffects.FlipVertically) != 0, out destination, out source);
                         if (visible)
                         {
@@ -406,7 +413,7 @@ namespace Nullscent.Rulesets.Mania.UI.Drawables
                         );
                         Rectangle destination = tailRect;
                         bool visible = !tailMaskedAtReceptor || LongNoteRenderRules.TryClipTailToReceptor(
-                            tailRect, receptorY, downScroll, pixel.Width, pixel.Height, false,
+                            tailRect, heldMaskBoundary, downScroll, pixel.Width, pixel.Height, false,
                             out destination, out _);
                         if (visible)
                         {
@@ -483,7 +490,8 @@ namespace Nullscent.Rulesets.Mania.UI.Drawables
                 bool bodyDrawn = bodyDebugRect.HasValue && bodyHeight > 0;
                 LongNoteRenderDiagnostics.LogFrame(_longNote, currentTime, downScroll, receptorY,
                     rawHeadY, headY, rawTailY, tailY, rawBodyTopY, rawBodyBottomY,
-                    clampedTopY, clampedBottomY, headY != rawHeadY, tailY != rawTailY, bodyDrawn, tailMaskedAtReceptor,
+                    clampedTopY, clampedBottomY, headY != rawHeadY, tailY != rawTailY, bodyDrawn,
+                    tailMaskedAtReceptor ? heldMaskBoundary : null,
                     columnIndex, IsJudged, traceFrame);
 
                 if (LongNoteRenderDiagnostics.DrawOutlines)

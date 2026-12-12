@@ -45,6 +45,13 @@ namespace Nullscent.Rulesets.Mania.UI.Drawables
         public static bool ShouldFreezeHead(LongNoteState state, bool heldContinuously, double time, double startTime) =>
             state == LongNoteState.Holding && heldContinuously && time >= startTime;
 
+        public static int GetHeldMaskBoundary(int receptorY, int headHeight, int headOffsetY, float connectionRatio, bool downScroll)
+        {
+            int depth = (int)MathF.Round(headHeight * NormalizeAnchorRatio(connectionRatio));
+            int join = receptorY + headOffsetY + (downScroll ? -depth : depth);
+            return downScroll ? Math.Min(receptorY, join) : Math.Max(receptorY, join);
+        }
+
         public static (int TopY, int BottomY) GetBodySpan(int headY, int tailY, int headHeight, int tailHeight,
             bool downScroll, float headConnectionRatio, float tailConnectionRatio)
         {

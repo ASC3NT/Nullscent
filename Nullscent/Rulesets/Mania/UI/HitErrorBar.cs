@@ -1,291 +1,244 @@
 #nullable enable
 
-using Microsoft.Xna.Framework;
-using Microsoft.Xna.Framework.Graphics;
-using Nullscent.Rulesets.Mania.Judgements;
-using Nullscent.UI;
 using System;
 using System.Collections.Generic;
-using System.Linq;
+using Microsoft.Xna.Framework;
+using Microsoft.Xna.Framework.Graphics;
+using Nullscent.Config;
+using Nullscent.Rulesets.Mania.Judgements;
+using Nullscent.UI;
 
 namespace Nullscent.Rulesets.Mania.UI
 {
     /// <summary>
-    /// Hit Error Bar (timing distribution visualization).
-    /// 
-    /// Shows:
-    /// - Visual representation of hit timing accuracy
-    /// - Early/late distribution
-    /// - Hit window boundaries
-    /// - Recent hit offsets
-    /// 
-    /// Similar to osu!mania's error meter.
+    /// Two views of the same signed timing samples. The display does not judge hits.
     /// </summary>
-    public class HitErrorBar
+    public sealed class HitErrorBar
     {
-        private readonly Queue<HitErrorEntry> _recentHits = new();
-        private readonly int _maxDisplayedHits = 50;
+        private const double ModernLifetime = 5100;
+        private const double LegacyLifetime = 10000;
+        private const double LegacyIdleFade = 500;
+        private const int ModernMarkerLimit = 50;
+        private const double PointerAnimationTime = 800;
 
-        // Visual settings
-        private readonly int _width;
-        private readonly int _height;
-        private readonly int _x;
-        private readonly int _y;
+        private static readonly HitResult[] ModernInnerBands =
+            { HitResult.Ok, HitResult.Good, HitResult.Great, HitResult.Perfect };
+        // Public Stable mania captures show three bands, not the five in
+        // Lazer's LegacyBarHitErrorMeter (ppy/osu#38535).
+        private static readonly HitResult[] LegacyBands = { HitResult.Meh, HitResult.Ok, HitResult.Great };
 
-        // Hit windows for reference lines
-        private readonly ManiaHitWindows _hitWindows;
+        private readonly Queue<Sample> _samples = new();
+        private readonly ManiaHitWindows _windows;
+        private readonly double _maxWindow;
+        private double _time = double.NegativeInfinity;
+        private double _lastHitTime = double.NegativeInfinity;
+        private Pointer _modernPointer;
+        private Pointer _legacyPointer;
 
-        // Display duration for each hit marker
-        private const double MARKER_LIFETIME = 2000; // 2 seconds
-
-        public HitErrorBar(int x, int y, int width, int height, ManiaHitWindows hitWindows)
+        public HitErrorBar(ManiaHitWindows windows)
         {
-            _x = x;
-            _y = y;
-            _width = width;
-            _height = height;
-            _hitWindows = hitWindows;
+            _windows = windows;
+            _maxWindow = Math.Max(1, windows.WindowFor(HitResult.Meh));
         }
 
-        /// <summary>
-        /// Record a hit for display.
-        /// </summary>
-        /// <param name="timeOffset">Hit offset in milliseconds (positive = late, negative = early)</param>
-        /// <param name="result">The judgement result</param>
-        /// <param name="currentTime">Current game time</param>
-        public void RecordHit(double timeOffset, HitResult result, double currentTime)
+        public void RecordHit(double offset, HitResult result)
         {
-            if (result == HitResult.None || result == HitResult.Miss)
+            if (result <= HitResult.Miss || result > HitResult.Perfect || !double.IsFinite(offset) || !double.IsFinite(_time))
                 return;
 
-            _recentHits.Enqueue(new HitErrorEntry
-            {
-                Offset = timeOffset,
-                Result = result,
-                Time = currentTime
-            });
-
-            // Limit stored hits
-            while (_recentHits.Count > _maxDisplayedHits)
-                _recentHits.Dequeue();
+            _samples.Enqueue(new Sample(NormalizeOffset(offset), result, _time));
+            _lastHitTime = _time;
+            _modernPointer = _modernPointer.MoveTo(offset, 0.1, _time, legacy: false);
+            _legacyPointer = _legacyPointer.MoveTo(NormalizeOffset(offset), 0.2, _time, legacy: true);
         }
 
-        /// <summary>
-        /// Update and remove expired hits.
-        /// </summary>
-        public void Update(double currentTime)
+        public void Update(double time)
         {
-            // Remove expired markers
-            while (_recentHits.Count > 0 && 
-                   currentTime - _recentHits.Peek().Time > MARKER_LIFETIME)
+            if (time < _time)
             {
-                _recentHits.Dequeue();
+                _samples.Clear();
+                _modernPointer = default;
+                _legacyPointer = default;
+                _lastHitTime = double.NegativeInfinity;
+            }
+
+            _time = time;
+            while (_samples.TryPeek(out Sample sample) && time - sample.Time >= LegacyLifetime)
+                _samples.Dequeue();
+        }
+
+        internal float NormalizeOffset(double offset) => (float)Math.Clamp(offset / _maxWindow, -1, 1);
+
+        internal float ModernAverage => NormalizeOffset(_modernPointer.PositionAt(_time, legacy: false));
+        internal float LegacyAverage => (float)_legacyPointer.PositionAt(_time, legacy: true);
+        internal int SampleCount => _samples.Count;
+        internal float LegacyVisibility => (float)Math.Clamp(1 - (_time - _lastHitTime - LegacyLifetime) / LegacyIdleFade, 0, 1);
+        internal float LegacyHalfWidth(float scale) => (float)_maxWindow * 0.8f * scale;
+
+        public void Draw(SpriteBatch batch, Texture2D pixel, TrueTypeFontRenderer? font, HitErrorBarStyle style)
+        {
+            Viewport viewport = batch.GraphicsDevice.Viewport;
+            // Draw using the current viewport, not the size at the start of the map.
+            float scale = Math.Clamp(viewport.Height / 768f, 0.55f, 2f);
+            if (style == HitErrorBarStyle.Legacy)
+            {
+                float visibility = LegacyVisibility;
+                if (visibility > 0)
+                    DrawLegacy(batch, pixel, viewport.Width, viewport.Height, scale, visibility);
+                return;
+            }
+
+            float y = viewport.Height / 2f;
+            DrawModern(batch, pixel, font, new Vector2(19 * scale, y), scale, 1);
+            DrawModern(batch, pixel, font, new Vector2(viewport.Width - 19 * scale, y), scale, -1);
+        }
+
+        private void DrawLegacy(SpriteBatch batch, Texture2D pixel, int width, int height, float scale, float visibility)
+        {
+            float halfWidth = Math.Min(width * 0.45f, LegacyHalfWidth(scale));
+            float x = width / 2f;
+            float barHeight = 19 * scale;
+            float y = height - barHeight / 2;
+            batch.Begin();
+            Fill(batch, pixel, x, y, 2 * halfWidth, barHeight, Color.Black * (0.6f * visibility));
+            foreach (HitResult band in LegacyBands)
+                Fill(batch, pixel, x, y, 2 * halfWidth * NormalizeOffset(_windows.WindowFor(band)), 5 * scale,
+                    LegacyColour(band) * visibility);
+            Fill(batch, pixel, x, y, 2 * scale, barHeight, Color.White * visibility);
+            batch.End();
+
+            batch.Begin(SpriteSortMode.Deferred, BlendState.Additive);
+            foreach (Sample sample in _samples)
+            {
+                float alpha = (float)(1 - (_time - sample.Time) / LegacyLifetime) * 0.4f * visibility;
+                // Keep ticks readable regardless of the width of the timing window.
+                Fill(batch, pixel, x + sample.Position * halfWidth, y, 3, barHeight, Additive(LegacyColour(sample.Result), alpha));
+            }
+            batch.End();
+
+            batch.Begin();
+            float arrowX = x + LegacyAverage * halfWidth;
+            int arrowHeight = Math.Max(1, (int)MathF.Round(5 * scale));
+            // Down-pointing tip meets the top of the bar.
+            for (int row = 0; row < arrowHeight; row++)
+            {
+                Fill(batch, pixel, arrowX, height - barHeight - arrowHeight + row + 0.5f,
+                    Math.Max(1, 10 * scale * (1 - (float)row / arrowHeight)), 1, Color.White * visibility);
+            }
+            batch.End();
+        }
+
+        private void DrawModern(SpriteBatch batch, Texture2D pixel, TrueTypeFontRenderer? font, Vector2 centre, float scale, int inward)
+        {
+            float halfHeight = 100 * scale;
+            batch.Begin();
+            // Fade only the outer ends of the guide; inner bands can cover it.
+            const int fadeSteps = 12;
+            Color outer = ModernColour(HitResult.Meh);
+            for (int step = 0; step < fadeSteps; step++)
+            {
+                float from = 0.8f + 0.2f * step / fadeSteps;
+                float to = 0.8f + 0.2f * (step + 1) / fadeSteps;
+                float offset = halfHeight * (from + to) / 2;
+                float length = halfHeight * (to - from);
+                Color colour = outer * (1 - (step + 0.5f) / fadeSteps);
+                Fill(batch, pixel, centre.X, centre.Y - offset, 2 * scale, length, colour);
+                Fill(batch, pixel, centre.X, centre.Y + offset, 2 * scale, length, colour);
+            }
+            Fill(batch, pixel, centre.X, centre.Y, 2 * scale, 1.6f * halfHeight, outer);
+            foreach (HitResult band in ModernInnerBands)
+                Fill(batch, pixel, centre.X, centre.Y, 2 * scale, 2 * halfHeight * NormalizeOffset(_windows.WindowFor(band)), ModernColour(band));
+
+            if (font != null)
+            {
+                font.SetFontSize(Math.Max(9, (int)(12 * scale)));
+                float labelX = centre.X + inward * 7 * scale;
+                font.DrawTextCentered("Early", new Vector2(labelX, centre.Y - halfHeight - 11 * scale), Color.White * 0.8f);
+                font.DrawTextCentered("Late", new Vector2(labelX, centre.Y + halfHeight + 11 * scale), Color.White * 0.8f);
+            }
+            batch.End();
+
+            batch.Begin(SpriteSortMode.Deferred, BlendState.Additive);
+            int index = 0;
+            foreach (Sample sample in _samples)
+            {
+                double age = _time - sample.Time;
+                if (index++ < _samples.Count - ModernMarkerLimit || age >= ModernLifetime)
+                    continue;
+
+                float grow = 1 - MathF.Pow(1 - (float)Math.Min(age / 100, 1), 5);
+                float fade = (float)Math.Clamp((age - 100) / (ModernLifetime - 100), 0, 1);
+                Fill(batch, pixel, centre.X, centre.Y + sample.Position * halfHeight,
+                    14 * scale * grow * (1 - MathF.Pow(fade, 5)), 4 * scale,
+                    Additive(ModernColour(sample.Result), 0.6f * grow * (1 - fade)));
+            }
+            batch.End();
+
+            batch.Begin();
+            Color centreColour = ModernColour(HitResult.Perfect);
+            Disc(batch, pixel, centre, 4 * scale, centreColour);
+            Disc(batch, pixel, centre, 2 * scale, Color.Lerp(centreColour, Color.Black, 0.35f));
+
+            float y = centre.Y + ModernAverage * halfHeight;
+            var tip = new Vector2(centre.X - inward * 6 * scale, y);
+            float baseX = tip.X - inward * 4 * scale;
+            Line(batch, pixel, new Vector2(baseX, y - 3 * scale), tip, 1.8f * scale, Color.White);
+            Line(batch, pixel, tip, new Vector2(baseX, y + 3 * scale), 1.8f * scale, Color.White);
+            batch.End();
+        }
+
+        private static void Fill(SpriteBatch batch, Texture2D pixel, float x, float y, float width, float height, Color color)
+        {
+            batch.Draw(pixel, new Vector2(x, y), null, color, 0, new Vector2(0.5f), new Vector2(width, height), SpriteEffects.None, 0);
+        }
+
+        private static void Disc(SpriteBatch batch, Texture2D pixel, Vector2 centre, float radius, Color color)
+        {
+            for (float row = -MathF.Floor(radius); row < radius; row++)
+            {
+                float dy = row + 0.5f;
+                float width = 2 * MathF.Sqrt(Math.Max(0, radius * radius - dy * dy));
+                Fill(batch, pixel, centre.X, centre.Y + dy, width, 1, color);
             }
         }
 
-        /// <summary>
-        /// Draw the error bar.
-        /// </summary>
-        public void Draw(SpriteBatch spriteBatch, Texture2D pixel, double currentTime, TrueTypeFontRenderer? fontRenderer = null)
+        private static void Line(SpriteBatch batch, Texture2D pixel, Vector2 start, Vector2 end, float thickness, Color color)
         {
-            // Draw background
-            var bgRect = new Rectangle(_x, _y, _width, _height);
-            spriteBatch.Draw(pixel, bgRect, new Color(0, 0, 0, 180));
+            Vector2 direction = end - start;
+            batch.Draw(pixel, start, null, color, MathF.Atan2(direction.Y, direction.X), new Vector2(0, 0.5f),
+                new Vector2(direction.Length(), thickness), SpriteEffects.None, 0);
+        }
 
-            // Draw hit window boundaries as colored segments
-            DrawWindowBoundaries(spriteBatch, pixel);
+        private static Color Additive(Color color, float alpha) => new(color.R, color.G, color.B, (byte)(255 * alpha));
 
-            // Draw center line (perfect timing)
-            int centerX = _x + _width / 2;
-            var centerLine = new Rectangle(centerX - 1, _y, 2, _height);
-            spriteBatch.Draw(pixel, centerLine, Color.White * 0.8f);
+        internal static Color LegacyColour(HitResult result) => result switch
+        {
+            >= HitResult.Great => new Color(50, 188, 231),
+            >= HitResult.Ok => new Color(87, 227, 19),
+            _ => new Color(218, 174, 70)
+        };
 
-            // Draw hit markers
-            foreach (var hit in _recentHits)
+        private static Color ModernColour(HitResult result) => result switch
+        {
+            HitResult.Perfect => new Color(159, 237, 251),
+            HitResult.Great => new Color(97, 192, 251),
+            HitResult.Good => new Color(177, 223, 101),
+            HitResult.Ok => new Color(128, 179, 61),
+            _ => new Color(251, 199, 78)
+        };
+
+        private readonly record struct Sample(float Position, HitResult Result, double Time);
+
+        private readonly record struct Pointer(double From, double Target, double StartTime)
+        {
+            public Pointer MoveTo(double value, double weight, double time, bool legacy) =>
+                new(PositionAt(time, legacy), Target + (value - Target) * weight, time);
+
+            public double PositionAt(double time, bool legacy)
             {
-                DrawHitMarker(spriteBatch, pixel, hit, currentTime);
+                double remaining = 1 - Math.Clamp((time - StartTime) / PointerAnimationTime, 0, 1);
+                return Target + (From - Target) * Math.Pow(remaining, legacy ? 2 : 5);
             }
-
-            // Draw average offset indicator if there are recent hits
-            if (_recentHits.Count > 0)
-            {
-                double maxWindow = _hitWindows.WindowFor(HitResult.Meh);
-                if (maxWindow <= 0) maxWindow = 200.0;
-
-                double avgOffset = _recentHits.Average(h => h.Offset);
-                double ratio = Math.Clamp(avgOffset / maxWindow, -1.0, 1.0);
-                int offsetX = (int)(ratio * (_width / 2));
-                int avgX = centerX + offsetX;
-
-                // Draw average indicator (thick white tick extending slightly)
-                var avgRect = new Rectangle(avgX - 2, _y - 2, 4, _height + 4);
-                spriteBatch.Draw(pixel, avgRect, Color.White * 0.9f);
-            }
-
-            // Draw early/late labels
-            if (fontRenderer != null)
-            {
-                DrawLabels(spriteBatch, fontRenderer);
-            }
-        }
-
-        private void DrawWindowBoundaries(SpriteBatch spriteBatch, Texture2D pixel)
-        {
-            int centerX = _x + _width / 2;
-            double maxWindow = _hitWindows.WindowFor(HitResult.Meh);
-            if (maxWindow <= 0) maxWindow = 200.0;
-
-            // Ordenados desde el más grande (Meh) al más pequeño (Perfect)
-            var results = new[] { HitResult.Meh, HitResult.Ok, HitResult.Good, HitResult.Great, HitResult.Perfect };
-            var colors = new[]
-            {
-                new Color(60, 60, 60, 180),     // Meh (Dark Grey)
-                new Color(200, 100, 0, 180),    // Ok (Orange)
-                new Color(200, 200, 0, 180),    // Good (Yellow)
-                new Color(0, 180, 0, 180),      // Great (Green)
-                new Color(0, 150, 255, 180)     // Perfect (Cyan)
-            };
-
-            for (int i = 0; i < results.Length; i++)
-            {
-                double window = _hitWindows.WindowFor(results[i]);
-                if (window <= 0) continue;
-
-                // Para el segmento, el límite interno es la ventana de la siguiente prioridad (más pequeña)
-                double innerWindow = (i + 1 < results.Length) ? _hitWindows.WindowFor(results[i + 1]) : 0.0;
-
-                double ratioOuter = window / maxWindow;
-                double ratioInner = innerWindow / maxWindow;
-
-                int outerHalfWidth = (int)(ratioOuter * (_width / 2));
-                int innerHalfWidth = (int)(ratioInner * (_width / 2));
-
-                if (innerWindow > 0)
-                {
-                    // Dibujar el segmento izquierdo
-                    var leftRect = new Rectangle(centerX - outerHalfWidth, _y, outerHalfWidth - innerHalfWidth, _height);
-                    spriteBatch.Draw(pixel, leftRect, colors[i]);
-
-                    // Dibujar el segmento derecho
-                    var rightRect = new Rectangle(centerX + innerHalfWidth, _y, outerHalfWidth - innerHalfWidth, _height);
-                    spriteBatch.Draw(pixel, rightRect, colors[i]);
-                }
-                else
-                {
-                    // Para el elemento central (Perfect), dibujamos el bloque completo
-                    var centerRect = new Rectangle(centerX - outerHalfWidth, _y, outerHalfWidth * 2, _height);
-                    spriteBatch.Draw(pixel, centerRect, colors[i]);
-                }
-            }
-        }
-
-        private void DrawHitMarker(SpriteBatch spriteBatch, Texture2D pixel, HitErrorEntry hit, double currentTime)
-        {
-            double age = currentTime - hit.Time;
-            float alpha = (float)(1.0 - (age / MARKER_LIFETIME));
-
-            if (alpha <= 0) return;
-
-            int centerX = _x + _width / 2;
-            double maxWindow = _hitWindows.WindowFor(HitResult.Meh);
-            if (maxWindow <= 0) maxWindow = 200.0;
-
-            // Calculate position based on offset
-            double ratio = Math.Clamp(hit.Offset / maxWindow, -1.0, 1.0);
-            int offsetX = (int)(ratio * (_width / 2));
-            int markerX = centerX + offsetX;
-
-            // Draw marker as a vertical tick
-            Color markerColor = GetColorForResult(hit.Result) * alpha;
-            int tickWidth = 2;
-            var markerRect = new Rectangle(
-                markerX - tickWidth / 2,
-                _y,
-                tickWidth,
-                _height
-            );
-
-            spriteBatch.Draw(pixel, markerRect, markerColor);
-        }
-
-        private void DrawLabels(SpriteBatch spriteBatch, TrueTypeFontRenderer fontRenderer)
-        {
-            fontRenderer.SetFontSize(12);
-            // Draw "Early" on the left
-            fontRenderer.DrawTextRight("Early", _x - 8, _y + (_height - 12) / 2, Color.White * 0.7f, 1.0f);
-            // Draw "Late" on the right
-            fontRenderer.DrawText("Late", _x + _width + 8, _y + (_height - 12) / 2, Color.White * 0.7f, 1.0f);
-        }
-
-        private Color GetColorForResult(HitResult result)
-        {
-            return result switch
-            {
-                HitResult.Perfect => new Color(84, 200, 255),  // Cyan
-                HitResult.Great => new Color(100, 255, 100),    // Green
-                HitResult.Good => new Color(255, 255, 100),     // Yellow
-                HitResult.Ok => new Color(255, 150, 50),        // Orange
-                HitResult.Meh => new Color(180, 100, 255),      // Purple
-                _ => Color.Gray
-            };
-        }
-
-        /// <summary>
-        /// Get statistics about recent hits.
-        /// </summary>
-        public HitErrorStats GetStats()
-        {
-            if (_recentHits.Count == 0)
-                return new HitErrorStats();
-
-            var offsets = _recentHits.Select(h => h.Offset).ToList();
-
-            return new HitErrorStats
-            {
-                AverageOffset = offsets.Average(),
-                StandardDeviation = CalculateStdDev(offsets),
-                EarlyHits = offsets.Count(o => o < 0),
-                LateHits = offsets.Count(o => o > 0),
-                PerfectHits = offsets.Count(o => Math.Abs(o) <= _hitWindows.WindowFor(HitResult.Perfect))
-            };
-        }
-
-        private double CalculateStdDev(List<double> values)
-        {
-            if (values.Count == 0) return 0;
-
-            double average = values.Average();
-            double sumOfSquares = values.Sum(v => Math.Pow(v - average, 2));
-            return Math.Sqrt(sumOfSquares / values.Count);
-        }
-
-        private class HitErrorEntry
-        {
-            public double Offset { get; set; }
-            public HitResult Result { get; set; }
-            public double Time { get; set; }
-        }
-    }
-
-    /// <summary>
-    /// Statistics about hit timing accuracy.
-    /// </summary>
-    public class HitErrorStats
-    {
-        public double AverageOffset { get; set; }
-        public double StandardDeviation { get; set; }
-        public int EarlyHits { get; set; }
-        public int LateHits { get; set; }
-        public int PerfectHits { get; set; }
-
-        public string GetTimingBias()
-        {
-            if (Math.Abs(AverageOffset) < 1.0)
-                return "Perfect";
-            else if (AverageOffset < 0)
-                return "Early";
-            else
-                return "Late";
         }
     }
 }

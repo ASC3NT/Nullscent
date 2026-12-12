@@ -456,8 +456,8 @@ namespace Nullscent.Skin
                                 key => source.HitImages.TryGetValue(key, out string? custom)
                                     ? custom : $"mania-{key.ToLowerInvariant()}"),
                         StringComparer.OrdinalIgnoreCase),
-                    LightingNoteAsset = source.LightingN,
-                    LightingHoldAsset = source.LightingL
+                    LightingNoteAsset = source.LightingN ?? "lightingN",
+                    LightingHoldAsset = source.LightingL ?? "lightingL"
                 };
             }
 

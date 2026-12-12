@@ -1102,7 +1102,7 @@ namespace Nullscent.Rulesets.Mania.UI
                 ResolvedManiaKeymode? resolvedMode = _skinManager?.GetResolvedKeymode(_totalColumnCount);
                 Texture2D? stageLight = resolvedMode != null && resolvedMode.StageAssets.TryGetValue("light", out ResolvedSkinAnimation? stageLightAnimation)
                     ? stageLightAnimation.FrameAt(currentTime) : null;
-                if (stageLight != null)
+                if (stageLight != null && !_skinManager!.IsIntentionalBlank(stageLight))
                 {
                     Color lightTint = Color.White;
                     var customLightColor = _skinManager?.GetStageLightColour(_totalColumnCount, _index);
@@ -1240,6 +1240,12 @@ namespace Nullscent.Rulesets.Mania.UI
             ResolvedManiaLane? resolvedLane = resolvedMode != null && _index >= 0 && _index < resolvedMode.Lanes.Count
                 ? resolvedMode.Lanes[_index] : null;
             ResolvedSkinAnimation? skinnedExplosion = resolvedLane?.NoteLighting;
+            // An absent optional effect in a resolved legacy lane must not turn
+            // into a procedural glow. The geometric fallback is for other modes.
+            if (skinnedExplosion?.FirstFrame is { } lightFrame
+                ? _skinManager!.IsIntentionalBlank(lightFrame)
+                : resolvedMode?.Provider == SkinProviderKind.OsuLegacy)
+                return;
             bool flipLightingHorizontally = resolvedMode != null
                 && ManiaSkinRules.ShouldFlipLightingHorizontally(resolvedMode.Definition, downScroll);
             int explosionCount = _explosions.Count;
@@ -1276,7 +1282,7 @@ namespace Nullscent.Rulesets.Mania.UI
             ResolvedSkinAnimation? lightingAnimation = lane?.HoldLighting;
             Texture2D? lightingTexture = lightingAnimation?.FrameAt(_holdLightingTimeline.GetAnimationElapsedMs(currentTime));
             bool isLightingEnabled = _skinManager?.IsLightingEnabled(_totalColumnCount) ?? true;
-            if (lightingTexture == null || !isLightingEnabled) return;
+            if (lightingTexture == null || !isLightingEnabled || _skinManager!.IsIntentionalBlank(lightingTexture)) return;
 
             float alpha = _holdLightingTimeline.GetAlpha(currentTime, _isHolding);
             Vector2 logicalSize = _skinManager!.GetLogicalSize(lightingTexture);

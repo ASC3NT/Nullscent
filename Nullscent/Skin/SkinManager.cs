@@ -537,6 +537,7 @@ namespace Nullscent.Skin
                 profile = _internalDefinition.Keymodes.TryGetValue(keyCount, out var fallback)
                     ? fallback : CreateFallbackMode(keyCount);
             ManiaSkinDefinition sourceDefinition = internalOnly ? _internalDefinition : _currentDefinition;
+            bool legacyLightingIsOptional = sourceDefinition.Provider == SkinProviderKind.OsuLegacy;
             int generalAnimationFramerate = sourceDefinition.AnimationFramerate ?? -1;
             ManiaKeymodeDefinition internalProfile = GetInternalProfile(keyCount);
 
@@ -585,9 +586,11 @@ namespace Nullscent.Skin
                 // LightFramePerSecond belongs to StageLight. Note/hold lighting
                 // uses its normalized timing policy, separate from General.
                 var noteLight = ResolveAnimationCascade("note lighting", 60, internalOnly,
-                    new[] { lightAsset }, new[] { internalProfile.LightingNoteAsset }, profile.NoteLightingTiming);
+                    new[] { lightAsset }, legacyLightingIsOptional ? Array.Empty<string?>() : new[] { internalProfile.LightingNoteAsset },
+                    profile.NoteLightingTiming);
                 var holdLight = ResolveAnimationCascade("hold lighting", 60, internalOnly,
-                    new[] { holdLightAsset }, new[] { internalProfile.LightingHoldAsset }, profile.HoldLightingTiming);
+                    new[] { holdLightAsset }, legacyLightingIsOptional ? Array.Empty<string?>() : new[] { internalProfile.LightingHoldAsset },
+                    profile.HoldLightingTiming);
                 lanes.Add(new ResolvedManiaLane(lane, note, receptor, pressed, head, body, tail, noteLight, holdLight));
             }
 
@@ -598,8 +601,10 @@ namespace Nullscent.Skin
                 internalProfile.StageAssets.TryGetValue(part, out string? internalName);
                 int frameRate = part.Equals("light", StringComparison.OrdinalIgnoreCase)
                     ? profile.LightFramesPerSecond : generalAnimationFramerate;
+                var fallbackNames = legacyLightingIsOptional && part == "light"
+                    ? Array.Empty<string?>() : new[] { internalName };
                 ResolvedSkinAnimation? animation = ResolveAnimationCascade($"stage {part}", frameRate, internalOnly,
-                    new[] { configured }, new[] { internalName }, animated: !profile.StageAssetAnimations.TryGetValue(part, out bool animate) || animate);
+                    new[] { configured }, fallbackNames, animated: !profile.StageAssetAnimations.TryGetValue(part, out bool animate) || animate);
                 if (animation != null) stage[part] = animation;
             }
 
@@ -615,7 +620,7 @@ namespace Nullscent.Skin
                 if (animation != null) judgements[suffix] = animation;
             }
 
-            var result = new ResolvedManiaKeymode(profile, lanes, stage, judgements);
+            var result = new ResolvedManiaKeymode(profile, lanes, stage, judgements, sourceDefinition.Provider);
             _resolvedKeymodes[keyCount] = result;
             return result;
         }

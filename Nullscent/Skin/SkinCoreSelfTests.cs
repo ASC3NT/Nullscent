@@ -47,6 +47,7 @@ namespace Nullscent.Skin
             TestSlowSvLookahead();
             TestAutoplayAcrossSvAndAdjacentHolds();
             TestLegacyColourLightIsStageOnly();
+            TestLegacyOptionalLightingDefaults();
             TestLegacyHoldColourSuffixIsNotMisrepresentedAsSupported();
             TestLegacyAnimationRateSemantics();
             TestAnimationTimingResolution();
@@ -55,7 +56,20 @@ namespace Nullscent.Skin
             TestHitSoundSourcePrecedence();
             TestPairedHighResolutionLogicalSizing();
             TestTextureDownscalePreservesStraightAlphaEdges();
-            Console.WriteLine("[SkinTests] 42 deterministic skin checks passed.");
+            Console.WriteLine("[SkinTests] 43 deterministic skin checks passed.");
+        }
+
+        private static void TestLegacyOptionalLightingDefaults()
+        {
+            var config = new SkinConfig { HasSkinIni = true };
+            config.ManiaConfigs[4] = new ManiaKeyConfig { LightingL = "null", StageLight = "stage-light" };
+            var mode = LegacyManiaSkinAdapter.Decode(config).Keymodes[4];
+            Assert(mode.LightingNoteAsset == "lightingN" && mode.LightingHoldAsset == "null"
+                && mode.StageAssets["light"] == "stage-light",
+                "Omitted lighting uses the active skin's conventional filename; configured paths stay intact.");
+            Assert(!SkinCatalog.ReferencedImages(mode, includeOptionalLighting: false)
+                    .Any(name => name is "lightingN" or "null" or "stage-light"),
+                "Optional legacy lighting must not be declared a missing required component.");
         }
 
         private static void TestShortHeldTailUsesHeadJoinMask()

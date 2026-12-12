@@ -49,6 +49,7 @@ namespace Nullscent.Gameplay
         private HitErrorBar? _hitErrorBar;
         private LoadingScreen? _loadingScreen;
         private GameplayClock? _gameplayClock;
+        private ManiaAutoplay? _autoplay;
 
         // Recurso optimizado para primitivas 2D
         private Texture2D? _whitePixel;
@@ -116,6 +117,8 @@ namespace Nullscent.Gameplay
             _maniaBeatmap = converter.Convert();
 
             ApplyMods();
+            if (_activeMods.Any(m => m is ManiaModAutoplay))
+                _autoplay = new ManiaAutoplay(_maniaBeatmap.HitObjects, _maniaBeatmap.KeyCount);
 
             // Configurar procesador de puntuaciones (Soporte ScoreV2 activo para LNs)
             int totalNotes = _maniaBeatmap.Notes.Count();
@@ -400,9 +403,9 @@ namespace Nullscent.Gameplay
                 return;
             }
 
-            if (_activeMods.Any(m => m is Nullscent.Rulesets.Mania.Mods.ManiaModAutoplay))
+            if (_autoplay != null)
             {
-                UpdateAutoplay();
+                _autoplay.Advance(_currentTime, HandleAutoplayInput);
             }
             else
             {
@@ -605,49 +608,13 @@ namespace Nullscent.Gameplay
             _stateManager.ChangeState(GameState.SongSelect, songSelect);
         }
 
-        private void UpdateAutoplay()
+        private void HandleAutoplayInput(int column, double time, bool pressed)
         {
-            if (_playfield == null || _scoreProcessor == null || _maniaBeatmap == null) return;
-            
-            bool[] shouldPressColumn = new bool[_playfield.Columns.Count];
-            
-            foreach (var hitObject in _maniaBeatmap.HitObjects)
-            {
-                int col = hitObject.Column;
-                if (col < 0 || col >= shouldPressColumn.Length) continue;
-                
-                if (hitObject is Nullscent.Rulesets.Mania.Objects.HoldNote ln)
-                {
-                    // Se mantiene presionado durante toda la nota larga
-                    if (_currentTime >= ln.StartTime && _currentTime <= ln.EndTime)
-                    {
-                        shouldPressColumn[col] = true;
-                    }
-                }
-                else
-                {
-                    // Nota normal se presiona por un periodo corto
-                    if (_currentTime >= hitObject.StartTime && _currentTime < hitObject.StartTime + 80.0)
-                    {
-                        shouldPressColumn[col] = true;
-                    }
-                }
-            }
-            
-            for (int col = 0; col < shouldPressColumn.Length; col++)
-            {
-                bool isPressedNow = shouldPressColumn[col];
-                bool wasPressedBefore = _playfield.Columns[col].IsPressed;
-                
-                if (isPressedNow && !wasPressedBefore)
-                {
-                    _playfield.HandleKeyPress(col, _currentTime, _scoreProcessor);
-                }
-                else if (!isPressedNow && wasPressedBefore)
-                {
-                    _playfield.HandleKeyRelease(col, _currentTime, _scoreProcessor);
-                }
-            }
+            if (_playfield == null || _scoreProcessor == null) return;
+            if (pressed)
+                _playfield.HandleKeyPress(column, time, _scoreProcessor);
+            else
+                _playfield.HandleKeyRelease(column, time, _scoreProcessor);
         }
 
         private void HandleFail()

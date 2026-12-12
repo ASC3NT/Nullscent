@@ -42,6 +42,7 @@ namespace Nullscent.Skin
             TestLongNoteBodyVisualRules();
             TestLongNoteJudgementSurvivesOffscreenSv();
             TestSlowSvLookahead();
+            TestAutoplayAcrossSvAndAdjacentHolds();
             TestLegacyColourLightIsStageOnly();
             TestLegacyHoldColourSuffixIsNotMisrepresentedAsSupported();
             TestLegacyAnimationRateSemantics();
@@ -51,7 +52,38 @@ namespace Nullscent.Skin
             TestHitSoundSourcePrecedence();
             TestPairedHighResolutionLogicalSizing();
             TestTextureDownscalePreservesStraightAlphaEdges();
-            Console.WriteLine("[SkinTests] 38 deterministic skin checks passed.");
+            Console.WriteLine("[SkinTests] 39 deterministic skin checks passed.");
+        }
+
+        private static void TestAutoplayAcrossSvAndAdjacentHolds()
+        {
+            using var pressure = new Nullscent.Rulesets.Mania.UI.Column(0, 0, 50, 720, null!, 5, isScoreV2: true);
+            pressure.Beatmap = new Nullscent.Beatmap.Beatmap();
+            pressure.Beatmap.TimingPoints.Add(new Nullscent.Beatmap.TimingPoint { Offset = 0, Uninherited = true, BeatLength = 500 });
+            pressure.Beatmap.TimingPoints.Add(new Nullscent.Beatmap.TimingPoint { Offset = 1050, BeatLength = -1 });
+            var first = new Nullscent.Rulesets.Mania.Objects.LongNote(1000, 1100, 0);
+            var second = new Nullscent.Rulesets.Mania.Objects.LongNote(1100, 1130, 0);
+            pressure.AddHitObject(first);
+            pressure.AddHitObject(second);
+            var score = new Nullscent.Rulesets.Mania.Scoring.ManiaScoreProcessor(0, 2, 5, false, new(), isScoreV2: true);
+            var autoplay = new Nullscent.Gameplay.ManiaAutoplay(new[]
+            {
+                new Nullscent.Rulesets.Mania.Objects.HoldNote { StartTime = 1000, EndTime = 1100 },
+                new Nullscent.Rulesets.Mania.Objects.HoldNote { StartTime = 1100, EndTime = 1130 }
+            }, 4);
+            void Send(int column, double time, bool pressed)
+            {
+                if (pressed) pressure.OnKeyPress(time, score);
+                else pressure.OnKeyRelease(time, score);
+            }
+            foreach (double frame in new[] { 1005d, 1070d, 1140d, 1600d, 1600d })
+            {
+                autoplay.Advance(frame, Send);
+                pressure.Update(frame, score, 42, 0.8f, true, 600, 0, 720);
+            }
+            Assert(first.IsFullyJudged && second.IsFullyJudged && !pressure.IsPressed
+                && score.TotalJudgements == 4 && score.Score == 1_000_000,
+                "Adjacent holds and skipped frames must still produce four exact chart-time judgments through the gameplay column.");
         }
 
         private static void TestSlowSvLookahead()

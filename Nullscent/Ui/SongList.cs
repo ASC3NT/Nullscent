@@ -3,6 +3,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using Nullscent.Rulesets.Mania.Difficulty;
 
 namespace Nullscent.UI
 {
@@ -82,9 +83,8 @@ namespace Nullscent.UI
         private string? _creatorLower;
         public string CreatorLower => _creatorLower ??= Creator.ToLowerInvariant();
 
-        // Caché de la estrella máxima para no re-calcular con LINQ Max() cada frame
-        private double? _maxStars;
-        public double MaxStars => _maxStars ??= (Difficulties.Count > 0 ? Difficulties.Max(d => d.StarRating) : 0.0);
+        public double? MaxStarsAt(double rate)
+            => Difficulties.Max(difficulty => difficulty.StarRatings?.AtRate(rate));
     }
 
     public class BeatmapDifficulty
@@ -149,30 +149,7 @@ namespace Nullscent.UI
         /// </summary>
         public int PreviewTime { get; set; } = -1;
 
-        // Caché de Star Rating para evitar Math.Pow recurrentes en cada frame
-        private double? _cachedStarRating;
-
-        /// <summary>
-        /// Estimación de dificultad en estrellas (Star Rating ★).
-        /// </summary>
-        public double StarRating
-        {
-            get
-            {
-                if (_cachedStarRating.HasValue) return _cachedStarRating.Value;
-                if (Length <= 0 || ObjectCount <= 0) return 0.0;
-                double seconds = Length / 1000.0;
-                double density = ObjectCount / seconds;
-
-                // Power-based scaling for realistic star ratings (curves fitted to osu!mania standards)
-                double stars = Math.Pow(density, 0.65) * 0.65 
-                    * Math.Pow(BPM / 150.0, 0.4) 
-                    * Math.Pow(4.0 / KeyCount, 0.3);
-
-                _cachedStarRating = Math.Round(Math.Clamp(stars, 0.5, 10.0), 2);
-                return _cachedStarRating.Value;
-            }
-        }
+        public ManiaStarRatings? StarRatings { get; init; }
     }
 
     /// <summary>

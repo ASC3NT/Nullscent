@@ -1,7 +1,9 @@
 #nullable enable
 
 using Nullscent.Beatmap;
+using Nullscent.Rulesets.Mania.Difficulty;
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -15,6 +17,12 @@ namespace Nullscent.UI
     /// </summary>
     public static class BeatmapScanner
     {
+        private sealed record CachedRatings(string Hash, ManiaStarRatings? Stars);
+
+        // Scans can overlap when returning from gameplay or importing songs.
+        private static readonly ConcurrentDictionary<string, CachedRatings> RatingCache
+            = new(StringComparer.OrdinalIgnoreCase);
+
         /// <summary>
         /// Escanea un directorio de forma asíncrona y retorna lista de beatmap sets.
         /// </summary>
@@ -51,19 +59,22 @@ namespace Nullscent.UI
                 return new List<BeatmapSet>();
 
             // Parsear metadatos de cada archivo
-            var beatmaps = new List<(string FilePath, Beatmap.Beatmap Metadata)>();
+            var beatmaps = new List<(string FilePath, Beatmap.Beatmap Metadata, ManiaStarRatings? Stars)>();
             int processed = 0;
 
             foreach (var filePath in osuFiles)
             {
                 try
                 {
-                    var beatmap = BeatmapParser.ParseMetadataOnly(filePath);
+                    var (beatmap, stars) = BeatmapParser.ReadForSongSelect(filePath, hash =>
+                        RatingCache.TryGetValue(filePath, out var cached) && cached.Hash == hash
+                            ? (true, cached.Stars) : (false, null));
 
                     // Solo aceptar beatmaps de mania (Mode = 3)
                     if (beatmap.Metadata.Mode == 3)
                     {
-                        beatmaps.Add((filePath, beatmap));
+                        beatmaps.Add((filePath, beatmap, stars));
+                        RatingCache[filePath] = new CachedRatings(beatmap.Hash, stars);
                     }
 
                     processed++;
@@ -105,7 +116,7 @@ namespace Nullscent.UI
                 };
 
                 // Crear difficulties
-                foreach (var (filePath, beatmap) in group)
+                foreach (var (filePath, beatmap, stars) in group)
                 {
                     var difficulty = new BeatmapDifficulty
                     {
@@ -120,14 +131,17 @@ namespace Nullscent.UI
                         ObjectCount = beatmap.QuickObjectCount ?? beatmap.HitObjects.Count,
                         BeatmapID = beatmap.Metadata.BeatmapID,
                         AudioFilename = beatmap.Metadata.AudioFilename,
-                        PreviewTime = beatmap.Metadata.PreviewTime
+                        PreviewTime = beatmap.Metadata.PreviewTime,
+                        StarRatings = stars
                     };
 
                     set.Difficulties.Add(difficulty);
                 }
 
-                // Ordenar dificultades por OD (fácil a difícil)
-                set.Difficulties.Sort((a, b) => a.OverallDifficulty.CompareTo(b.OverallDifficulty));
+                set.Difficulties = set.Difficulties
+                    .OrderBy(difficulty => difficulty.StarRatings?.Normal ?? double.PositiveInfinity)
+                    .ThenBy(difficulty => difficulty.OverallDifficulty)
+                    .ToList();
 
                 beatmapSets.Add(set);
             }

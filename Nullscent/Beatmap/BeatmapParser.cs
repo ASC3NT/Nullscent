@@ -7,6 +7,7 @@ using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
+using Nullscent.Rulesets.Mania.Difficulty;
 
 namespace Nullscent.Beatmap
 {
@@ -362,12 +363,15 @@ namespace Nullscent.Beatmap
         }
 
         /// <summary>
-        /// Carga solo los metadatos de un beatmap sin parsear timing points ni hit objects.
-        /// Útil para song select (escaneo rápido de carpetas).
+        /// Carga los metadatos y timing points sin construir los objetos de gameplay.
         /// </summary>
         /// <param name="filePath">Ruta al archivo .osu</param>
         /// <returns>Beatmap con solo metadatos y difficulty cargados</returns>
         public static Beatmap ParseMetadataOnly(string filePath)
+            => ReadForSongSelect(filePath, _ => (true, null)).Beatmap;
+
+        internal static (Beatmap Beatmap, ManiaStarRatings? Stars) ReadForSongSelect(
+            string filePath, Func<string, (bool Found, ManiaStarRatings? Stars)> findCachedRatings)
         {
             if (!File.Exists(filePath))
                 throw new FileNotFoundException($"Beatmap file not found: {filePath}");
@@ -378,28 +382,19 @@ namespace Nullscent.Beatmap
                 Directory = Path.GetDirectoryName(filePath) ?? string.Empty
             };
 
-            // Calcular Hash MD5 del archivo .osu
-            try
-            {
-                using (var md5 = MD5.Create())
-                using (var stream = File.OpenRead(filePath))
-                {
-                    var hashBytes = md5.ComputeHash(stream);
-                    beatmap.Hash = BitConverter.ToString(hashBytes).Replace("-", "").ToLowerInvariant();
-                }
-            }
-            catch (Exception ex)
-            {
-                Console.WriteLine($"[BeatmapParser] Error calculating hash for {filePath}: {ex.Message}");
-            }
-
-            var lines = File.ReadAllLines(filePath, Encoding.UTF8);
+            // Key the calculation by the exact bytes being parsed.
+            byte[] bytes = File.ReadAllBytes(filePath);
+            beatmap.Hash = Convert.ToHexString(MD5.HashData(bytes)).ToLowerInvariant();
+            var cached = findCachedRatings(beatmap.Hash);
+            using var reader = new StreamReader(new MemoryStream(bytes), Encoding.UTF8);
             string currentSection = string.Empty;
+            int formatVersion = 14;
 
             int hitObjectCount = 0;
             string? lastHitObjectLine = null;
+            var difficultyLines = cached.Found ? null : new List<string>();
 
-            foreach (var rawLine in lines)
+            while (reader.ReadLine() is { } rawLine)
             {
                 var line = rawLine.Trim();
 
@@ -412,6 +407,14 @@ namespace Nullscent.Beatmap
 
                 if (string.IsNullOrWhiteSpace(line))
                     continue;
+
+                const string versionPrefix = "osu file format v";
+                if (currentSection.Length == 0 && line.StartsWith(versionPrefix, StringComparison.OrdinalIgnoreCase)
+                    && int.TryParse(line.AsSpan(versionPrefix.Length), NumberStyles.Integer, CultureInfo.InvariantCulture, out int version))
+                {
+                    formatVersion = version;
+                    continue;
+                }
 
                 if (line.StartsWith("[") && line.EndsWith("]"))
                 {
@@ -455,6 +458,7 @@ namespace Nullscent.Beatmap
                     case "HitObjects":
                         hitObjectCount++;
                         lastHitObjectLine = line;
+                        difficultyLines?.Add(line);
                         break;
                 }
             }
@@ -484,7 +488,66 @@ namespace Nullscent.Beatmap
                 beatmap.QuickObjectCount = hitObjectCount;
             }
 
-            return beatmap;
+            ManiaStarRatings? stars = cached.Stars;
+            if (difficultyLines != null && beatmap.Metadata.Mode == 3 && beatmap.KeyCount is >= 1 and <= 18)
+            {
+                // Lazer splits native charts with >10 keys into two equal stages.
+                int columns = beatmap.KeyCount > 10 ? beatmap.KeyCount / 2 * 2 : beatmap.KeyCount;
+                var strainNotes = new List<StrainNote>(difficultyLines.Count);
+                foreach (string line in difficultyLines)
+                {
+                    if (!TryAddStrainNote(line, columns, formatVersion, strainNotes))
+                        return (beatmap, null);
+                }
+                stars = ManiaStarCalculator.Calculate(strainNotes, columns);
+            }
+            return (beatmap, stars);
         }
+
+        private static bool TryAddStrainNote(ReadOnlySpan<char> line, int columns, int formatVersion, List<StrainNote> notes)
+        {
+            // Parse only the chart data used by difficulty. Unlike gameplay's current
+            // parser, retain sub-millisecond times from modern exports here.
+            Span<Range> fields = stackalloc Range[7];
+            int count = line.Split(fields, ',');
+            if (count < 5 ||
+                !float.TryParse(line[fields[0]], NumberStyles.Float, CultureInfo.InvariantCulture, out float x) ||
+                !TryParseStrainTime(line[fields[2]], out double start) ||
+                !int.TryParse(line[fields[3]], NumberStyles.Integer, CultureInfo.InvariantCulture, out int type) ||
+                !float.IsFinite(x))
+                return false;
+
+            double end = start;
+            switch (type & (1 | 2 | 8 | 128))
+            {
+                case 1:
+                    break;
+                case 128:
+                    if (count < 6 || line[fields[5]].IsEmpty)
+                        break;
+                    ReadOnlySpan<char> extras = line[fields[5]];
+                    int separator = extras.IndexOf(':');
+                    if (!TryParseStrainTime(separator < 0 ? extras : extras[..separator], out double release))
+                        return false;
+                    end = Math.Max(start, release);
+                    break;
+                default:
+                    // Exotic legacy sliders/spinners require osu!'s conversion,
+                    // not a guessed tap or LN.
+                    return false;
+            }
+
+            x = Math.Clamp(x, 0, 512);
+            if (formatVersion < 128)
+                x = MathF.Truncate(x);
+            int column = Math.Clamp((int)MathF.Floor(x / (512f / columns)), 0, columns - 1);
+            int legacyOffset = formatVersion < 5 ? 24 : 0;
+            notes.Add(new StrainNote(start + legacyOffset, end + legacyOffset, column));
+            return true;
+        }
+
+        private static bool TryParseStrainTime(ReadOnlySpan<char> value, out double time) =>
+            double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out time)
+            && Math.Abs(time) <= int.MaxValue;
     }
 }

@@ -51,6 +51,7 @@ namespace Nullscent
                 {
                     Skin.SkinCoreSelfTests.RunAll();
                     Rulesets.Mania.UI.HitErrorBarSelfTests.RunAll();
+                    Rulesets.Mania.Difficulty.ManiaStarSelfTests.RunAll();
                     return;
                 }
                 if (args.Length == 9 && args[0] == "--skin-visual-resize-smoke" && int.TryParse(args[2], out int resizeKeyCount)

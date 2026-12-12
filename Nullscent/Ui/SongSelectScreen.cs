@@ -46,6 +46,7 @@ namespace Nullscent.UI
         private string? _pendingImportedPath;
         private bool _showModsOverlay;
         private readonly List<ManiaMod> _activeMods = new();
+        private double _starRate = 1;
         private float _entranceProgress = 0f;
         private float EaseOutCubic(float x) => 1f - (float)Math.Pow(1f - x, 3);
         private readonly List<(BeatmapSet Set, BeatmapDifficulty Difficulty, int SetIndex, int DifficultyIndex)> _flatDifficulties = new();
@@ -381,6 +382,13 @@ namespace Nullscent.UI
                             var newMod = (ManiaMod)Activator.CreateInstance(mod.ModType)!;
                             _activeMods.Add(newMod);
                         }
+                        double rate = ManiaModRate.From(_activeMods);
+                        if (_starRate != rate)
+                        {
+                            _starRate = rate;
+                            if (_currentSortMode == SortMode.Stars)
+                                ApplySorting();
+                        }
                         break;
                     }
                 }
@@ -688,6 +696,9 @@ namespace Nullscent.UI
 
                 _songList.LoadBeatmapSets(beatmapSets);
 
+                if (_currentSortMode == SortMode.Stars)
+                    ApplySorting();
+
                 bool selectedNew = false;
                 if (newDirectoryToSelect != null)
                 {
@@ -816,7 +827,7 @@ namespace Nullscent.UI
                     sets.Sort((a, b) => string.Compare(a.DisplayTitle, b.DisplayTitle, StringComparison.OrdinalIgnoreCase));
                     break;
                 case SortMode.Stars:
-                    sets.Sort((a, b) => b.MaxStars.CompareTo(a.MaxStars)); // Higher stars first
+                    sets = sets.OrderByDescending(set => set.MaxStarsAt(_starRate)).ToList();
                     break;
                 case SortMode.BPM:
                     sets.Sort((a, b) => {
@@ -835,6 +846,7 @@ namespace Nullscent.UI
             }
 
             _songList.LoadBeatmapSets(sets);
+            _songList.SearchQuery = _searchText;
             if (selectedDiffPath != null)
             {
                 _songList.TrySelectDifficultyByPath(selectedDiffPath);
@@ -1000,10 +1012,10 @@ namespace Nullscent.UI
             _fontRenderer.SetFontSize(12);
             _fontRenderer.DrawText(artist, x + 15, y + 28, artistColor);
             
-            if (set.MaxStars > 0)
+            if (set.MaxStarsAt(_starRate) is double stars)
             {
                 _fontRenderer.SetFontSize(14);
-                _fontRenderer.DrawTextRight($"{set.MaxStars:F2}★", x + width - 15, y + 18, Color.Yellow);
+                _fontRenderer.DrawTextRight(FormatStars(stars), x + width - 15, y + 18, Color.Yellow);
             }
         }
 
@@ -1027,8 +1039,10 @@ namespace Nullscent.UI
             _fontRenderer.DrawText($"BPM: {diff.BPM:F0}  OD: {diff.OverallDifficulty:F1}  HP: {diff.HPDrainRate:F1}", x + 15, y + 28, _dimTextColor * 0.7f);
             
             _fontRenderer.SetFontSize(14);
-            _fontRenderer.DrawTextRight($"{diff.StarRating:F2}★", x + width - 15, y + 18, Color.Yellow);
+            _fontRenderer.DrawTextRight(FormatStars(diff.StarRatings?.AtRate(_starRate)), x + width - 15, y + 18, Color.Yellow);
         }
+
+        private static string FormatStars(double? stars) => stars is double rating ? $"{rating:F2}★" : "—★";
 
         private void DrawMetadataPanel(int screenWidth, int screenHeight, int offsetX)
         {
@@ -1081,7 +1095,7 @@ namespace Nullscent.UI
                 _fontRenderer.SetFontSize(18);
                 string diffNameText = $"Difficulty: {selectedDiff.DifficultyName}";
                 _fontRenderer.DrawText(TruncateString(diffNameText, 32), x, y, _accentColor);
-                _fontRenderer.DrawTextRight($"{selectedDiff.StarRating:F2}★", panelX + panelWidth - 20, y, Color.Gold);
+                _fontRenderer.DrawTextRight(FormatStars(selectedDiff.StarRatings?.AtRate(_starRate)), panelX + panelWidth - 20, y, Color.Gold);
                 y += 30;
             }
             if (selectedDiff != null)

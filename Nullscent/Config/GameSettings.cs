@@ -135,7 +135,7 @@ namespace Nullscent.Config
         public bool VSync { get; set; } = true;
 
         /// <summary>
-        /// Indica si la velocidad de scroll debe escalar con los cambios de BPM de la canción.
+        /// Escala la velocidad base entre mapas según su BPM principal, tomando 120 BPM como referencia.
         /// </summary>
         public bool ScaleScrollSpeedWithBPM { get; set; } = false;
 

@@ -169,7 +169,7 @@ namespace Nullscent.Rulesets.Mania.UI.Drawables
             double timeDiff;
             if (Beatmap != null)
             {
-                timeDiff = Beatmap.GetScrollPosition(objectTime) - Beatmap.GetScrollPosition(currentTime);
+                timeDiff = Beatmap.GetScrollDistance(currentTime, objectTime);
             }
             else
             {

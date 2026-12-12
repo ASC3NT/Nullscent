@@ -11,14 +11,14 @@ namespace Nullscent.Beatmap
         /// <summary>
         /// Offset en milisegundos desde el inicio de la canción donde este timing point toma efecto.
         /// </summary>
-        public double Offset { get; set; }
+        public double Offset { get; init; }
 
         /// <summary>
         /// Valor de beatLength del formato .osu.
         /// Si Uninherited = true: duración de un beat en ms (60000 / BPM).
         /// Si Uninherited = false: valor negativo que indica el multiplicador de SV (-100 / beatLength).
         /// </summary>
-        public double BeatLength { get; set; }
+        public double BeatLength { get; init; }
 
         /// <summary>
         /// Numerador de la métrica (por ejemplo, 4 en 4/4).
@@ -44,14 +44,14 @@ namespace Nullscent.Beatmap
         /// Indica si este timing point no es heredado (uninherited = 1 → BPM point).
         /// Si false, es un inherited point (cambio de SV o efectos).
         /// </summary>
-        public bool Uninherited { get; set; }
+        public bool Uninherited { get; init; }
 
         /// <summary>
         /// Efectos especiales (bit flags):
         /// Bit 0 = Kiai time
         /// Bit 3 = Omit first barline
         /// </summary>
-        public int Effects { get; set; }
+        public int Effects { get; init; }
 
         /// <summary>
         /// BPM calculado para timing points no heredados.
@@ -64,8 +64,8 @@ namespace Nullscent.Beatmap
         /// Calculado como: -100 / BeatLength.
         /// 1.0 = velocidad normal. Valores mayores = más rápido.
         /// </summary>
-        public double ScrollVelocityMultiplier => !Uninherited && BeatLength < 0 
-            ? -100.0 / BeatLength 
+        public double ScrollVelocityMultiplier => !Uninherited && BeatLength < 0
+            ? System.Math.Clamp(-100.0 / BeatLength, 0.01, 10)
             : 1.0;
 
         /// <summary>

@@ -143,12 +143,11 @@ namespace Nullscent.Screens
             ));
 
             _settingItems.Add(OverlaySettingItem.CreateToggle(
-                "Scale Scroll with BPM",
+                "Scale Base Scroll by Map BPM",
                 () => _settings.ScaleScrollSpeedWithBPM ? "ON" : "OFF",
-                () => { 
-                    _settings.ScaleScrollSpeedWithBPM = !_settings.ScaleScrollSpeedWithBPM; 
-                    _settings.Save(); 
-                    Core.SettingsService.Instance.ScaleScrollSpeedWithBPM = _settings.ScaleScrollSpeedWithBPM;
+                () => {
+                    Core.SettingsService.Instance.ScaleScrollSpeedWithBPM = !_settings.ScaleScrollSpeedWithBPM;
+                    _settings.Save();
                 }
             ));
 

@@ -729,7 +729,6 @@ namespace Nullscent.Rulesets.Mania.UI
                 }
 
                 drawable.CurrentCombo = scoreProcessor.Combo;
-                drawable.Update(currentTime, scrollSpeed, receptorPosition, downScroll, _screenHeight, receptorY, scrollTop, scrollBottom);
 
                 // Manejo especial para el estado de presión de las notas largas (LN)
                 if (drawable is DrawableLongNote drawableLN)
@@ -740,6 +739,9 @@ namespace Nullscent.Rulesets.Mania.UI
 #endif
                     drawableLN.UpdateHold(currentTime, _isPressed);
                     drawableLN.CheckAutoMiss(currentTime, _hitWindows);
+                    // Presentation must observe the result from this tick, including
+                    // a tail completed automatically without a physical release.
+                    drawableLN.Update(currentTime, scrollSpeed, receptorPosition, downScroll, _screenHeight, receptorY, scrollTop, scrollBottom);
 
                     if (drawableLN.HitObject is LongNote ln)
                     {
@@ -802,6 +804,7 @@ namespace Nullscent.Rulesets.Mania.UI
                 }
                 else
                 {
+                    drawable.Update(currentTime, scrollSpeed, receptorPosition, downScroll, _screenHeight, receptorY, scrollTop, scrollBottom);
                     // Check for auto-miss for regular notes (and other non-LN drawable hit objects)
                     drawable.CheckForResult(currentTime, _hitWindows);
 

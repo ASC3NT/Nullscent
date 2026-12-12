@@ -210,7 +210,7 @@ namespace Nullscent.Rulesets.Mania.UI
             // integrate every SV region between now and the object's start.
             double travel = Math.Max(1, downScroll ? receptorY - scrollTop : scrollBottom - receptorY);
             double visibleTravel = Math.Max(0, downScroll ? receptorY + 100 : screenHeight + 100 - receptorY);
-            double scrollDistance = beatmap.GetScrollPosition(startTime) - beatmap.GetScrollPosition(currentTime);
+            double scrollDistance = beatmap.GetScrollDistance(currentTime, startTime);
             return scrollDistance > scrollTime * visibleTravel / travel;
         }
 

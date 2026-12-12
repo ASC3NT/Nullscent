@@ -114,14 +114,15 @@ namespace Nullscent.Beatmap
                 throw new InvalidDataException($"Invalid key count: {beatmap.KeyCount}. Supported range: 1-18.");
 
             // Parsear timing points y ordenar
-            beatmap.TimingPoints = ParseTimingPoints(timingPointLines);
-            beatmap.TimingPoints.Sort((a, b) => a.Offset.CompareTo(b.Offset));
+            beatmap.TimingPoints = ParseTimingPoints(timingPointLines).OrderBy(point => point.Offset).ToList();
 
             Console.WriteLine($"[BeatmapParser] Parsing {hitObjectLines.Count} hit object lines for {beatmap.KeyCount}K");
 
             // Parsear hit objects, calcular columnas y SV, luego ordenar
-            beatmap.HitObjects = ParseHitObjects(hitObjectLines, beatmap.KeyCount, beatmap);
+            beatmap.HitObjects = ParseHitObjects(hitObjectLines, beatmap.KeyCount);
             beatmap.HitObjects.Sort((a, b) => a.Time.CompareTo(b.Time));
+            foreach (HitObject hitObject in beatmap.HitObjects)
+                hitObject.ScrollVelocity = beatmap.GetScrollVelocityAt(hitObject.Time);
 
             Console.WriteLine($"[BeatmapParser] Parsed {beatmap.HitObjects.Count} hit objects");
 
@@ -275,7 +276,7 @@ namespace Nullscent.Beatmap
         /// Parsea todas las líneas de [HitObjects].
         /// Formato: x,y,time,type,hitSound,endTime:extras (para LN) o extras (para normal note)
         /// </summary>
-        private static List<HitObject> ParseHitObjects(List<string> lines, int keyCount, Beatmap beatmap)
+        private static List<HitObject> ParseHitObjects(List<string> lines, int keyCount)
         {
             var hitObjects = new List<HitObject>();
 
@@ -322,9 +323,6 @@ namespace Nullscent.Beatmap
                             hitObject.SampleFileName = extras[4];
                     }
                 }
-
-                // Calcular scroll velocity efectiva en este objeto
-                hitObject.ScrollVelocity = beatmap.GetScrollVelocityAt(hitObject.Time);
 
                 hitObjects.Add(hitObject);
             }
@@ -392,6 +390,7 @@ namespace Nullscent.Beatmap
 
             int hitObjectCount = 0;
             string? lastHitObjectLine = null;
+            double lastPlayableTime = double.NegativeInfinity;
             var difficultyLines = cached.Found ? null : new List<string>();
 
             while (reader.ReadLine() is { } rawLine)
@@ -458,13 +457,16 @@ namespace Nullscent.Beatmap
                     case "HitObjects":
                         hitObjectCount++;
                         lastHitObjectLine = line;
+                        lastPlayableTime = Math.Max(lastPlayableTime, ReadPlayableEndTime(line));
                         difficultyLines?.Add(line);
                         break;
                 }
             }
 
             // Ordenar los timing points para el cálculo correcto de BPM ponderado
-            beatmap.TimingPoints.Sort((a, b) => a.Offset.CompareTo(b.Offset));
+            beatmap.TimingPoints = beatmap.TimingPoints.OrderBy(point => point.Offset).ToList();
+            if (double.IsFinite(lastPlayableTime))
+                beatmap.MetadataLastPlayableTime = lastPlayableTime;
 
             // Extraer metadatos rápidos de objetos sin instanciar la lista completa de HitObjects
             if (hitObjectCount > 0 && lastHitObjectLine != null)
@@ -549,5 +551,18 @@ namespace Nullscent.Beatmap
         private static bool TryParseStrainTime(ReadOnlySpan<char> value, out double time) =>
             double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out time)
             && Math.Abs(time) <= int.MaxValue;
+
+        private static double ReadPlayableEndTime(ReadOnlySpan<char> line)
+        {
+            Span<Range> fields = stackalloc Range[7];
+            int count = line.Split(fields, ',');
+            if (count < 5 || !TryParseStrainTime(line[fields[2]], out double start))
+                return double.NegativeInfinity;
+            if (count < 6 || !int.TryParse(line[fields[3]], out int type) || (type & 128) == 0)
+                return start;
+            var extras = line[fields[5]];
+            int separator = extras.IndexOf(':');
+            return TryParseStrainTime(separator < 0 ? extras : extras[..separator], out double end) ? Math.Max(start, end) : start;
+        }
     }
 }

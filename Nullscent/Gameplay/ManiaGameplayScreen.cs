@@ -246,15 +246,7 @@ namespace Nullscent.Gameplay
 
         private void ApplyRateMods()
         {
-            double rate = 1.0;
-
-            var dtMod = _activeMods.OfType<ManiaModDoubleTime>().FirstOrDefault();
-            var htMod = _activeMods.OfType<ManiaModHalfTime>().FirstOrDefault();
-
-            if (dtMod != null) rate = dtMod.SpeedMultiplier;
-            else if (htMod != null) rate = htMod.SpeedMultiplier;
-
-            _audioEngine.RateMultiplier = rate;
+            _audioEngine.RateMultiplier = ManiaModRate.From(_activeMods);
         }
 
         private void SetupColumnBindings(int keyCount)

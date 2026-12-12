@@ -13,6 +13,7 @@ Still early in development but fully playable. The core gameplay loop is solid.
 - Song select screen
 - Full mania gameplay — scrolling notes, long notes, scroll velocity support
 - Judgment system with hit error bar
+- Offline osu!mania star ratings based on osu!lazer's difficulty calculator (version 20241007), including DT and HT. Native tap/LN maps are supported; charts that require legacy slider or spinner conversion show an unavailable rating instead of an estimate.
 - Score, accuracy, combo tracking
 - Pause and fail states
 - Results screen after a map ends

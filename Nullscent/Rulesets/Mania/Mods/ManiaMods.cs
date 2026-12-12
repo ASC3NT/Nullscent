@@ -1,5 +1,8 @@
 #nullable enable
 
+using System.Collections.Generic;
+using System.Linq;
+
 namespace Nullscent.Rulesets.Mania.Mods
 {
     public abstract class ManiaMod
@@ -11,6 +14,14 @@ namespace Nullscent.Rulesets.Mania.Mods
         public virtual bool Ranked => true;
 
         public virtual void Apply() { }
+    }
+
+    internal static class ManiaModRate
+    {
+        public static double From(IEnumerable<ManiaMod> mods)
+            => mods.OfType<ManiaModDoubleTime>().FirstOrDefault()?.SpeedMultiplier
+                ?? mods.OfType<ManiaModHalfTime>().FirstOrDefault()?.SpeedMultiplier
+                ?? 1;
     }
 
     public class ManiaModAutoplay : ManiaMod

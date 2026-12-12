@@ -160,7 +160,8 @@ namespace Nullscent.Skin
 
                         foreach (int keyCount in result.ManiaKeyModes)
                             if (result.Definition.Keymodes.TryGetValue(keyCount, out ManiaKeymodeDefinition? mode))
-                                foreach (string name in ReferencedImages(mode).Distinct(StringComparer.OrdinalIgnoreCase)) AddAssetDiagnostic(result, root, name);
+                                foreach (string name in ReferencedImages(mode, includeOptionalLighting: false).Distinct(StringComparer.OrdinalIgnoreCase))
+                                    AddAssetDiagnostic(result, root, name);
                     }
                     else
                     {
@@ -169,7 +170,8 @@ namespace Nullscent.Skin
                         result.Warnings.Add("No hay skin.ini; se aplican reglas latest y nombres convencionales.");
                         foreach (int keyCount in result.ManiaKeyModes)
                             if (result.Definition.Keymodes.TryGetValue(keyCount, out ManiaKeymodeDefinition? mode))
-                                foreach (string name in ReferencedImages(mode).Distinct(StringComparer.OrdinalIgnoreCase)) AddAssetDiagnostic(result, root, name);
+                                foreach (string name in ReferencedImages(mode, includeOptionalLighting: false).Distinct(StringComparer.OrdinalIgnoreCase))
+                                    AddAssetDiagnostic(result, root, name);
                     }
                 }
 
@@ -371,7 +373,7 @@ namespace Nullscent.Skin
                 if (!string.IsNullOrWhiteSpace(name)) yield return name;
         }
 
-        internal static IEnumerable<string> ReferencedImages(ManiaKeymodeDefinition mode)
+        internal static IEnumerable<string> ReferencedImages(ManiaKeymodeDefinition mode, bool includeOptionalLighting = true)
         {
             foreach (var style in new[] { mode.NoteStyle, mode.ReceptorStyle, mode.LongHeadStyle, mode.LongBodyStyle, mode.LongTailStyle })
             {
@@ -382,11 +384,11 @@ namespace Nullscent.Skin
                 foreach (string? asset in new[] { lane.NoteAsset, lane.ReceptorAsset, lane.PressedReceptorAsset,
                              lane.LongHeadAsset, lane.LongBodyAsset, lane.LongTailAsset })
                     if (!string.IsNullOrWhiteSpace(asset)) yield return asset;
-            foreach (string? asset in mode.StageAssets.Values)
-                if (!string.IsNullOrWhiteSpace(asset)) yield return asset;
+            foreach (var (part, asset) in mode.StageAssets)
+                if ((includeOptionalLighting || part != "light") && !string.IsNullOrWhiteSpace(asset)) yield return asset;
             foreach (string asset in mode.JudgementAssets.Values) yield return asset;
-            if (!string.IsNullOrWhiteSpace(mode.LightingNoteAsset)) yield return mode.LightingNoteAsset;
-            if (!string.IsNullOrWhiteSpace(mode.LightingHoldAsset)) yield return mode.LightingHoldAsset;
+            if (includeOptionalLighting && !string.IsNullOrWhiteSpace(mode.LightingNoteAsset)) yield return mode.LightingNoteAsset;
+            if (includeOptionalLighting && !string.IsNullOrWhiteSpace(mode.LightingHoldAsset)) yield return mode.LightingHoldAsset;
         }
 
         internal static IEnumerable<string> ReferencedImages(ManiaSkinDefinition definition)

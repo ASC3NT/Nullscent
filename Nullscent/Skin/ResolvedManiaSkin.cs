@@ -99,14 +99,17 @@ namespace Nullscent.Skin
     public sealed class ResolvedManiaKeymode
     {
         public ManiaKeymodeDefinition Definition { get; }
+        public SkinProviderKind Provider { get; }
         public IReadOnlyList<ResolvedManiaLane> Lanes { get; }
         public IReadOnlyDictionary<string, ResolvedSkinAnimation> StageAssets { get; }
         public IReadOnlyDictionary<string, ResolvedSkinAnimation> Judgements { get; }
 
         public ResolvedManiaKeymode(ManiaKeymodeDefinition definition, IEnumerable<ResolvedManiaLane> lanes,
-            IDictionary<string, ResolvedSkinAnimation> stageAssets, IDictionary<string, ResolvedSkinAnimation> judgements)
+            IDictionary<string, ResolvedSkinAnimation> stageAssets, IDictionary<string, ResolvedSkinAnimation> judgements,
+            SkinProviderKind provider = SkinProviderKind.Emergency)
         {
             Definition = definition;
+            Provider = provider;
             Lanes = Array.AsReadOnly(lanes.ToArray());
             StageAssets = new ReadOnlyDictionary<string, ResolvedSkinAnimation>(
                 new Dictionary<string, ResolvedSkinAnimation>(stageAssets, StringComparer.OrdinalIgnoreCase));

@@ -181,21 +181,11 @@ namespace Nullscent.Gameplay
             _pauseOverlay = new ManiaPauseOverlay(_graphicsDevice, _spriteBatch, _fontRenderer);
             _failOverlay = new ManiaFailOverlay(_graphicsDevice, _spriteBatch, _fontRenderer);
 
-            // ==========================================
-            // CONFIGURACIÓN DEL HIT ERROR BAR
-            // ==========================================
-            if (Core.SettingsService.Instance.ShowHitErrorBar && _playfield?.JudgementDisplayManager != null)
+            // Keep collecting samples even when the user hides the meter.
+            if (_playfield.JudgementDisplayManager is { } judgementDisplay)
             {
-                _hitErrorBar = new HitErrorBar(
-                    x: _game.WindowWidth / 2 - 150,
-                    y: _game.WindowHeight / 2 + 100,
-                    width: 300,
-                    height: 50,
-                    hitWindows: new Rulesets.Mania.Judgements.ScoreV2HitWindows(adjustedDifficulty)
-                );
-
-                // Suscripción al evento para capturar los desvíos temporales
-                _playfield.JudgementDisplayManager.JudgementOccurred += OnJudgementOccurred;
+                _hitErrorBar = new HitErrorBar(new ScoreV2HitWindows(adjustedDifficulty));
+                judgementDisplay.JudgementOccurred += OnJudgementOccurred;
             }
 
             SetupColumnBindings(_maniaBeatmap.KeyCount);
@@ -403,6 +393,10 @@ namespace Nullscent.Gameplay
                 return;
             }
 
+            // Age the HUD in real milliseconds while leaving offsets in beatmap
+            // time, the same domain as the hit windows.
+            _hitErrorBar?.Update(_currentTime / (_gameplayClock?.Rate ?? 1));
+
             if (_autoplay != null)
             {
                 _autoplay.Advance(_currentTime, HandleAutoplayInput);
@@ -415,10 +409,6 @@ namespace Nullscent.Gameplay
             float? receptorPositionOverride = _maniaConfig.UseSkinReceptorPosition ? null : (float)_maniaConfig.ReceptorPosition;
             _playfield.Update(_currentTime, _scoreProcessor, _maniaConfig.ScrollSpeed, receptorPositionOverride, EffectiveDownScroll,
                 _settings.SkinNoteHeightScale, _settings.SkinReceptorHeightScale);
-
-
-
-            _hitErrorBar?.Update(_currentTime);
 
             if (_scrollNotificationTimer > 0)
             {
@@ -532,11 +522,9 @@ namespace Nullscent.Gameplay
             _hud.Draw(_scoreProcessor, _originalBeatmap!, _currentTime, _activeMods, _game.SkinManager);
 
             // Draw hit error bar if enabled (only when loading screen is not active)
-            if (!(_loadingScreen != null && _loadingScreen.IsActive) && _hitErrorBar != null && Core.SettingsService.Instance.ShowHitErrorBar && _whitePixel != null)
+            if (_loadingScreen?.IsActive != true && _settings.ShowHitErrorBar && _whitePixel != null)
             {
-                _spriteBatch.Begin();
-                _hitErrorBar.Draw(_spriteBatch, _whitePixel, _currentTime, _fontRenderer);
-                _spriteBatch.End();
+                _hitErrorBar?.Draw(_spriteBatch, _whitePixel, _fontRenderer, _settings.HitErrorBarStyle);
             }
 
             // Draw loading screen overlay on top of everything if active
@@ -811,9 +799,9 @@ namespace Nullscent.Gameplay
         /// <summary>
         /// Delegado suscrito a los juicios del Playfield para mapearlos hacia el HitErrorBar.
         /// </summary>
-        private void OnJudgementOccurred(HitResult result, double offsetMs, double time)
+        private void OnJudgementOccurred(HitResult result, double offsetMs, double _)
         {
-            _hitErrorBar?.RecordHit(offsetMs, result, time);
+            _hitErrorBar?.RecordHit(offsetMs, result);
         }
 
         private void OnSettingChanged(string key, object? value)

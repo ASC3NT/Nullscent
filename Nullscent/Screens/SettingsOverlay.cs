@@ -95,6 +95,19 @@ namespace Nullscent.Screens
             // --- CATEGORÍA: GAMEPLAY ---
             _settingItems.Add(OverlaySettingItem.CreateHeader("GAMEPLAY"));
 
+            _settingItems.Add(OverlaySettingItem.CreateSelector(
+                "Hit Error Meter",
+                new[] { "Lazer", "Legacy", "Off" },
+                () => !_settings.ShowHitErrorBar ? 2 : _settings.HitErrorBarStyle == HitErrorBarStyle.Legacy ? 1 : 0,
+                index =>
+                {
+                    if (index < 2)
+                        _settings.HitErrorBarStyle = index == 1 ? HitErrorBarStyle.Legacy : HitErrorBarStyle.Lazer;
+                    Core.SettingsService.Instance.ShowHitErrorBar = index < 2;
+                    _settings.Save();
+                }
+            ));
+
             _settingItems.Add(OverlaySettingItem.CreateSlider(
                 "Scroll Speed",
                 1.0f, 40.0f,

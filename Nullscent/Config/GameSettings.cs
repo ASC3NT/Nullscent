@@ -7,6 +7,12 @@ using Nullscent.Skin;
 
 namespace Nullscent.Config
 {
+    public enum HitErrorBarStyle
+    {
+        Lazer,
+        Legacy
+    }
+
     /// <summary>
     /// Configuración global del juego.
     /// Almacena preferencias del usuario, rutas, ajustes de audio/video/gameplay.
@@ -195,6 +201,7 @@ namespace Nullscent.Config
         /// Mostrar barra de error de golpes (Hit Error Bar).
         /// </summary>
         public bool ShowHitErrorBar { get; set; } = true;
+        public HitErrorBarStyle HitErrorBarStyle { get; set; } = HitErrorBarStyle.Lazer;
 
         /// <summary>
         /// Mostrar divisores de lanes.
@@ -371,6 +378,8 @@ namespace Nullscent.Config
             CursorSize = Math.Clamp(CursorSize, 0.5f, 2.0f);
             if (!Enum.IsDefined(LegacySkinCompatibilityMode))
                 LegacySkinCompatibilityMode = Nullscent.Skin.LegacySkinCompatibilityMode.Stable;
+            if (!Enum.IsDefined(HitErrorBarStyle))
+                HitErrorBarStyle = HitErrorBarStyle.Lazer;
         }
 
         /// <summary>
@@ -405,6 +414,7 @@ namespace Nullscent.Config
             ShowApproachCircles = defaults.ShowApproachCircles;
             ShowHitLighting = defaults.ShowHitLighting;
             ShowHitErrorBar = defaults.ShowHitErrorBar;
+            HitErrorBarStyle = defaults.HitErrorBarStyle;
             ShowLaneDividers = defaults.ShowLaneDividers;
             NoteSpeedMultiplier = defaults.NoteSpeedMultiplier;
             IgnoreBeatmapSamples = defaults.IgnoreBeatmapSamples;

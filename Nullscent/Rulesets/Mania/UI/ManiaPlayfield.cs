@@ -765,7 +765,7 @@ namespace Nullscent.Rulesets.Mania.UI
                                 AddExplosion(ln.HeadResult, currentTime);
                             }
                             
-                            int headOffset = (int)Math.Truncate(ln.HeadHitTime - ln.StartTime);
+                            double headOffset = ln.HeadHitTime - ln.StartTime;
                             _judgementDisplayManager?.EnqueueJudgement(ln.HeadResult, _index, headOffset, scoreProcessor.Combo, currentTime);
                             
                             drawableLN.IsHeadApplied = true;
@@ -782,7 +782,7 @@ namespace Nullscent.Rulesets.Mania.UI
                                 AddExplosion(ln.TailResult, currentTime);
                             }
 
-                            int tailOffset = (int)Math.Truncate(ln.TailReleaseTime - ln.EndTime);
+                            double tailOffset = ln.TailReleaseTime - ln.EndTime;
                             _judgementDisplayManager?.EnqueueJudgement(ln.TailResult, _index, tailOffset, scoreProcessor.Combo, currentTime);
 
                             drawableLN.IsTailApplied = true;
@@ -946,7 +946,7 @@ namespace Nullscent.Rulesets.Mania.UI
                     {
                         if (candidate.Result.HasValue)
                         {
-                            _judgementDisplayManager?.EnqueueJudgement(candidate.Result.Value, _index, (int)Math.Truncate(currentTime - candidate.HitObject.StartTime), scoreProcessor.Combo, currentTime);
+                            _judgementDisplayManager?.EnqueueJudgement(candidate.Result.Value, _index, offset, scoreProcessor.Combo, currentTime);
                         }
 
                         OnHitObjectJudged(candidate, currentTime, scoreProcessor);

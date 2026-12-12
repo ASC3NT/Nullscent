@@ -511,12 +511,13 @@ namespace Nullscent.Gameplay
             _playfield.Draw(_currentTime, _maniaConfig.ScrollSpeed, receptorPositionOverride, EffectiveDownScroll,
                 _settings.SkinNoteHeightScale, _settings.SkinReceptorHeightScale);
 
-            _hud.Draw(_scoreProcessor, _originalBeatmap!, _currentTime, _activeMods, _game.SkinManager);
+            _hud.Draw(_scoreProcessor, _originalBeatmap!, _currentTime, _activeMods, _game.SkinManager,
+                _playfield.StageBounds, EffectiveDownScroll);
 
             // Draw hit error bar if enabled (only when loading screen is not active)
             if (_loadingScreen?.IsActive != true && _settings.ShowHitErrorBar && _whitePixel != null)
             {
-                _hitErrorBar?.Draw(_spriteBatch, _whitePixel, _fontRenderer, _settings.HitErrorBarStyle);
+                _hitErrorBar?.Draw(_spriteBatch, _whitePixel, _fontRenderer, _settings.HitErrorBarStyle, _settings.ScoreMeterScale);
             }
 
             // Draw loading screen overlay on top of everything if active

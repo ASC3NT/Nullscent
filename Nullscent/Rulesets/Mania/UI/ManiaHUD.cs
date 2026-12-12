@@ -9,6 +9,7 @@ using Nullscent.UI;
 using Nullscent.Skin;
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 
 namespace Nullscent.Rulesets.Mania.UI
 {
@@ -31,7 +32,8 @@ namespace Nullscent.Rulesets.Mania.UI
             _pixel.SetData(new[] { Color.White });
         }
 
-        public void Draw(ManiaScoreProcessor scoreProcessor, Beatmap.Beatmap beatmap, double currentTime, List<ManiaMod> activeMods, SkinManager? skinManager)
+        public void Draw(ManiaScoreProcessor scoreProcessor, Beatmap.Beatmap beatmap, double currentTime, List<ManiaMod> activeMods,
+            SkinManager? skinManager, Rectangle? stage = null, bool downScroll = true)
         {
             int screenWidth = _graphicsDevice.Viewport.Width;
             int screenHeight = _graphicsDevice.Viewport.Height;
@@ -39,32 +41,46 @@ namespace Nullscent.Rulesets.Mania.UI
             _spriteBatch.Begin(SpriteSortMode.Deferred, BlendState.NonPremultiplied);
 
             _fontRenderer.SetFontSize(24);
+            bool legacyHud = skinManager?.CurrentDefinition.UsesStableLegacyUnits == true;
+            string scorePrefix = skinManager?.GetScorePrefix() ?? "score";
+            float scoreOverlap = skinManager?.GetScoreOverlap() ?? 0;
+            int rightEdge = screenWidth - 20;
 
             if (_config.ShowScore)
             {
-                string scoreStr = scoreProcessor.Score.ToString("D8");
-                // Position it at top right: screenWidth - textureWidth
-                bool drawn = skinManager != null && skinManager.DrawNumber(_spriteBatch, scoreStr, new Vector2(screenWidth - 170, 30), "score", 0.75f, 1.0f, centered: false, spacing: -2f);
+                string scoreStr = scoreProcessor.Score.ToString("D8", CultureInfo.InvariantCulture);
+                bool drawn = skinManager != null && skinManager.DrawNumber(_spriteBatch, scoreStr, new Vector2(rightEdge, 30),
+                    scorePrefix, 0.75f, 1f, spacing: -scoreOverlap * 0.75f, rightAligned: true);
                 if (!drawn)
                 {
-                    _fontRenderer.DrawTextRight($"Score: {scoreProcessor.Score:N0}", screenWidth - 20, 20, Color.White, 1.0f);
+                    _fontRenderer.DrawTextRight(legacyHud ? scoreStr : $"Score: {scoreProcessor.Score:N0}", rightEdge, 20, Color.White, 1.0f);
                 }
             }
 
             if (_config.ShowAccuracy)
             {
-                string accStr = $"{scoreProcessor.AccuracyPercent:F2}%";
-                bool drawn = skinManager != null && skinManager.DrawNumber(_spriteBatch, accStr, new Vector2(screenWidth - 140, 60), "score", 0.6f, 1.0f, centered: false, spacing: -2f);
+                string accStr = scoreProcessor.AccuracyPercent.ToString("F2", CultureInfo.InvariantCulture) + "%";
+                bool useTextPercent = skinManager != null && !skinManager.HasGlyph(scorePrefix, '%');
+                _fontRenderer.SetFontSize(16);
+                float percentWidth = useTextPercent ? _fontRenderer.MeasureText("%").X : 0;
+                bool drawn = skinManager != null && skinManager.DrawNumber(_spriteBatch, useTextPercent ? accStr[..^1] : accStr,
+                    new Vector2(rightEdge - percentWidth, 60), scorePrefix, 0.6f, 1f,
+                    spacing: -scoreOverlap * 0.6f, rightAligned: true);
+                if (drawn && useTextPercent)
+                    _fontRenderer.DrawTextRight("%", rightEdge, 52, Color.White);
                 if (!drawn)
                 {
-                    _fontRenderer.DrawTextRight($"Accuracy: {scoreProcessor.AccuracyPercent:F2}%", screenWidth - 20, 50, Color.Cyan, 1.0f);
+                    _fontRenderer.DrawTextRight(legacyHud ? accStr : $"Accuracy: {accStr}", rightEdge, 50,
+                        legacyHud ? Color.White : Color.Cyan);
                 }
             }
 
-            if (_config.ShowCombo)
+            if (_config.ShowCombo && !legacyHud)
             {
+                _fontRenderer.SetFontSize(24);
                 string comboStr = $"{scoreProcessor.Combo}x";
-                bool drawn = skinManager != null && skinManager.DrawNumber(_spriteBatch, comboStr, new Vector2(screenWidth - 140, 90), "score", 0.6f, 1.0f, centered: false, spacing: -2f);
+                bool drawn = skinManager != null && skinManager.DrawNumber(_spriteBatch, comboStr, new Vector2(rightEdge, 90),
+                    scorePrefix, 0.6f, 1f, spacing: -scoreOverlap * 0.6f, rightAligned: true);
                 if (!drawn)
                 {
                     _fontRenderer.DrawTextRight($"Combo: {scoreProcessor.Combo}x", screenWidth - 20, 80, Color.Yellow, 1.0f);
@@ -73,35 +89,53 @@ namespace Nullscent.Rulesets.Mania.UI
 
             if (_config.ShowHealthBar)
             {
-                DrawHealthBar(screenWidth, screenHeight, scoreProcessor.Health, skinManager);
+                DrawHealthBar(screenWidth, screenHeight, scoreProcessor.Health, currentTime, skinManager,
+                    legacyHud && skinManager!.CurrentDefinition.UseHorizontalManiaScorebar == false ? stage : null, downScroll);
             }
 
             _spriteBatch.End();
         }
 
-        private void DrawHealthBar(int screenWidth, int screenHeight, double health, SkinManager? skinManager)
+        private void DrawHealthBar(int screenWidth, int screenHeight, double health, double currentTime,
+            SkinManager? skinManager, Rectangle? legacyStage, bool downScroll)
         {
             Texture2D? bgTex = skinManager?.GetScorebarBg();
-            Texture2D? colTex = skinManager?.GetScorebarColour();
+            Texture2D? colTex = skinManager?.GetScorebarColour(currentTime, Core.SettingsService.Instance.UseReducedGameplayEffects);
 
             if (bgTex != null && colTex != null)
             {
-                // Top-left corner positioning (standard osu! look)
-                int x = 20;
-                int y = 20;
-
-                Vector2 bgSize = skinManager!.GetLogicalSize(bgTex);
-                Vector2 colSize = skinManager.GetLogicalSize(colTex);
-
-                // Draw background
-                _spriteBatch.Draw(bgTex, new Rectangle(x, y, (int)bgSize.X, (int)bgSize.Y), Color.White);
-
-                // Draw color fill cropped by health percentage (from left to right)
-                int fillWidth = (int)(colTex.Width * Math.Clamp(health, 0.0, 1.0));
+                float scale = legacyStage is Rectangle stage ? stage.Height / ManiaLayoutEngine.DesignHeight * 0.7f : 1f;
+                Vector2 anchor = legacyStage is Rectangle bounds
+                    ? new Vector2(bounds.Right, downScroll ? bounds.Bottom : bounds.Top)
+                    : new Vector2(20, 20);
+                float rotation = legacyStage.HasValue ? (downScroll ? -MathHelper.PiOver2 : MathHelper.PiOver2) : 0;
+                DrawPiece(bgTex, Vector2.Zero);
+                Texture2D? marker = skinManager!.GetTexture("scorebar-marker");
+                bool modernMarker = marker != null;
+                Vector2 fillOffset = modernMarker ? new Vector2(12, 12) : new Vector2(5, 16);
+                float fill = (float)Math.Clamp(health, 0, 1);
+                int fillWidth = (int)(colTex.Width * fill);
                 if (fillWidth > 0)
+                    DrawPiece(colTex, fillOffset, new Rectangle(0, 0, fillWidth, colTex.Height));
+                marker ??= skinManager.GetTexture(health < 0.2 ? "scorebar-kidanger2" : health < 0.5 ? "scorebar-kidanger" : "scorebar-ki");
+                if (marker != null)
                 {
-                    var srcRect = new Rectangle(0, 0, fillWidth, colTex.Height);
-                    _spriteBatch.Draw(colTex, new Rectangle(x, y, (int)(colSize.X * health), (int)colSize.Y), srcRect, Color.White);
+                    Vector2 logicalFill = skinManager.GetLogicalSize(colTex);
+                    Vector2 offset = fillOffset + new Vector2(logicalFill.X * fill, modernMarker ? logicalFill.Y / 2 : 0);
+                    DrawPiece(marker, offset - skinManager.GetLogicalSize(marker) / 2);
+                }
+
+                void DrawPiece(Texture2D texture, Vector2 offset, Rectangle? source = null)
+                {
+                    Vector2 logical = skinManager!.GetLogicalSize(texture);
+                    Vector2 ratio = logical / new Vector2(texture.Width, texture.Height) * scale;
+                    SpriteEffects flip = SpriteEffects.None;
+                    if (legacyStage.HasValue)
+                    {
+                        flip = downScroll ? SpriteEffects.None : SpriteEffects.FlipVertically;
+                        offset = downScroll ? new Vector2(offset.Y, -offset.X) : new Vector2(offset.Y + logical.Y, offset.X);
+                    }
+                    _spriteBatch.Draw(texture, anchor + offset * scale, source, Color.White, rotation, Vector2.Zero, ratio, flip, 0f);
                 }
             }
             else

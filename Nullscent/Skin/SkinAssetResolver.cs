@@ -62,7 +62,7 @@ namespace Nullscent.Skin
                     {
                         if (!File.Exists(candidate.Path)) continue;
                         using var stream = File.OpenRead(candidate.Path);
-                        Vector2? pairedStandardSize = null;
+                            Vector2? pairedStandardSize = null;
                         if (candidate.Hd && TryGetStandardLogicalSize(name, out Vector2 standardSize))
                         {
                             var highResolutionInfo = StbImageSharp.ImageInfo.FromStream(stream);
@@ -239,13 +239,28 @@ namespace Nullscent.Skin
             if (stem.EndsWith("@2x", StringComparison.OrdinalIgnoreCase)) stem = stem[..^3];
             string[] extensions = extension.Length > 0 ? new[] { extension } : new[] { ".png", ".jpg", ".jpeg" };
             bool highResolutionFirst = preferHighResolution ?? preferHd;
-            foreach (bool hd in highResolutionFirst ? new[] { true, false } : new[] { false, true })
+            foreach (bool hd in ResolutionCandidates(highResolutionFirst))
             foreach (string ext in extensions)
             {
                 string path = Path.GetFullPath(Path.Combine(root, stem + (hd ? "@2x" : "") + ext));
                 if (path.StartsWith(root.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
                     yield return (path, hd);
             }
+        }
+
+        internal static IEnumerable<bool> ResolutionCandidates(bool highResolution)
+        {
+            if (highResolution) yield return true;
+            yield return false;
+        }
+
+        internal static string AnimationFrameName(string name, int index)
+        {
+            string extension = Path.GetExtension(name);
+            return extension.Equals(".png", StringComparison.OrdinalIgnoreCase)
+                || extension.Equals(".jpg", StringComparison.OrdinalIgnoreCase)
+                || extension.Equals(".jpeg", StringComparison.OrdinalIgnoreCase)
+                ? $"{name[..^extension.Length]}-{index}{extension}" : $"{name}-{index}";
         }
 
         public void Dispose()

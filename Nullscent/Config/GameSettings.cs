@@ -155,6 +155,7 @@ namespace Nullscent.Config
         /// Indica si se prefieren texturas de alta resolución (@2x) si están disponibles.
         /// </summary>
         public bool HighResolutionSkins { get; set; } = true;
+        public bool MyPcSucks { get; set; }
 
         /// <summary>
         /// Multiplicador de escala de altura para las notas en la skin (0.5 - 2.0).
@@ -202,6 +203,7 @@ namespace Nullscent.Config
         /// </summary>
         public bool ShowHitErrorBar { get; set; } = true;
         public HitErrorBarStyle HitErrorBarStyle { get; set; } = HitErrorBarStyle.Lazer;
+        public float ScoreMeterScale { get; set; } = 1f;
 
         /// <summary>
         /// Mostrar divisores de lanes.
@@ -380,6 +382,7 @@ namespace Nullscent.Config
                 LegacySkinCompatibilityMode = Nullscent.Skin.LegacySkinCompatibilityMode.Stable;
             if (!Enum.IsDefined(HitErrorBarStyle))
                 HitErrorBarStyle = HitErrorBarStyle.Lazer;
+            ScoreMeterScale = float.IsFinite(ScoreMeterScale) ? Math.Clamp(ScoreMeterScale, 0.5f, 2f) : 1f;
         }
 
         /// <summary>
@@ -413,8 +416,11 @@ namespace Nullscent.Config
             BackgroundDim = defaults.BackgroundDim;
             ShowApproachCircles = defaults.ShowApproachCircles;
             ShowHitLighting = defaults.ShowHitLighting;
+            MyPcSucks = defaults.MyPcSucks;
+            HighResolutionSkins = defaults.HighResolutionSkins;
             ShowHitErrorBar = defaults.ShowHitErrorBar;
             HitErrorBarStyle = defaults.HitErrorBarStyle;
+            ScoreMeterScale = defaults.ScoreMeterScale;
             ShowLaneDividers = defaults.ShowLaneDividers;
             NoteSpeedMultiplier = defaults.NoteSpeedMultiplier;
             IgnoreBeatmapSamples = defaults.IgnoreBeatmapSamples;

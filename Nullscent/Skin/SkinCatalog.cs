@@ -160,8 +160,7 @@ namespace Nullscent.Skin
 
                         foreach (int keyCount in result.ManiaKeyModes)
                             if (result.Definition.Keymodes.TryGetValue(keyCount, out ManiaKeymodeDefinition? mode))
-                                foreach (string name in ReferencedImages(mode, includeOptionalLighting: false).Distinct(StringComparer.OrdinalIgnoreCase))
-                                    AddAssetDiagnostic(result, root, name);
+                                AddLegacyAssetDiagnostics(result, root, mode);
                     }
                     else
                     {
@@ -170,8 +169,7 @@ namespace Nullscent.Skin
                         result.Warnings.Add("No hay skin.ini; se aplican reglas latest y nombres convencionales.");
                         foreach (int keyCount in result.ManiaKeyModes)
                             if (result.Definition.Keymodes.TryGetValue(keyCount, out ManiaKeymodeDefinition? mode))
-                                foreach (string name in ReferencedImages(mode, includeOptionalLighting: false).Distinct(StringComparer.OrdinalIgnoreCase))
-                                    AddAssetDiagnostic(result, root, name);
+                                AddLegacyAssetDiagnostics(result, root, mode);
                     }
                 }
 
@@ -209,14 +207,14 @@ namespace Nullscent.Skin
                 string key = property.Key;
                 if (property.Section == "General")
                 {
-                    if (key is "Name" or "Author" or "Version" or "AnimationFramerate") continue;
+                    if (key is "Name" or "Author" or "Version" or "AnimationFramerate" or "ScorebarManiaPos") continue;
                     AddUnsupported(result, property);
                     continue;
                 }
 
                 if (property.Section == "Fonts")
                 {
-                    if (key is "ComboPrefix" or "ComboOverlap") continue;
+                    if (key is "ComboPrefix" or "ComboOverlap" or "ScorePrefix" or "ScoreOverlap") continue;
                     AddUnsupported(result, property);
                     continue;
                 }
@@ -343,6 +341,22 @@ namespace Nullscent.Skin
                 $"Missing image asset '{name}'; the matching internal component will be used.", Asset: name));
         }
 
+        private static void AddLegacyAssetDiagnostics(SkinValidation result, string root, ManiaKeymodeDefinition mode)
+        {
+            foreach (string name in ReferencedImages(mode, includeOptionalLighting: false, includeJudgements: false)
+                         .Distinct(StringComparer.OrdinalIgnoreCase))
+                AddAssetDiagnostic(result, root, name);
+            foreach (var (key, name) in mode.JudgementAssets)
+            {
+                string conventional = $"mania-hit{key[3..]}";
+                if (name.Equals("_blank", StringComparison.OrdinalIgnoreCase)
+                    || !HasJudgement(name) && !HasJudgement(conventional))
+                    AddAssetDiagnostic(result, root, name);
+            }
+
+            bool HasJudgement(string name) => HasImage(root, name) || HasImage(root, SkinAssetResolver.AnimationFrameName(name, 0));
+        }
+
         private static void AddDiagnostic(SkinValidation result, SkinDiagnostic diagnostic)
         {
             if (!result.Diagnostics.Contains(diagnostic)) result.Diagnostics.Add(diagnostic);
@@ -373,7 +387,8 @@ namespace Nullscent.Skin
                 if (!string.IsNullOrWhiteSpace(name)) yield return name;
         }
 
-        internal static IEnumerable<string> ReferencedImages(ManiaKeymodeDefinition mode, bool includeOptionalLighting = true)
+        internal static IEnumerable<string> ReferencedImages(ManiaKeymodeDefinition mode, bool includeOptionalLighting = true,
+            bool includeJudgements = true)
         {
             foreach (var style in new[] { mode.NoteStyle, mode.ReceptorStyle, mode.LongHeadStyle, mode.LongBodyStyle, mode.LongTailStyle })
             {
@@ -386,7 +401,8 @@ namespace Nullscent.Skin
                     if (!string.IsNullOrWhiteSpace(asset)) yield return asset;
             foreach (var (part, asset) in mode.StageAssets)
                 if ((includeOptionalLighting || part != "light") && !string.IsNullOrWhiteSpace(asset)) yield return asset;
-            foreach (string asset in mode.JudgementAssets.Values) yield return asset;
+            if (includeJudgements)
+                foreach (string asset in mode.JudgementAssets.Values) yield return asset;
             if (includeOptionalLighting && !string.IsNullOrWhiteSpace(mode.LightingNoteAsset)) yield return mode.LightingNoteAsset;
             if (includeOptionalLighting && !string.IsNullOrWhiteSpace(mode.LightingHoldAsset)) yield return mode.LightingHoldAsset;
         }

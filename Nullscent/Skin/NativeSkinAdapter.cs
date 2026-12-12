@@ -42,6 +42,8 @@ namespace Nullscent.Skin
                 AnimationFramerate = loaded.AnimationFramerate,
                 ComboPrefix = string.IsNullOrWhiteSpace(loaded.ComboPrefix) ? "score" : loaded.ComboPrefix,
                 ComboOverlap = loaded.ComboOverlap,
+                ScorePrefix = string.IsNullOrWhiteSpace(loaded.ScorePrefix) ? "score" : loaded.ScorePrefix,
+                ScoreOverlap = loaded.ScoreOverlap,
                 Keymodes = loaded.Keymodes,
                 SharedAssets = loaded.SharedAssets
             };
@@ -57,6 +59,8 @@ namespace Nullscent.Skin
                 throw new InvalidDataException("legacyHudScale debe ser un número finito mayor que cero.");
             if (!float.IsFinite(definition.ComboOverlap))
                 throw new InvalidDataException("comboOverlap debe ser finito.");
+            if (!float.IsFinite(definition.ScoreOverlap))
+                throw new InvalidDataException("scoreOverlap debe ser finito.");
             if (definition.AnimationFramerate is int animationRate && !IsValidFrameRate(animationRate))
                 throw new InvalidDataException("animationFramerate debe ser -1 o estar entre 1 y 1000.");
 

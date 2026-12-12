@@ -396,10 +396,15 @@ namespace Nullscent.Skin
 
         private void PrepareHudAssets()
         {
-            foreach (string asset in new[] { "scorebar-bg", "scorebar-colour", "cursor", "hitlighting" })
+            foreach (string asset in new[] { "scorebar-bg", "scorebar-bg-mania", "scorebar-marker", "scorebar-ki",
+                         "scorebar-kidanger", "scorebar-kidanger2", "cursor", "hitlighting" })
                 ResolveAsset(asset);
+            GetAnimation("scorebar-colour");
+            if (_currentDefinition.UsesStableLegacyUnits)
+                GetAnimationFromProvider(_assets, "scorebar-colour-mania");
 
-            foreach (string prefix in new[] { "score", "default", _currentDefinition.ComboPrefix })
+            foreach (string prefix in new[] { "score", "default", _currentDefinition.ScorePrefix, _currentDefinition.ComboPrefix }
+                         .Distinct(StringComparer.OrdinalIgnoreCase))
             {
                 if (string.IsNullOrWhiteSpace(prefix)) continue;
                 var glyphs = new Dictionary<char, Texture2D?>();
@@ -408,6 +413,10 @@ namespace Nullscent.Skin
                 {
                     Texture2D? texture = ResolveAsset(NumberGlyphAssetName(prefix, character)).Texture;
                     if (texture == null && prefix.Equals("default", StringComparison.OrdinalIgnoreCase))
+                        texture = ResolveAsset(NumberGlyphAssetName("score", character)).Texture;
+                    if (texture == null && character == ',')
+                        texture = ResolveAsset(NumberGlyphAssetName(prefix, '.')).Texture;
+                    if (texture == null && character == '%')
                         texture = ResolveAsset(NumberGlyphAssetName("score", character)).Texture;
                     glyphs[character] = texture;
                     if (texture != null)
@@ -484,7 +493,7 @@ namespace Nullscent.Skin
             var frames = new List<Texture2D>();
             for (int i = 0; i < 1000; i++)
             {
-                ResolvedSkinAsset frame = provider.Resolve($"{fileName}-{i}");
+                ResolvedSkinAsset frame = provider.Resolve(SkinAssetResolver.AnimationFrameName(fileName, i));
                 if (frame.Texture == null) break;
                 RememberResolvedAsset(provider, frame);
                 frames.Add(frame.Texture);
@@ -615,8 +624,10 @@ namespace Nullscent.Skin
                 string suffix = key[3..];
                 string? internalName = internalProfile.JudgementAssets.TryGetValue(key, out string? internalHit)
                     ? internalHit : null;
+                var activeNames = sourceDefinition.Provider == SkinProviderKind.OsuLegacy
+                    ? LegacyManiaSkinAdapter.JudgementCandidates(configured, suffix) : new[] { configured };
                 var animation = ResolveAnimationCascade($"judgement {suffix}", profile.JudgementFramesPerSecond, internalOnly,
-                    new[] { configured }, new[] { internalName }, profile.JudgementTiming);
+                    activeNames, new[] { internalName }, profile.JudgementTiming);
                 if (animation != null) judgements[suffix] = animation;
             }
 
@@ -1039,6 +1050,10 @@ namespace Nullscent.Skin
         public (byte R, byte G, byte B, byte A)? GetGlobalColourHold(int keyCount) => ToTuple(Profile(keyCount).HoldColor);
         public string GetComboPrefix() => _currentDefinition.ComboPrefix;
         public float GetComboOverlap() => _currentDefinition.ComboOverlap;
+        public string GetScorePrefix() => _currentDefinition.ScorePrefix;
+        public float GetScoreOverlap() => _currentDefinition.ScoreOverlap;
+        internal bool HasGlyph(string prefix, char character) => _resolvedNumberSets.TryGetValue(prefix, out var set)
+            && set.Glyphs.TryGetValue(character, out Texture2D? glyph) && glyph != null;
         public float[]? GetLightingNWidths(int keyCount) => Profile(keyCount).LightingNoteWidths;
         public float[]? GetLightingLWidths(int keyCount) => Profile(keyCount).LightingHoldWidths;
         public (byte R, byte G, byte B, byte A)? GetColourLight(int keyCount, int columnIndex)
@@ -1084,15 +1099,25 @@ namespace Nullscent.Skin
         {
             return ManiaSkinRules.FlipKey(Profile(keyCount), columnIndex, pressed, downScroll);
         }
-        public Texture2D? GetScorebarBg() => GetTexture("scorebar-bg");
-        public Texture2D? GetScorebarColour() => GetTexture("scorebar-colour");
+        public Texture2D? GetScorebarBg() =>
+            (_currentDefinition.UsesStableLegacyUnits ? GetTexture("scorebar-bg-mania") : null) ?? GetTexture("scorebar-bg");
+
+        public Texture2D? GetScorebarColour(double time = 0, bool reducedEffects = false)
+        {
+            var frames = (_currentDefinition.UsesStableLegacyUnits ? GetAnimationFromProvider(_assets, "scorebar-colour-mania") : null)
+                ?? GetAnimation("scorebar-colour");
+            if (frames is not { Count: > 0 }) return null;
+            int rate = ResolvedSkinAnimation.ResolveFrameRate(_currentDefinition.AnimationFramerate ?? -1, frames.Count);
+            int frame = reducedEffects || !double.IsFinite(time) ? 0 : (int)(Math.Max(0, time) * rate / 1000 % frames.Count);
+            return frames[frame];
+        }
         public Texture2D? GetCursorTexture() => GetTexture("cursor");
 
         /// <summary>
         /// Dibuja un número en pantalla usando texturas del skin con un prefijo dado (ej: "default" para combo).
         /// </summary>
         public bool DrawNumber(SpriteBatch spriteBatch, string text, Vector2 position, string prefix, float scale, float alpha,
-            bool centered = true, float spacing = -2f, Color? tint = null)
+            bool centered = true, float spacing = -2f, Color? tint = null, bool rightAligned = false, float verticalStretch = 1f)
         {
             if (!_resolvedNumberSets.TryGetValue(prefix, out ResolvedNumberSet? numberSet)
                 || numberSet.MaxLogicalHeight <= 0f || text.Length == 0)
@@ -1101,34 +1126,24 @@ namespace Nullscent.Skin
             float totalWidth = 0f;
             for (int i = 0; i < text.Length; i++)
             {
-                Texture2D? texture = numberSet.Glyphs.TryGetValue(text[i], out Texture2D? found) ? found : null;
-                if (texture != null)
-                {
-                    Vector2 logicalSize = GetLogicalSize(texture);
-                    totalWidth += logicalSize.X * (numberSet.MaxLogicalHeight / logicalSize.Y) * scale + spacing;
-                }
-                else
-                {
-                    totalWidth += numberSet.MaxLogicalHeight * 0.6f * scale + spacing;
-                }
+                if (!numberSet.Glyphs.TryGetValue(text[i], out Texture2D? texture) || texture == null)
+                    return false;
+                totalWidth += GetLogicalSize(texture).X * scale + spacing;
             }
             totalWidth -= spacing;
 
-            float currentX = centered ? position.X - totalWidth / 2f : position.X;
-            float uniformH = numberSet.MaxLogicalHeight * scale;
+            float currentX = position.X - (rightAligned ? totalWidth : centered ? totalWidth / 2f : 0);
+            float centerY = position.Y;
+            Color colour = (tint ?? Color.White);
+            colour.A = (byte)(colour.A * Math.Clamp(alpha, 0, 1));
 
             for (int i = 0; i < text.Length; i++)
             {
-                Texture2D? texture = numberSet.Glyphs.TryGetValue(text[i], out Texture2D? found) ? found : null;
-                float width;
-                if (texture != null)
-                {
-                    Vector2 logicalSize = GetLogicalSize(texture);
-                    width = logicalSize.X * (numberSet.MaxLogicalHeight / logicalSize.Y) * scale;
-                    spriteBatch.Draw(texture, new Rectangle((int)currentX, (int)(position.Y - uniformH / 2f), (int)width, (int)uniformH), (tint ?? Color.White) * alpha);
-                }
-                else
-                    width = numberSet.MaxLogicalHeight * 0.6f * scale;
+                Texture2D texture = numberSet.Glyphs[text[i]]!;
+                Vector2 logicalSize = GetLogicalSize(texture);
+                float width = logicalSize.X * scale;
+                float height = logicalSize.Y * scale * verticalStretch;
+                spriteBatch.Draw(texture, new Rectangle((int)currentX, (int)(centerY - height / 2f), (int)width, (int)height), colour);
                 currentX += width + spacing;
             }
 

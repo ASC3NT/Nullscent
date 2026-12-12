@@ -118,6 +118,9 @@ namespace Nullscent.Skin
         public int? AnimationFramerate { get; init; }
         public string ComboPrefix { get; init; } = "score";
         public float ComboOverlap { get; init; }
+        public string ScorePrefix { get; init; } = "score";
+        public float ScoreOverlap { get; init; }
+        public bool UseHorizontalManiaScorebar { get; init; }
         public Dictionary<int, ManiaKeymodeDefinition> Keymodes { get; init; } = new();
         public Dictionary<string, string> SharedAssets { get; init; } = new(StringComparer.OrdinalIgnoreCase);
     }
@@ -477,8 +480,18 @@ namespace Nullscent.Skin
                 AnimationFramerate = config.AnimationFramerate,
                 ComboPrefix = config.ComboPrefix,
                 ComboOverlap = config.ComboOverlap,
+                ScorePrefix = config.ScorePrefix,
+                ScoreOverlap = config.ScoreOverlap,
+                UseHorizontalManiaScorebar = config.UseHorizontalManiaScorebar,
                 Keymodes = modes
             };
+        }
+
+        internal static string?[] JudgementCandidates(string? configured, string suffix)
+        {
+            string conventional = $"mania-hit{suffix}";
+            return string.Equals(configured, conventional, StringComparison.OrdinalIgnoreCase)
+                ? new[] { configured } : new[] { configured, conventional };
         }
 
         public static NoteBodyRenderMode DecodeBodyMode(int style,

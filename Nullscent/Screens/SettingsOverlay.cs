@@ -109,6 +109,13 @@ namespace Nullscent.Screens
             ));
 
             _settingItems.Add(OverlaySettingItem.CreateSlider(
+                "Legacy Meter Scale", 0.5f, 2f,
+                () => _settings.ScoreMeterScale,
+                value => { _settings.ScoreMeterScale = MathF.Round(value, 1); _settings.Save(); },
+                () => $"{_settings.ScoreMeterScale:F1}x"
+            ));
+
+            _settingItems.Add(OverlaySettingItem.CreateSlider(
                 "Scroll Speed",
                 1.0f, 40.0f,
                 () => (float)_settings.ScrollSpeed,
@@ -341,10 +348,27 @@ namespace Nullscent.Screens
                 }
             ));
 
+            _settingItems.Add(OverlaySettingItem.CreateSelector(
+                "Skin Resolution",
+                new[] { "LowResolution (SD)", "HighResolution (HD)" },
+                () => _settings.HighResolutionSkins ? 1 : 0,
+                index => _game.SetHighResolutionSkinAssets(index == 1)
+            ));
+
             _settingItems.Add(OverlaySettingItem.CreateToggle(
-                "HD Skin Assets",
-                () => _settings.HighResolutionSkins ? "ON" : "OFF",
-                () => _game.SetHighResolutionSkinAssets(!_settings.HighResolutionSkins)
+                "Hit Lighting",
+                () => _settings.MyPcSucks ? "OFF (MyPcSucks)" : _settings.ShowHitLighting ? "ON" : "OFF",
+                () =>
+                {
+                    Core.SettingsService.Instance.ShowHitLighting = !_settings.ShowHitLighting;
+                    _settings.Save();
+                }
+            ));
+
+            _settingItems.Add(OverlaySettingItem.CreateToggle(
+                "MyPcSucks",
+                () => _settings.MyPcSucks ? "ON" : "OFF",
+                () => { _settings.MyPcSucks = !_settings.MyPcSucks; _settings.Save(); }
             ));
 
             _settingItems.Add(OverlaySettingItem.CreateToggle(

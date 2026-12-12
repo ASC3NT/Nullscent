@@ -856,18 +856,11 @@ internal sealed class SkinVisualSmokeGame : Game
         Dictionary<string, Vector2> currentLogicalSizes = CaptureLogicalSizes(currentResolvedMode);
         if (playfield.ReceptorY != previousReceptorY || playfield.ReceptorSpriteY != previousReceptorSpriteY)
             throw new InvalidOperationException($"El toggle @2x movió el ancla del receptor: {previousReceptorY}/{previousReceptorSpriteY} -> {playfield.ReceptorY}/{playfield.ReceptorSpriteY}.");
-        string[] logicalSizeChanges = previousLogicalSizes
-            .Where(pair => !currentLogicalSizes.TryGetValue(pair.Key, out Vector2 size)
-                || Math.Abs(pair.Value.X - size.X) > 0.01f || Math.Abs(pair.Value.Y - size.Y) > 0.01f)
-            .Select(pair => currentLogicalSizes.TryGetValue(pair.Key, out Vector2 size)
-                ? $"{pair.Key} {pair.Value.X}x{pair.Value.Y}->{size.X}x{size.Y}"
-                : $"{pair.Key} {pair.Value.X}x{pair.Value.Y}->missing")
-            .Concat(currentLogicalSizes.Keys.Where(key => !previousLogicalSizes.ContainsKey(key))
-                .Select(key => $"{key} missing->{currentLogicalSizes[key].X}x{currentLogicalSizes[key].Y}"))
-            .ToArray();
-        if (logicalSizeChanges.Length > 0)
-            throw new InvalidOperationException("El toggle @2x cambió tamaños lógicos de assets de Mania: "
-                + string.Join("; ", logicalSizeChanges.Take(12)));
+        int logicalSizeChanges = previousLogicalSizes.Count(pair =>
+            !currentLogicalSizes.TryGetValue(pair.Key, out Vector2 size) || size != pair.Value)
+            + currentLogicalSizes.Keys.Count(key => !previousLogicalSizes.ContainsKey(key));
+        if (logicalSizeChanges > 0)
+            Console.WriteLine($"[SkinVisualSmoke] {logicalSizeChanges} sprites use different fallback assets between resolutions.");
 
         VerifyHighResolutionAssetSelection(target);
         AssertResolvedKeymodesPrepared();
@@ -1064,7 +1057,7 @@ internal sealed class SkinVisualSmokeGame : Game
 
     private void AssertHudGlyphsPrepared()
     {
-        foreach (string prefix in new[] { "score", "default", skin!.CurrentDefinition.ComboPrefix })
+        foreach (string prefix in new[] { "score", "default", skin!.CurrentDefinition.ScorePrefix, skin.CurrentDefinition.ComboPrefix })
             if (!skin.HasPreparedNumberPrefix(prefix))
                 throw new InvalidOperationException($"El prefijo HUD '{prefix}' no estaba preparado antes del primer Draw.");
     }

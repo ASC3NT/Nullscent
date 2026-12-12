@@ -75,7 +75,7 @@ namespace Nullscent.Rulesets.Mania.UI
         internal float LegacyVisibility => (float)Math.Clamp(1 - (_time - _lastHitTime - LegacyLifetime) / LegacyIdleFade, 0, 1);
         internal float LegacyHalfWidth(float scale) => (float)_maxWindow * 0.8f * scale;
 
-        public void Draw(SpriteBatch batch, Texture2D pixel, TrueTypeFontRenderer? font, HitErrorBarStyle style)
+        public void Draw(SpriteBatch batch, Texture2D pixel, TrueTypeFontRenderer? font, HitErrorBarStyle style, float legacyScale = 1f)
         {
             Viewport viewport = batch.GraphicsDevice.Viewport;
             // Draw using the current viewport, not the size at the start of the map.
@@ -84,7 +84,7 @@ namespace Nullscent.Rulesets.Mania.UI
             {
                 float visibility = LegacyVisibility;
                 if (visibility > 0)
-                    DrawLegacy(batch, pixel, viewport.Width, viewport.Height, scale, visibility);
+                    DrawLegacy(batch, pixel, viewport.Width, viewport.Height, scale * legacyScale, visibility);
                 return;
             }
 

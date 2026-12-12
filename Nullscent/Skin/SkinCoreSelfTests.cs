@@ -53,10 +53,38 @@ namespace Nullscent.Skin
             TestAnimationTimingResolution();
             TestHoldLightingAnimationLifecycle();
             TestProviderScopedAssetCascade();
+            TestLegacyJudgementResolutionRules();
             TestHitSoundSourcePrecedence();
             TestPairedHighResolutionLogicalSizing();
             TestTextureDownscalePreservesStraightAlphaEdges();
-            Console.WriteLine("[SkinTests] 43 deterministic skin checks passed.");
+            Console.WriteLine("[SkinTests] 44 deterministic skin checks passed.");
+        }
+
+        private static void TestLegacyJudgementResolutionRules()
+        {
+            string? Read(string name) => name switch
+            {
+                "mania-hit200" => "root SD",
+                "custom/200" => null,
+                "_blank" => "intentional blank",
+                _ => null
+            };
+
+            string? fallback = SkinAssetCascade.Resolve(Read, LegacyManiaSkinAdapter.JudgementCandidates("custom/200", "200"),
+                _ => "internal", new[] { "default" });
+            Assert(fallback == "root SD", "An unresolved override must try the active skin's conventional artwork before internal fallback.");
+            Assert(SkinAssetCascade.FirstResolved(Read, LegacyManiaSkinAdapter.JudgementCandidates("_blank", "200")) == "intentional blank",
+                "An explicit blank must stop the judgement fallback.");
+            Assert(SkinAssetResolver.ResolutionCandidates(false).SequenceEqual(new[] { false })
+                && SkinAssetResolver.ResolutionCandidates(true).SequenceEqual(new[] { true, false }),
+                "LowResolution must never read an HD-only file; HighResolution must retain its SD fallback.");
+            Assert(SkinAssetResolver.AnimationFrameName("custom/300.png", 0) == "custom/300-0.png",
+                "Explicit filename extensions must not break frame lookup.");
+
+            var preferences = new GameSettings { HighResolutionSkins = false, MyPcSucks = true, ScoreMeterScale = 1.8f };
+            var restored = System.Text.Json.JsonSerializer.Deserialize<GameSettings>(System.Text.Json.JsonSerializer.Serialize(preferences));
+            Assert(restored is { HighResolutionSkins: false, MyPcSucks: true, ScoreMeterScale: 1.8f },
+                "Texture resolution, reduced effects and meter scale are independently persisted.");
         }
 
         private static void TestLegacyOptionalLightingDefaults()

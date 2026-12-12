@@ -93,6 +93,8 @@ namespace Nullscent.Rulesets.Mania.UI
 
         public void Draw(double currentTime, SkinManager? skinManager, Color? holdComboColour = null)
         {
+            bool reducedEffects = Core.SettingsService.Instance.UseReducedGameplayEffects;
+            bool legacyHud = skinManager?.CurrentDefinition.UsesStableLegacyUnits == true;
             // Dibujar el juicio activo
             lock (_lock)
             {
@@ -129,6 +131,12 @@ namespace Nullscent.Rulesets.Mania.UI
                         // Desplazamiento vertical hacia arriba (drift de 40px)
                         float driftY = (float)(age / DISPLAY_LIFETIME) * 40.0f;
                         int textY = (int)(Position.Y + 15 - driftY);
+                        if (reducedEffects || legacyHud)
+                        {
+                            scale = 1f;
+                            textY = (int)Position.Y;
+                            if (legacyHud) alpha = (float)Math.Clamp((220d - age) / 40d, 0, 1);
+                        }
 
                         Texture2D? judgementTexture = skinManager?.GetJudgementFrame(KeyCount, _activeJudgement.Result.ToString(), age);
                         if (judgementTexture != null)
@@ -149,13 +157,15 @@ namespace Nullscent.Rulesets.Mania.UI
                                 hitScale = MathHelper.Lerp(0.7f, 0.4f, (float)Math.Clamp((age - 180d) / 40d, 0, 1));
                             float hitAlpha = age < 20 ? (float)(age / 20d)
                                 : age < 180 ? 1f : (float)Math.Clamp((220d - age) / 40d, 0, 1);
+                            if (reducedEffects) hitScale = 1f;
                             Vector2 logicalSize = skinManager!.GetLogicalSize(judgementTexture);
                             int texW = (int)(logicalSize.X * skinScale * hitScale);
                             int texH = (int)(logicalSize.Y * skinScale * hitScale);
                             var destRect = new Rectangle((int)Position.X - texW / 2, (int)Position.Y - texH / 2, texW, texH);
-                            _spriteBatch.Draw(judgementTexture, destRect, Color.White * hitAlpha);
+                            if (hitAlpha > 0)
+                                _spriteBatch.Draw(judgementTexture, destRect, new Color(255, 255, 255, (int)(255 * hitAlpha)));
                         }
-                        else if (_fontRenderer != null)
+                        else if (_fontRenderer != null && alpha > 0)
                         {
                             string text = GetTextForResult(_activeJudgement.Result);
                             _fontRenderer.SetFontSize(48);
@@ -168,7 +178,7 @@ namespace Nullscent.Rulesets.Mania.UI
 
             // osu! shows the previous combo briefly when it breaks.
             double breakAge = currentTime - _comboBreakTime;
-            if (_comboBreakValue > 0 && breakAge >= 0 && breakAge < 200)
+            if (!reducedEffects && _comboBreakValue > 0 && breakAge >= 0 && breakAge < 200)
             {
                 float progress = (float)(breakAge / 200d);
                 float breakAlpha = 0.8f * (1f - progress);
@@ -201,14 +211,14 @@ namespace Nullscent.Rulesets.Mania.UI
                 float comboScale = 1.0f;
 
                 // Animación de rebote de escala en combo
-                if (timeSinceLastHit < 100)
+                if (!reducedEffects && !legacyHud && timeSinceLastHit is >= 0 and < 100)
                 {
                     float t = (float)(timeSinceLastHit / 100.0);
                     comboScale = MathHelper.Lerp(1.3f, 1.0f, t);
                 }
 
                 // Desvanecer combo suave tras 1 segundo de inactividad
-                if (timeSinceLastHit > 1000)
+                if (!legacyHud && timeSinceLastHit > 1000)
                 {
                     float t = (float)((timeSinceLastHit - 1000.0) / 1000.0);
                     comboAlpha = MathHelper.Lerp(1.0f, 0.0f, Math.Clamp(t, 0.0f, 1.0f));
@@ -223,9 +233,13 @@ namespace Nullscent.Rulesets.Mania.UI
                     }
 
                     float drawScale = comboScale * (skinManager?.GetLegacyHudScale(LayoutScale) ?? LayoutScale);
+                    float verticalStretch = legacyHud && !reducedEffects
+                        ? 1 + 0.4f * MathF.Pow(1 - Math.Clamp((float)(timeSinceLastHit / 300), 0, 1), 2)
+                        : 1f;
                     bool drawn = skinManager != null && skinManager.DrawNumber(_spriteBatch, _cachedComboString,
                         ComboPosition, skinManager.GetComboPrefix(), drawScale, comboAlpha,
-                        spacing: -skinManager.GetComboOverlap() * drawScale, tint: holdComboColour ?? Color.White);
+                        spacing: -skinManager.GetComboOverlap() * drawScale, tint: holdComboColour ?? Color.White,
+                        verticalStretch: verticalStretch);
                     if (!drawn && _fontRenderer != null)
                     {
                         _fontRenderer.SetFontSize(36);

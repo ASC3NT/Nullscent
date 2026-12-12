@@ -74,6 +74,10 @@ namespace Nullscent.Rulesets.Mania.UI
 
         // Propiedad expuesta para acceder al gestor de juicios desde el exterior
         public JudgementDisplayManager? JudgementDisplayManager => _judgementDisplayManager;
+        internal Rectangle? StageBounds => _layoutResult is { } layout
+            ? new Rectangle(_stageX, (int)MathF.Round(layout.OffsetY), _stageWidth,
+                (int)MathF.Round(ManiaLayoutEngine.DesignHeight * layout.Scale))
+            : null;
 
         private Texture2D CreateRadialGlowTexture(GraphicsDevice graphicsDevice, int size)
         {
@@ -640,7 +644,7 @@ namespace Nullscent.Rulesets.Mania.UI
 
         private void AddExplosion(HitResult result, double currentTime)
         {
-            bool showHitLighting = Core.SettingsService.Instance.ShowHitLighting;
+            bool showHitLighting = Core.SettingsService.Instance.DrawHitLighting;
             bool isLightingEnabled = _skinManager?.IsLightingEnabled(_totalColumnCount) ?? true;
             if (!showHitLighting || !isLightingEnabled)
                 return;
@@ -1097,7 +1101,7 @@ namespace Nullscent.Rulesets.Mania.UI
 
             // StageLight is part of the column background, below notes and keys.
             float stageLightProgress = _isPressed ? 1f : (float)Math.Clamp((_stageLightEndTime - currentTime) / 250d, 0, 1);
-            if (stageLightProgress > 0)
+            if (stageLightProgress > 0 && !Core.SettingsService.Instance.UseReducedGameplayEffects)
             {
                 ResolvedManiaKeymode? resolvedMode = _skinManager?.GetResolvedKeymode(_totalColumnCount);
                 Texture2D? stageLight = resolvedMode != null && resolvedMode.StageAssets.TryGetValue("light", out ResolvedSkinAnimation? stageLightAnimation)
@@ -1234,6 +1238,8 @@ namespace Nullscent.Rulesets.Mania.UI
 
         public void DrawForeground(SpriteBatch spriteBatch, Texture2D radialGlow, double currentTime, int receptorY, bool downScroll)
         {
+            if (!Core.SettingsService.Instance.DrawHitLighting) return;
+
             DrawHoldLighting(spriteBatch, currentTime, receptorY, downScroll);
 
             ResolvedManiaKeymode? resolvedMode = _skinManager?.GetResolvedKeymode(_totalColumnCount);

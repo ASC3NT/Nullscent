@@ -21,6 +21,9 @@ namespace Nullscent.Skin
         public string Author { get; set; } = string.Empty;
         public string ComboPrefix { get; set; } = "score";
         public float ComboOverlap { get; set; }
+        public string ScorePrefix { get; set; } = "score";
+        public float ScoreOverlap { get; set; }
+        public bool UseHorizontalManiaScorebar { get; set; }
         // A folder without skin.ini uses the newest legacy rules. An ini without
         // Version uses 1.0, as specified by the osu! skinning contract.
         public string Version { get; set; } = "latest";
@@ -254,6 +257,15 @@ namespace Nullscent.Skin
                         {
                             if (kvp.Key == "ComboPrefix")
                                 config.ComboPrefix = kvp.Value;
+                            else if (kvp.Key == "ScorePrefix")
+                                config.ScorePrefix = kvp.Value;
+                            else if (kvp.Key == "ScoreOverlap")
+                            {
+                                if (TryParseFiniteFloat(kvp.Value, out float scoreOverlap))
+                                    config.ScoreOverlap = scoreOverlap;
+                                else
+                                    ReportMalformed(config, kvp, "ScoreOverlap must be a finite number.");
+                            }
                             else if (kvp.Key == "ComboOverlap"
                                 && TryParseFiniteFloat(kvp.Value, out float overlap))
                                 config.ComboOverlap = overlap;
@@ -349,6 +361,12 @@ namespace Nullscent.Skin
                         config.AnimationFramerate = fps;
                     else
                         ReportMalformed(config, property, "AnimationFramerate must be -1 or a positive integer.");
+                    break;
+                case "ScorebarManiaPos":
+                    if (property.Value is "0" or "1")
+                        config.UseHorizontalManiaScorebar = property.Value == "1";
+                    else
+                        ReportMalformed(config, property, "ScorebarManiaPos must be 0 or 1.");
                     break;
             }
         }

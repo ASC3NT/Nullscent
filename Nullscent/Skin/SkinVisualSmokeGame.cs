@@ -42,6 +42,7 @@ internal sealed class SkinVisualSmokeGame : Game
     private readonly string? timelineOutputDirectory;
     private readonly string? atReleaseTimelineOutputDirectory;
     private readonly double atReleaseTimelineDurationMs;
+    private readonly double atReleaseScrollSpeed;
     private readonly string[]? switchSequence;
     private readonly string? switchSequenceOutputDirectory;
     private readonly LegacySkinCompatibilityMode[]? compatibilitySequence;
@@ -92,7 +93,7 @@ internal sealed class SkinVisualSmokeGame : Game
         string? highResolutionSequenceOutputDirectory = null,
         string? atReleaseTimelineOutputDirectory = null,
         double atReleaseTimelineDurationMs = 1200,
-        bool holdThroughAutoCompletion = false)
+        bool holdThroughAutoCompletion = false, double atReleaseScrollSpeed = 8)
     {
         if (keyCount < 1 || keyCount > 18) throw new ArgumentOutOfRangeException(nameof(keyCount));
         if (viewportWidth < 640 || viewportHeight < 480) throw new ArgumentOutOfRangeException(nameof(viewportWidth), "La resolución de smoke debe ser de al menos 640x480.");
@@ -128,8 +129,10 @@ internal sealed class SkinVisualSmokeGame : Game
             || switchCompatibilityMode != null || timelineOutputDirectory != null || switchSequence != null
             || compatibilitySequence != null || highResolutionSequence != null || stageOnly))
             throw new ArgumentException("El smoke AT de LN se ejecuta aislado de otros cambios de skin, perfil, viewport y stage.");
-        if (!double.IsFinite(atReleaseTimelineDurationMs) || atReleaseTimelineDurationMs < 100 || atReleaseTimelineDurationMs > 60000)
-            throw new ArgumentOutOfRangeException(nameof(atReleaseTimelineDurationMs), "La duración del fixture AT debe estar entre 100 y 60000 ms.");
+        if (!double.IsFinite(atReleaseTimelineDurationMs) || atReleaseTimelineDurationMs < 49 || atReleaseTimelineDurationMs > 60000)
+            throw new ArgumentOutOfRangeException(nameof(atReleaseTimelineDurationMs), "La duración del fixture AT debe estar entre 49 y 60000 ms.");
+        if (!double.IsFinite(atReleaseScrollSpeed) || atReleaseScrollSpeed is < 1 or > 42)
+            throw new ArgumentOutOfRangeException(nameof(atReleaseScrollSpeed));
         this.skinPath = skinPath;
         this.keyCount = keyCount;
         this.outputPath = Path.GetFullPath(outputPath);
@@ -148,6 +151,7 @@ internal sealed class SkinVisualSmokeGame : Game
         this.atReleaseTimelineOutputDirectory = atReleaseTimelineOutputDirectory == null
             ? null : Path.GetFullPath(atReleaseTimelineOutputDirectory);
         this.atReleaseTimelineDurationMs = atReleaseTimelineDurationMs;
+        this.atReleaseScrollSpeed = atReleaseScrollSpeed;
         this.holdThroughAutoCompletion = holdThroughAutoCompletion;
         this.switchSequence = switchSequence?.Select(path =>
             path.Equals("internal", StringComparison.OrdinalIgnoreCase) ? "internal" : Path.GetFullPath(path)).ToArray();
@@ -252,7 +256,7 @@ internal sealed class SkinVisualSmokeGame : Game
                 LongNoteRenderDiagnostics.DrawOutlines = true;
                 LongNoteRenderDiagnostics.DrawCheckerboardLaneBackground = true;
                 ReportAtReleaseLongNoteAssets();
-                playfield.Update(timelineCurrentTime, score, 8, null, downScroll);
+                playfield.Update(timelineCurrentTime, score, atReleaseScrollSpeed, null, downScroll);
             }
             else if (timelineOutputDirectory == null)
             {
@@ -278,7 +282,7 @@ internal sealed class SkinVisualSmokeGame : Game
         GraphicsDevice.Clear(atReleaseTimelineOutputDirectory == null
             ? new Color(6, 9, 16) : new Color(40, 74, 102));
         playfield!.Draw(timelineOutputDirectory == null && atReleaseTimelineOutputDirectory == null
-            ? 1040 : timelineCurrentTime, 8, null, downScroll);
+            ? 1040 : timelineCurrentTime, atReleaseTimelineOutputDirectory == null ? 8 : atReleaseScrollSpeed, null, downScroll);
         if (atReleaseTimelineOutputDirectory != null)
         {
             AdvanceAtReleaseTimelineSmoke();
@@ -510,7 +514,7 @@ internal sealed class SkinVisualSmokeGame : Game
         }
 
         timelineCurrentTime = next.Time;
-        playfield.Update(next.Time, score!, 8, null, downScroll);
+        playfield.Update(next.Time, score!, atReleaseScrollSpeed, null, downScroll);
         if (next.Name == "tail-p1-release"
             && (atReleaseTimelineNote is not { State: LongNoteState.Finished }
                 || atReleaseTimelineNote.TailResult == HitResult.Miss))

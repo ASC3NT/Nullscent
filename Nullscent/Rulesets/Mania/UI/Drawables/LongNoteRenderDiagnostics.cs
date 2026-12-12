@@ -122,7 +122,7 @@ internal static class LongNoteRenderDiagnostics
     public static void LogFrame(LongNote note, double currentTime, bool downScroll, int receptorY,
         int rawHeadY, int headY, int rawTailY, int tailY,
         int rawBodyTop, int rawBodyBottom, int bodyTop, int bodyBottom,
-        bool headClamped, bool tailClamped, bool isDrawn, bool tailMaskedAtReceptor, int column,
+        bool headClamped, bool tailClamped, bool isDrawn, int? tailMaskBoundary, int column,
         bool drawableIsJudged, bool traceFrame)
     {
         if (!Enabled || !traceFrame) return;
@@ -133,7 +133,7 @@ internal static class LongNoteRenderDiagnostics
             $"scroll={(downScroll ? "down" : "up")} receptorY={receptorY} " +
             $"headY={rawHeadY}->{headY} clamped={headClamped} tailY={rawTailY}->{tailY} clamped={tailClamped} " +
             $"body={rawBodyTop}..{rawBodyBottom}->{bodyTop}..{bodyBottom} " +
-            $"tailClip={(tailMaskedAtReceptor ? $"at-{receptorY}" : "none")} drawableJudged={drawableIsJudged} " +
+            $"tailClip={(tailMaskBoundary is int boundary ? $"at-{boundary}" : "none")} drawableJudged={drawableIsJudged} " +
             $"drawn={isDrawn} draws={DrawCallCount}");
     }
 

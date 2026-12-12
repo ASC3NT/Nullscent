@@ -455,6 +455,7 @@ namespace Nullscent.Skin
         public Texture2D? GetTexture(string fileName) => ResolveAsset(fileName).Texture;
         public Vector2 GetLogicalSize(Texture2D texture) => _assetInfo.TryGetValue(texture, out var asset)
             ? asset.LogicalSize : new Vector2(texture.Width, texture.Height);
+        internal bool IsIntentionalBlank(Texture2D texture) => ReferenceEquals(texture, _blankTexture);
         /// <summary>
         /// Resolves an exact animation name from the active provider, then the internal provider.
         /// Semantic alternatives such as hold head-to-note fallback are handled by the resolved-keymode cascade.

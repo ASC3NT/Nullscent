@@ -31,6 +31,20 @@ namespace Nullscent.Rulesets.Mania.UI.Drawables
         public static (int TopY, int BottomY) OffsetBodySpan(int topY, int bottomY, int offsetY) =>
             (topY + offsetY, bottomY + offsetY);
 
+        public static (int TopY, int BottomY) GetVisibleBodySpan(int topY, int bottomY,
+            int viewTop, int viewBottom, int? receptorY, bool downScroll)
+        {
+            if (receptorY.HasValue)
+            {
+                if (downScroll) viewBottom = Math.Min(viewBottom, receptorY.Value);
+                else viewTop = Math.Max(viewTop, receptorY.Value);
+            }
+            return (Math.Max(topY, viewTop), Math.Min(bottomY, viewBottom));
+        }
+
+        public static bool ShouldFreezeHead(LongNoteState state, bool heldContinuously, double time, double startTime) =>
+            state == LongNoteState.Holding && heldContinuously && time >= startTime;
+
         public static (int TopY, int BottomY) GetBodySpan(int headY, int tailY, int headHeight, int tailHeight,
             bool downScroll, float headConnectionRatio, float tailConnectionRatio)
         {
@@ -43,8 +57,16 @@ namespace Nullscent.Rulesets.Mania.UI.Drawables
                 ? tailY + Math.Max(0, tailHeight) * tailRatio
                 : tailY - Math.Max(0, tailHeight) * tailRatio;
 
-            return ((int)MathF.Round(Math.Min(headConnection, tailConnection)),
-                (int)MathF.Round(Math.Max(headConnection, tailConnection)));
+            float top = downScroll ? tailConnection : headConnection;
+            float bottom = downScroll ? headConnection : tailConnection;
+            if (bottom < top)
+            {
+                // The cap joins already overlap. Reversing them would invent an
+                // extra strip of body inside the caps on a very short hold.
+                int join = (int)MathF.Round(top + (bottom - top) / 2);
+                return (join, join);
+            }
+            return ((int)MathF.Round(top), (int)MathF.Round(bottom));
         }
 
         public static double BodyAnimationElapsedMs(LongNoteState state, double currentTime,
@@ -148,7 +170,19 @@ namespace Nullscent.Rulesets.Mania.UI.Drawables
                 ? Math.Max(0, blockHeight - offsetWithinTile - height)
                 : offsetWithinTile;
 
-            double sourcePixelsPerDisplayPixel = textureHeight / (double)blockHeight;
+            return GetSourceRows(displaySourceY, height, blockHeight, textureHeight);
+        }
+
+        public static (int Y, int Height) GetStretchSourceRange(int y, int height, int bodyTopY, int bodyBottomY,
+            int textureHeight, bool flipVertically)
+        {
+            int offset = flipVertically ? bodyBottomY - y - height : y - bodyTopY;
+            return GetSourceRows(offset, height, bodyBottomY - bodyTopY, textureHeight);
+        }
+
+        private static (int Y, int Height) GetSourceRows(int displaySourceY, int height, int displayHeight, int textureHeight)
+        {
+            double sourcePixelsPerDisplayPixel = textureHeight / (double)displayHeight;
             int sourceY = (int)Math.Floor(displaySourceY * sourcePixelsPerDisplayPixel);
             int sourceBottom = (int)Math.Ceiling((displaySourceY + height) * sourcePixelsPerDisplayPixel);
             sourceY = Math.Clamp(sourceY, 0, textureHeight - 1);

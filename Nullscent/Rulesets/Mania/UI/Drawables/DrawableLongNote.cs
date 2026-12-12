@@ -50,6 +50,9 @@ namespace Nullscent.Rulesets.Mania.UI.Drawables
             _longNote = longNote;
         }
 
+        private double VisualHeadTime => _longNote.TailReleaseTime > 0
+            ? Math.Max(_longNote.StartTime, _longNote.TailReleaseTime) : _longNote.StartTime;
+
         public override void Update(double currentTime, double scrollSpeed, float receptorPosition, bool downScroll,
             int screenHeight, int? layoutReceptorY = null, int scrollTop = 0, int? scrollBottom = null)
         {
@@ -69,8 +72,7 @@ namespace Nullscent.Rulesets.Mania.UI.Drawables
             // Determinar si la nota ya salió físicamente de los límites de la pantalla
             int receptorY = layoutReceptorY ?? (int)(downScroll ? screenHeight * receptorPosition : screenHeight * (1 - receptorPosition));
 
-            double bottomTime = (_longNote.TailReleaseTime > 0) ? _longNote.TailReleaseTime : _longNote.StartTime;
-            int headY = CalculateYPosition(bottomTime, currentTime, scrollSpeed, receptorY, downScroll, screenHeight);
+            int headY = CalculateYPosition(VisualHeadTime, currentTime, scrollSpeed, receptorY, downScroll, screenHeight);
             int tailY = CalculateYPosition(_longNote.EndTime, currentTime, scrollSpeed, receptorY, downScroll, screenHeight);
             int topY = Math.Min(headY, tailY);
             int bottomY = Math.Max(headY, tailY);
@@ -105,47 +107,28 @@ namespace Nullscent.Rulesets.Mania.UI.Drawables
 #endif
 
             // Calculate head and tail Y positions (use release time to prevent jumping/teleporting when released early)
-            double bottomTime = (_longNote.TailReleaseTime > 0) ? _longNote.TailReleaseTime : _longNote.StartTime;
-            int headY = CalculateYPosition(bottomTime, currentTime, scrollSpeed, receptorY, downScroll, screenHeight);
+            int headY = CalculateYPosition(VisualHeadTime, currentTime, scrollSpeed, receptorY, downScroll, screenHeight);
             int tailY = CalculateYPosition(_longNote.EndTime, currentTime, scrollSpeed, receptorY, downScroll, screenHeight);
             int rawHeadY = headY;
             int rawTailY = tailY;
-            bool headClamped = false;
-            bool tailClamped = false;
             Rectangle? bodyDebugRect = null;
             Rectangle? tailDebugRect = null;
             Rectangle? headDebugRect = null;
-
-            // Clampar la cabeza de la LN al receptor si está siendo sostenida (Holding) y no se ha soltado antes
-            if (_longNote.State == LongNoteState.Holding && _longNote.HasHeldContinuously)
-            {
-                headY = receptorY;
-                headClamped = headY != rawHeadY;
-
-                // Capping: prevent drawing the note past the receptor in the direction of scroll when holding past EndTime
-                if (downScroll)
-                {
-                    headY = Math.Min(headY, receptorY);
-                    int beforeTailClamp = tailY;
-                    tailY = Math.Min(tailY, receptorY);
-                    tailClamped = tailY != beforeTailClamp;
-                }
-                else
-                {
-                    headY = Math.Max(headY, receptorY);
-                    int beforeTailClamp = tailY;
-                    tailY = Math.Max(tailY, receptorY);
-                    tailClamped = tailY != beforeTailClamp;
-                }
-            }
 
             // Obtener texturas de cabeza y cola para calcular su altura real
             ResolvedManiaKeymode? resolvedMode = skinManager?.GetResolvedKeymode(keyCount);
             ResolvedManiaLane? resolvedLane = resolvedMode != null && columnIndex >= 0 && columnIndex < resolvedMode.Lanes.Count
                 ? resolvedMode.Lanes[columnIndex] : null;
-            bool tailMaskedAtReceptor = resolvedMode?.Definition.ClipHoldTailAtReceptorWhileHolding == true
-                                        && _longNote.State == LongNoteState.Holding
-                                        && _longNote.HeadJudged && _longNote.HeadResult != HitResult.Miss;
+            bool legacyMask = resolvedMode?.Definition.ClipHoldTailAtReceptorWhileHolding == true;
+            bool freezeHead = LongNoteRenderRules.ShouldFreezeHead(_longNote.State, _longNote.HasHeldContinuously,
+                currentTime, legacyMask ? _longNote.StartTime : double.NegativeInfinity);
+            bool tailMaskedAtReceptor = legacyMask && freezeHead;
+            if (freezeHead)
+            {
+                headY = receptorY;
+                if (!legacyMask)
+                    tailY = downScroll ? Math.Min(tailY, receptorY) : Math.Max(tailY, receptorY);
+            }
             ResolvedSkinAnimation? headAnimation = resolvedLane?.LongHead;
             ResolvedSkinAnimation? tailAnimation = resolvedLane?.LongTail;
             Texture2D? headTexture = headAnimation?.FrameAt(currentTime);
@@ -173,69 +156,51 @@ namespace Nullscent.Rulesets.Mania.UI.Drawables
                     drawWidth, columnWidth, layoutScale, noteHeightScale);
             }
 
-            int headHeight = HEAD_HEIGHT;
-            if (headTexture != null)
+            int CapHeight(Texture2D? texture, SkinSpriteMetrics metrics, float width, int fallbackHeight)
             {
-                if (headTexture.Width <= 2 || headTexture.Height <= 2)
-                {
-                    headHeight = 0;
-                }
-                else
-                {
-                    headHeight = Math.Max(1, (int)MathF.Round(PieceHeight(headTexture, headMetrics, headWidth)));
-                }
+                if (texture == null) return fallbackHeight;
+                if (skinManager!.IsIntentionalBlank(texture)) return 0;
+                return Math.Max(1, (int)MathF.Round(PieceHeight(texture, metrics, width)));
             }
 
-            int tailHeight = TAIL_HEIGHT;
-            if (tailTexture != null)
-            {
-                if (tailTexture.Width <= 2 || tailTexture.Height <= 2)
-                {
-                    tailHeight = 0;
-                }
-                else
-                {
-                    tailHeight = Math.Max(1, (int)MathF.Round(PieceHeight(tailTexture, tailMetrics, tailWidth)));
-                }
-            }
-            else
-            {
-                tailHeight = 0;
-            }
-
-            // The keymode supplies overlap ratios for cap/body assembly. Legacy uses
-            // edge joins; native families can extend the body under transparent caps.
+            int headHeight = CapHeight(headTexture, headMetrics, headWidth, HEAD_HEIGHT);
+            int tailHeight = CapHeight(tailTexture, tailMetrics, tailWidth, TAIL_HEIGHT);
+            // Keep the legacy texture domain attached to the projected chart
+            // endpoints. Freezing changes the visible interval, not the UVs.
             ManiaHoldAssemblyDefinition assembly = resolvedMode?.Definition.HoldAssembly ?? ManiaHoldAssemblyDefinition.Default;
+            int headOffset = (int)MathF.Round(headMetrics.OffsetY * layoutScale);
+            int tailOffset = (int)MathF.Round(tailMetrics.OffsetY * layoutScale);
+            int chartHeadY = legacyMask && VisualHeadTime != _longNote.StartTime
+                ? CalculateYPosition(_longNote.StartTime, currentTime, scrollSpeed, receptorY, downScroll, screenHeight)
+                : rawHeadY;
             (int bodyTopY, int bodyBottomY) = LongNoteRenderRules.GetBodySpan(
-                headY, tailY, headHeight, tailHeight, downScroll,
+                (legacyMask ? chartHeadY : headY) + headOffset, tailY + tailOffset, headHeight, tailHeight, downScroll,
                 assembly.HeadConnectionRatio, assembly.TailConnectionRatio);
             int bodyOffsetY = (int)MathF.Round(bodyMetrics.OffsetY * layoutScale);
             (bodyTopY, bodyBottomY) = LongNoteRenderRules.OffsetBodySpan(bodyTopY, bodyBottomY, bodyOffsetY);
             int rawBodyTopY = bodyTopY;
             int rawBodyBottomY = bodyBottomY;
 
-            // Capping: prevent the body from extending past the receptor in the direction of scroll
-            if (downScroll)
+            int? bodyMask = null;
+            if (legacyMask && (freezeHead || chartHeadY != headY))
             {
-                bodyTopY = Math.Min(bodyTopY, receptorY);
-                bodyBottomY = Math.Min(bodyBottomY, receptorY);
+                int joinDepth = (int)MathF.Round(headHeight * assembly.HeadConnectionRatio);
+                int headJoin = headY + headOffset + bodyOffsetY + (downScroll ? -joinDepth : joinDepth);
+                bodyMask = freezeHead
+                    ? (downScroll ? Math.Min(receptorY, headJoin) : Math.Max(receptorY, headJoin))
+                    : headJoin;
             }
-            else
+            else if (!legacyMask)
             {
-                bodyTopY = Math.Max(bodyTopY, receptorY);
-                bodyBottomY = Math.Max(bodyBottomY, receptorY);
+                // Preserve native composition.
+                bodyTopY = downScroll ? Math.Min(bodyTopY, receptorY) : Math.Max(bodyTopY, receptorY);
+                bodyBottomY = downScroll ? Math.Min(bodyBottomY, receptorY) : Math.Max(bodyBottomY, receptorY);
             }
 
-            int topY = Math.Min(bodyTopY, bodyBottomY);
-            int bottomY = Math.Max(bodyTopY, bodyBottomY);
-
-            // Culling check
-            if (bottomY < -50 || topY > screenHeight + 50)
-                return;
-
-            // Clamp to screen
-            int clampedTopY = Math.Max(-50, topY);
-            int clampedBottomY = Math.Min(screenHeight + 50, bottomY);
+            int topY = bodyTopY;
+            int bottomY = bodyBottomY;
+            var (clampedTopY, clampedBottomY) = LongNoteRenderRules.GetVisibleBodySpan(
+                topY, bottomY, ScrollTop, ScrollBottom, bodyMask, downScroll);
             int bodyHeight = clampedBottomY - clampedTopY;
             if (bodyHeight > 0)
                 bodyDebugRect = new Rectangle(bodyX, clampedTopY, Math.Max(1, (int)MathF.Round(bodyWidth)), bodyHeight);
@@ -311,17 +276,11 @@ namespace Nullscent.Rulesets.Mania.UI.Drawables
                                 }
                                 else
                                 {
-                                    int tileCount = (totalLNHeight + blockH - 1) / blockH;
                                     int drawWidth = Math.Max(1, (int)MathF.Round(bodyWidth));
-                                    for (int tileIndex = 0; tileIndex < tileCount; tileIndex++)
+                                    for (int drawY = clampedTopY; drawY < clampedBottomY;)
                                     {
-                                        int tileOriginY = LongNoteRenderRules.TileOriginY(topY, bottomY, blockH,
-                                            bodyMode, downScroll, tileIndex);
-                                        int drawY = Math.Max(clampedTopY, tileOriginY);
-                                        int drawBottomY = Math.Min(clampedBottomY, tileOriginY + blockH);
-                                        int drawH = drawBottomY - drawY;
-                                        if (drawH <= 0) continue;
-
+                                        int drawH = LongNoteRenderRules.MaxTileSegmentHeight(drawY, clampedBottomY - drawY,
+                                            topY, bottomY, blockH, bodyMode, downScroll);
                                         Rectangle srcRect = GetSourceRectForSegment(drawY, drawH, topY, bottomY,
                                             bodyMode, bodyTexture, blockH, downScroll, flipBody, out SpriteEffects effects);
                                         var tileRect = new Rectangle(bodyX, drawY, drawWidth, drawH);
@@ -331,6 +290,7 @@ namespace Nullscent.Rulesets.Mania.UI.Drawables
                                         LongNoteRenderDiagnostics.TraceDraw("body", bodyTexture,
                                             skinManager!.GetLogicalSize(bodyTexture), tileRect, srcRect, effects, traceFrame);
 #endif
+                                        drawY += drawH;
                                     }
                                 }
                             }
@@ -397,7 +357,8 @@ namespace Nullscent.Rulesets.Mania.UI.Drawables
             // osu! draws the head above the masked body and tail. Preserve that
             // order explicitly: an opaque tail texture must not cover the head
             // when short holds overlap their caps.
-            if ((!_longNote.TailJudged || _longNote.State == LongNoteState.Broken) && tailY >= -50 && tailY <= screenHeight + 50)
+            if ((!_longNote.TailJudged || _longNote.State == LongNoteState.Broken)
+                && IntersectsViewport(tailY, tailOffset, tailHeight, originAtBottom: !downScroll))
             {
                 double tailAlpha = GetHiddenAlpha(tailY, downScroll, receptorY, screenHeight, CurrentCombo);
                 if (_longNote.State == LongNoteState.Broken)
@@ -407,8 +368,8 @@ namespace Nullscent.Rulesets.Mania.UI.Drawables
                 {
                     if (tailTexture != null && tailHeight > 0)
                     {
-                        Texture2D? tailFrame = tailAnimation?.FrameAt(currentTime) ?? tailTexture;
-                        int tailRenderY = (int)MathF.Round(downScroll ? tailY + tailMetrics.OffsetY * layoutScale : tailY - tailHeight + tailMetrics.OffsetY * layoutScale);
+                        Texture2D tailFrame = tailTexture;
+                        int tailRenderY = tailY + tailOffset - (downScroll ? 0 : tailHeight);
                         var tailRect = new Rectangle(
                             tailX,
                             tailRenderY,
@@ -465,7 +426,7 @@ namespace Nullscent.Rulesets.Mania.UI.Drawables
             // the body's mask at the judgement point; hiding it exposes that edge.
             if (LongNoteRenderRules.ShouldDrawHead(_longNote.HeadJudged, _longNote.State,
                     resolvedMode?.Definition.HoldHeadAtReceptorWhileHolding ?? false)
-                && headY >= -50 && headY <= screenHeight + 50)
+                && IntersectsViewport(headY, headOffset, headHeight, originAtBottom: downScroll))
             {
                 double headAlpha = GetHiddenAlpha(headY, downScroll, receptorY, screenHeight, CurrentCombo);
                 if (_longNote.State == LongNoteState.Broken)
@@ -475,8 +436,8 @@ namespace Nullscent.Rulesets.Mania.UI.Drawables
                 {
                     if (headTexture != null)
                     {
-                        Texture2D? headFrame = headAnimation?.FrameAt(currentTime) ?? headTexture;
-                        int headRenderY = (int)MathF.Round(downScroll ? headY - headHeight + headMetrics.OffsetY * layoutScale : headY + headMetrics.OffsetY * layoutScale);
+                        Texture2D headFrame = headTexture;
+                        int headRenderY = headY + headOffset - (downScroll ? headHeight : 0);
                         var headRect = new Rectangle(
                             headX,
                             headRenderY,
@@ -522,7 +483,7 @@ namespace Nullscent.Rulesets.Mania.UI.Drawables
                 bool bodyDrawn = bodyDebugRect.HasValue && bodyHeight > 0;
                 LongNoteRenderDiagnostics.LogFrame(_longNote, currentTime, downScroll, receptorY,
                     rawHeadY, headY, rawTailY, tailY, rawBodyTopY, rawBodyBottomY,
-                    bodyTopY, bodyBottomY, headClamped, tailClamped, bodyDrawn, tailMaskedAtReceptor,
+                    clampedTopY, clampedBottomY, headY != rawHeadY, tailY != rawTailY, bodyDrawn, tailMaskedAtReceptor,
                     columnIndex, IsJudged, traceFrame);
 
                 if (LongNoteRenderDiagnostics.DrawOutlines)
@@ -539,6 +500,11 @@ namespace Nullscent.Rulesets.Mania.UI.Drawables
             }
 #endif
 
+            bool IntersectsViewport(int anchor, int offset, int height, bool originAtBottom)
+            {
+                int top = anchor + offset - (originAtBottom ? height : 0);
+                return height > 0 && top < ScrollBottom && top + height > ScrollTop;
+            }
         }
 
         public override void CheckForResult(double currentTime, ManiaHitWindows hitWindows)
@@ -627,22 +593,11 @@ namespace Nullscent.Rulesets.Mania.UI.Drawables
             if (totalLNHeight <= 0 || h <= 0)
                 return new Rectangle(0, 0, bodyTexture.Width, bodyTexture.Height);
 
-            if (bodyMode == NoteBodyRenderMode.Stretch)
-            {
-                int displaySourceY = flipBody
-                    ? bodyBottomY - (currY + h)
-                    : currY - bodyTopY;
-                double sourcePixelsPerDisplayPixel = bodyTexture.Height / (double)totalLNHeight;
-                int stretchSourceY = (int)Math.Floor(displaySourceY * sourcePixelsPerDisplayPixel);
-                int stretchSourceBottom = (int)Math.Ceiling((displaySourceY + h) * sourcePixelsPerDisplayPixel);
-                stretchSourceY = Math.Clamp(stretchSourceY, 0, bodyTexture.Height - 1);
-                stretchSourceBottom = Math.Clamp(stretchSourceBottom, stretchSourceY + 1, bodyTexture.Height);
-                return new Rectangle(0, stretchSourceY, bodyTexture.Width, stretchSourceBottom - stretchSourceY);
-            }
-
-            (int tileSourceY, int sourceHeight) = LongNoteRenderRules.GetTileSourceRange(currY, h,
-                bodyTopY, bodyBottomY, blockH, bodyTexture.Height, bodyMode, downScroll, flipBody);
-            return new Rectangle(0, tileSourceY, bodyTexture.Width, sourceHeight);
+            var (sourceY, sourceHeight) = bodyMode == NoteBodyRenderMode.Stretch
+                ? LongNoteRenderRules.GetStretchSourceRange(currY, h, bodyTopY, bodyBottomY, bodyTexture.Height, flipBody)
+                : LongNoteRenderRules.GetTileSourceRange(currY, h,
+                    bodyTopY, bodyBottomY, blockH, bodyTexture.Height, bodyMode, downScroll, flipBody);
+            return new Rectangle(0, sourceY, bodyTexture.Width, sourceHeight);
         }
     }
 }

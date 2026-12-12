@@ -40,6 +40,8 @@ namespace Nullscent.Skin
             TestHighResolutionSettingRollback();
             TestStagePresentationNormalizationAndLayout();
             TestLongNoteBodyVisualRules();
+            TestLegacyHoldMaskPreservesVisualCoordinates();
+            TestLongNoteProjectionAcrossSv();
             TestLongNoteJudgementSurvivesOffscreenSv();
             TestSlowSvLookahead();
             TestAutoplayAcrossSvAndAdjacentHolds();
@@ -52,7 +54,90 @@ namespace Nullscent.Skin
             TestHitSoundSourcePrecedence();
             TestPairedHighResolutionLogicalSizing();
             TestTextureDownscalePreservesStraightAlphaEdges();
-            Console.WriteLine("[SkinTests] 39 deterministic skin checks passed.");
+            Console.WriteLine("[SkinTests] 41 deterministic skin checks passed.");
+        }
+
+        private sealed class ProjectionProbe : Nullscent.Rulesets.Mania.UI.Drawables.DrawableLongNote
+        {
+            public ProjectionProbe(Nullscent.Rulesets.Mania.Objects.LongNote hold) : base(hold) { }
+            public int Project(double noteTime, double time, bool down) =>
+                CalculateYPosition(noteTime, time, 42, down ? 600 : 120, down, 720);
+        }
+
+        private static void TestLongNoteProjectionAcrossSv()
+        {
+            var map = new Nullscent.Beatmap.Beatmap();
+            map.TimingPoints.Add(new Nullscent.Beatmap.TimingPoint { Offset = 0, BeatLength = 500, Uninherited = true });
+            map.TimingPoints.Add(new Nullscent.Beatmap.TimingPoint { Offset = 1050, BeatLength = -25 });
+            map.TimingPoints.Add(new Nullscent.Beatmap.TimingPoint { Offset = 1100, BeatLength = -100 });
+            foreach (bool down in new[] { true, false })
+            {
+                using var probe = new ProjectionProbe(new Nullscent.Rulesets.Mania.Objects.LongNote(1000, 1150, 0)) { Beatmap = map };
+                int receptor = down ? 600 : 120;
+                probe.Update(1000, 42, 0.8f, down, 720, receptor);
+                int direction = down ? -1 : 1;
+                // Travel = 600 px / 155 ms of integrated scroll distance.
+                int Expected(double distance) => receptor + direction * (int)(distance / 155 * 600);
+                Assert(probe.Project(1150, 1049, down) == Expected(251)
+                    && probe.Project(1150, 1050, down) == Expected(250)
+                    && probe.Project(1150, 1051, down) == Expected(246)
+                    && probe.Project(1150, 1100, down) == Expected(50),
+                    "The projected tail must preserve position at the SV boundary and change only its slope.");
+                int head = probe.Project(1000, 1075, down);
+                int tail = probe.Project(1150, 1075, down);
+                Assert(Math.Abs(Math.Abs(head - tail) - (int)(300d / 155 * 600)) <= 1
+                    && (down ? head > receptor && tail < receptor : head < receptor && tail > receptor),
+                    "The chart-space hold length must come from both integrated endpoints, even while straddling the receptor.");
+            }
+        }
+
+        private static void TestLegacyHoldMaskPreservesVisualCoordinates()
+        {
+            const int receptor = 300;
+            foreach (bool down in new[] { true, false })
+            {
+                int Mirror(int y) => down ? y : 2 * receptor - y;
+                var shortSpan = Nullscent.Rulesets.Mania.UI.Drawables.LongNoteRenderRules.GetBodySpan(
+                    Mirror(100), Mirror(95), 20, 20, down, 0.5f, 0.5f);
+                Assert(shortSpan.TopY == shortSpan.BottomY,
+                    "Overlapping caps on a short LN must not turn a negative connector into a positive body.");
+                var authored = (Top: down ? 200 : 250, Bottom: down ? 350 : 400);
+                var visible = Nullscent.Rulesets.Mania.UI.Drawables.LongNoteRenderRules.GetVisibleBodySpan(
+                    authored.Top, authored.Bottom, 0, 600, receptor, down);
+                Assert(visible == (down ? (200, 300) : (300, 400)),
+                    "The receptor must clip the visible interval on the physical approach side.");
+                foreach (bool flip in new[] { true, false })
+                {
+                    var rows = Nullscent.Rulesets.Mania.UI.Drawables.LongNoteRenderRules.GetStretchSourceRange(
+                        visible.TopY, visible.BottomY - visible.TopY, authored.Top, authored.Bottom, 300, flip);
+                    Assert(rows == ((down != flip) ? (0, 200) : (100, 200)),
+                        "Clipping a stretched 2x body must discard source rows without rescaling or losing the flip.");
+                }
+                foreach (var mode in new[] { NoteBodyRenderMode.TileFromHead, NoteBodyRenderMode.TileFromTail })
+                {
+                    int y = visible.TopY;
+                    while (y < visible.BottomY)
+                    {
+                        int height = Nullscent.Rulesets.Mania.UI.Drawables.LongNoteRenderRules.MaxTileSegmentHeight(
+                            y, visible.BottomY - y, authored.Top, authored.Bottom, 40, mode, down);
+                        var rows = Nullscent.Rulesets.Mania.UI.Drawables.LongNoteRenderRules.GetTileSourceRange(
+                            y, height, authored.Top, authored.Bottom, 40, 80, mode, down, false);
+                        bool fromTop = mode == NoteBodyRenderMode.TileFromTail ? down : !down;
+                        int offset = fromTop ? (y - authored.Top) % 40
+                            : (40 - (authored.Bottom - y) % 40) % 40;
+                        Assert(rows == (offset * 2, height * 2) && height <= 40 - offset,
+                            "A partial visible tile must keep its phase relative to its original cap.");
+                        y += height;
+                    }
+                }
+            }
+
+            var holding = Nullscent.Rulesets.Mania.Objects.LongNoteState.Holding;
+            var broken = Nullscent.Rulesets.Mania.Objects.LongNoteState.Broken;
+            Assert(!Nullscent.Rulesets.Mania.UI.Drawables.LongNoteRenderRules.ShouldFreezeHead(holding, true, 999, 1000)
+                && Nullscent.Rulesets.Mania.UI.Drawables.LongNoteRenderRules.ShouldFreezeHead(holding, true, 1000, 1000)
+                && !Nullscent.Rulesets.Mania.UI.Drawables.LongNoteRenderRules.ShouldFreezeHead(broken, false, 1100, 1000),
+                "An early hit must keep approaching, and a broken hold must not remain frozen.");
         }
 
         private static void TestAutoplayAcrossSvAndAdjacentHolds()

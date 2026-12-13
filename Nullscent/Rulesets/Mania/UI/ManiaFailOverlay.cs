@@ -1,116 +1,155 @@
 #nullable enable
 
+using System;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using Microsoft.Xna.Framework.Input;
-using System;
 using Nullscent.UI;
 
 namespace Nullscent.Rulesets.Mania.UI
 {
     public class ManiaFailOverlay : IDisposable
     {
-        private readonly GraphicsDevice _graphicsDevice;
-        private readonly SpriteBatch _spriteBatch;
+        private static readonly string[] Labels = { "Retry", "Back to song select" };
+        private static readonly string[] Assets = { "pause-retry", "pause-back" };
+        private readonly Game1 _game;
         private readonly TrueTypeFontRenderer _fontRenderer;
         private readonly Texture2D _pixel;
 
         private int _selectedIndex;
-        private KeyboardState _previousKeyboardState;
-
-        private readonly string[] _menuOptions = new[] { "Retry", "Quit" };
+        private KeyboardState _previousKeyboard;
+        private MouseState _previousMouse;
 
         public bool ShouldRetry { get; private set; }
         public bool ShouldQuit { get; private set; }
 
-        public ManiaFailOverlay(GraphicsDevice graphicsDevice, SpriteBatch spriteBatch, TrueTypeFontRenderer fontRenderer)
+        public ManiaFailOverlay(Game1 game, TrueTypeFontRenderer fontRenderer)
         {
-            _graphicsDevice = graphicsDevice;
-            _spriteBatch = spriteBatch;
+            _game = game;
             _fontRenderer = fontRenderer;
-            _pixel = new Texture2D(graphicsDevice, 1, 1);
+            _pixel = new Texture2D(game.GraphicsDevice, 1, 1);
             _pixel.SetData(new[] { Color.White });
         }
 
         public void Show()
         {
             _selectedIndex = 0;
-            ShouldRetry = false;
-            ShouldQuit = false;
-            _previousKeyboardState = Keyboard.GetState();
+            ShouldRetry = ShouldQuit = false;
+            _previousKeyboard = Keyboard.GetState();
+            _previousMouse = _game.GetUiMouseState();
         }
 
-        public void Update(GameTime gameTime)
+        public void Update(GameTime gameTime) =>
+            UpdateInput(Keyboard.GetState(), _game.GetUiMouseState(), _game.IsActive);
+
+        internal void UpdateInput(KeyboardState keyboard, MouseState mouse, bool isActive)
         {
-            var currentKeyboardState = Keyboard.GetState();
-
-            if (IsKeyPressed(currentKeyboardState, Keys.Down))
+            if (!isActive)
             {
-                _selectedIndex = (_selectedIndex + 1) % _menuOptions.Length;
+                _previousKeyboard = keyboard;
+                _previousMouse = mouse;
+                return;
             }
 
-            if (IsKeyPressed(currentKeyboardState, Keys.Up))
+            bool clicked = mouse.LeftButton == ButtonState.Pressed && _previousMouse.LeftButton == ButtonState.Released;
+            if (mouse.Position != _previousMouse.Position || clicked)
             {
-                _selectedIndex = (_selectedIndex - 1 + _menuOptions.Length) % _menuOptions.Length;
+                for (int i = 0; i < Labels.Length; i++)
+                {
+                    var texture = _game.SkinManager.GetTexture(Assets[i]);
+                    if (!ButtonBounds(i, texture).Contains(mouse.Position)) continue;
+                    _selectedIndex = i;
+                    if (clicked) Activate();
+                    break;
+                }
             }
 
-            if (IsKeyPressed(currentKeyboardState, Keys.Enter))
-            {
-                ExecuteSelectedOption();
-            }
+            if (Pressed(keyboard, Keys.Down)) _selectedIndex = (_selectedIndex + 1) % Labels.Length;
+            if (Pressed(keyboard, Keys.Up)) _selectedIndex = (_selectedIndex + Labels.Length - 1) % Labels.Length;
+            if (Pressed(keyboard, Keys.Enter) && keyboard.IsKeyUp(Keys.LeftAlt) && keyboard.IsKeyUp(Keys.RightAlt)) Activate();
+            if (Pressed(keyboard, Keys.Escape)) ShouldQuit = true;
 
-            _previousKeyboardState = currentKeyboardState;
+            _previousKeyboard = keyboard;
+            _previousMouse = mouse;
         }
 
-        private void ExecuteSelectedOption()
+        private void Activate()
         {
-            switch (_selectedIndex)
+            ShouldRetry = _selectedIndex == 0;
+            ShouldQuit = _selectedIndex == 1;
+        }
+
+        private Rectangle ButtonBounds(int index, Texture2D? texture)
+        {
+            int width = _game.WindowWidth;
+            int height = _game.WindowHeight;
+            int rowHeight = Math.Clamp(height / 7, 44, 112);
+            int maxWidth = Math.Min(width - 24, width * 2 / 3);
+            int buttonWidth = Math.Min(maxWidth, 360);
+            int buttonHeight = Math.Min(rowHeight - 6, 52);
+            if (texture != null)
             {
-                case 0: ShouldRetry = true; break;
-                case 1: ShouldQuit = true; break;
+                var size = _game.SkinManager.GetLogicalSize(texture);
+                float scale = Math.Min((float)maxWidth / Math.Max(1f, size.X), (rowHeight - 8f) / Math.Max(1f, size.Y));
+                buttonWidth = Math.Max(1, (int)(size.X * scale));
+                buttonHeight = Math.Max(1, (int)(size.Y * scale));
             }
+
+            int centreY = height * (312 + 176 * index) / 768;
+            return new Rectangle((width - buttonWidth) / 2, centreY - buttonHeight / 2, buttonWidth, buttonHeight);
         }
 
         public void Draw(GameTime gameTime)
         {
-            _spriteBatch.Begin();
+            int width = _game.WindowWidth;
+            int height = _game.WindowHeight;
+            var spriteBatch = _game.SpriteBatch;
+            spriteBatch.Begin(SpriteSortMode.Deferred, BlendState.NonPremultiplied);
+            var screen = new Rectangle(0, 0, width, height);
+            spriteBatch.Draw(_pixel, screen, new Color(36, 8, 12, 185));
 
-            int screenWidth = _graphicsDevice.Viewport.Width;
-            int screenHeight = _graphicsDevice.Viewport.Height;
-
-            var overlayRect = new Rectangle(0, 0, screenWidth, screenHeight);
-            // Red-tinted overlay for failure
-            _spriteBatch.Draw(_pixel, overlayRect, new Color(50, 0, 0, 200));
-
-            _fontRenderer.SetFontSize(48);
-            _fontRenderer.DrawTextCentered("FAILED", screenWidth / 2, 150, new Color(255, 50, 50), 1.0f);
-
-            int menuY = screenHeight / 2 - 40;
-            _fontRenderer.SetFontSize(32);
-            for (int i = 0; i < _menuOptions.Length; i++)
+            var background = _game.SkinManager.GetTexture("fail-background");
+            if (background != null)
             {
-                bool isSelected = (i == _selectedIndex);
-                Color textColor = isSelected ? Color.White : new Color(200, 180, 180);
-
-                if (isSelected)
-                {
-                    _fontRenderer.DrawTextCentered(">", screenWidth / 2 - 120, menuY + i * 50, new Color(255, 50, 50), 1.0f);
-                }
-
-                _fontRenderer.DrawTextCentered(_menuOptions[i], screenWidth / 2, menuY + i * 50, textColor, 1.0f);
+                var size = _game.SkinManager.GetLogicalSize(background);
+                int imageWidth = (int)(size.X * height / 768f);
+                int imageHeight = (int)(size.Y * height / 768f);
+                var destination = new Rectangle((width - imageWidth) / 2, (height - imageHeight) / 2,
+                    imageWidth, imageHeight);
+                spriteBatch.Draw(background, destination, Color.White);
+            }
+            else
+            {
+                _fontRenderer.SetFontSize(36);
+                _fontRenderer.DrawTextCentered("Failed", width / 2, height / 5, new Color(255, 110, 110));
             }
 
-            _spriteBatch.End();
+            for (int i = 0; i < Labels.Length; i++)
+            {
+                var texture = _game.SkinManager.GetTexture(Assets[i]);
+                var bounds = ButtonBounds(i, texture);
+                bool selected = i == _selectedIndex;
+                if (texture != null)
+                    spriteBatch.Draw(texture, bounds, selected ? Color.White : new Color(184, 184, 184));
+                else
+                {
+                    _fontRenderer.DrawBox(bounds, selected ? new Color(150, 44, 58, 255) : new Color(38, 26, 32, 245));
+                    _fontRenderer.SetFontSize(20);
+                    _fontRenderer.DrawTextCentered(Labels[i], bounds.Center.X, bounds.Center.Y, Color.White);
+                }
+                if (selected)
+                    _fontRenderer.DrawBox(new Rectangle(bounds.X - 7, bounds.Y, 3, bounds.Height), Color.White);
+            }
+
+            _fontRenderer.SetFontSize(15);
+            _fontRenderer.DrawTextCentered("↑ / ↓   Navigate     Enter   Confirm     Esc   Back",
+                width / 2, height * 88 / 100, Color.White);
+            spriteBatch.End();
         }
 
-        private bool IsKeyPressed(KeyboardState currentState, Keys key)
-        {
-            return currentState.IsKeyDown(key) && _previousKeyboardState.IsKeyUp(key);
-        }
+        private bool Pressed(KeyboardState keyboard, Keys key) =>
+            keyboard.IsKeyDown(key) && _previousKeyboard.IsKeyUp(key);
 
-        public void Dispose()
-        {
-            _pixel.Dispose();
-        }
+        public void Dispose() => _pixel.Dispose();
     }
 }

@@ -179,7 +179,7 @@ namespace Nullscent.Gameplay
             _fontRenderer = _game.FontRenderer;
             _hud = new ManiaHUD(_graphicsDevice, _spriteBatch, _fontRenderer, _maniaConfig);
             _pauseOverlay = new ManiaPauseOverlay(_game, _fontRenderer);
-            _failOverlay = new ManiaFailOverlay(_graphicsDevice, _spriteBatch, _fontRenderer);
+            _failOverlay = new ManiaFailOverlay(_game, _fontRenderer);
 
             // Keep collecting samples even when the user hides the meter.
             if (_playfield.JudgementDisplayManager is { } judgementDisplay)

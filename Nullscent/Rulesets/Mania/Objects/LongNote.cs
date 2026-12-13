@@ -1,6 +1,7 @@
 #nullable enable
 
 using Microsoft.Xna.Framework;
+using Nullscent.Config;
 using Nullscent.Rulesets.Mania.Judgements;
 using System;
 
@@ -58,8 +59,22 @@ namespace Nullscent.Rulesets.Mania.Objects
         private double _overallDifficulty;
         private double _totalUnholdDuration = 0;
 
+        private ManiaHitWindows? _tailWindowsSource;
         private TailHitWindows? _tailWindows;
-        private TailHitWindows TailWindows => _tailWindows ??= new TailHitWindows(_overallDifficulty, true);
+
+        private TailHitWindows GetTailWindows(ManiaHitWindows? activeWindows)
+        {
+            if (activeWindows != null)
+            {
+                if (!ReferenceEquals(_tailWindowsSource, activeWindows) || _tailWindows == null)
+                {
+                    _tailWindowsSource = activeWindows;
+                    _tailWindows = new TailHitWindows(activeWindows);
+                }
+                return _tailWindows;
+            }
+            return _tailWindows ??= new TailHitWindows(_overallDifficulty, true);
+        }
 
         public LongNote(double startTime, double endTime, int column, double overallDifficulty = 5.0)
         {
@@ -112,15 +127,19 @@ namespace Nullscent.Rulesets.Mania.Objects
         /// <summary>
         /// Update hold state. Must be called every frame during holding.
         /// </summary>
-        public void UpdateHold(double currentTime, bool isKeyHeld)
+        public void UpdateHold(double currentTime, bool isKeyHeld, ManiaGameplayRuleset ruleset = ManiaGameplayRuleset.Stable)
         {
             if (State == LongNoteState.Holding && !isKeyHeld)
             {
-                // Key released early → Miss immediately (no recovery, like osu!stable), transition to Broken (keeps rendering)
                 State = LongNoteState.Broken;
-                TailJudged = true;
-                TailResult = HitResult.Miss;
-                TailReleaseTime = currentTime;
+                _breakTime = currentTime;
+                if (ruleset == ManiaGameplayRuleset.Stable)
+                {
+                    // osu!stable: releasing early during a hold drops the LN immediately.
+                    TailJudged = true;
+                    TailResult = HitResult.Miss;
+                    TailReleaseTime = currentTime;
+                }
             }
         }
 
@@ -168,17 +187,20 @@ namespace Nullscent.Rulesets.Mania.Objects
                 }
             }
 
-            // Judge tail timing with truncated offset (osu!mania compatibility)
+            // Judge tail timing using the active ruleset's 1.5x release windows
             double rawOffset = currentTime - EndTime;
-            int offsetMs = (int)Math.Truncate(rawOffset);
-
-            HitResult result = TailWindows.JudgeTail(offsetMs);
+            TailHitWindows tailWindows = GetTailWindows(hitWindows);
+            HitResult result = tailWindows.JudgeTail(rawOffset);
 
             if (result == HitResult.None)
                 return; // Too early for tail
 
             TailJudged = true;
-            TailResult = ApplyUnholdPenalty(result, totalUnhold);
+            // In osu!lazer (DrawableHoldNoteTail.GetCappedResult), any head miss or hold break
+            // caps the tail result to Meh (50).
+            if (State == LongNoteState.Broken && result > HitResult.Meh)
+                result = HitResult.Meh;
+            TailResult = result;
             State = LongNoteState.Finished;
 
         }
@@ -213,22 +235,16 @@ namespace Nullscent.Rulesets.Mania.Objects
 
             double offset = currentTime - EndTime;
 
-            if (TailWindows.IsPastAutoMissWindow(offset))
+            TailHitWindows tailWindows = GetTailWindows(hitWindows);
+
+            if (tailWindows.IsPastAutoMissWindow(offset))
             {
+                // Holding past the late tail window without releasing is a Miss
+                // in both osu!stable and osu!lazer (never a free Perfect).
                 TailJudged = true;
-                
-                // If player is holding through the end of the note, auto-judge as Perfect (osu!lazer behavior)
-                // rather than punishing them with a Miss for not releasing.
-                if (State == LongNoteState.Holding)
-                {
-                    TailResult = ApplyUnholdPenalty(HitResult.Perfect, _totalUnholdDuration);
-                    State = LongNoteState.Finished;
-                }
-                else
-                {
-                    TailResult = HitResult.Miss;
-                    State = LongNoteState.Finished;
-                }
+                TailResult = HitResult.Miss;
+                TailReleaseTime = currentTime;
+                State = LongNoteState.Finished;
             }
         }
 

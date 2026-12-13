@@ -380,10 +380,10 @@ namespace Nullscent.Skin
                 autoDrawable.Update(1105, 42, 0.8f, downScroll, 720, downScroll ? 600 : 120);
                 Assert(!autoDrawable.IsJudged, "Off-screen movement must not cancel automatic completion.");
                 autoDrawable.CheckAutoMiss(1500, windows);
-                Assert(autoNote.TailJudged && autoNote.TailResult != Nullscent.Rulesets.Mania.Judgements.HitResult.Miss,
-                    "Holding through the tail window must still use the existing automatic completion rule.");
-                autoDrawable.Update(1500, 42, 0.8f, downScroll, 720, downScroll ? 600 : 120);
-                Assert(autoDrawable.IsJudged, "The auto-completed hold must eventually retire.");
+                Assert(autoNote.TailJudged && autoNote.TailResult == Nullscent.Rulesets.Mania.Judgements.HitResult.Miss,
+                    "Holding past the late tail window without releasing must judge Miss (matching osu!stable and osu!lazer).");
+                autoDrawable.Update(1650, 42, 0.8f, downScroll, 720, downScroll ? 600 : 120);
+                Assert(autoDrawable.IsJudged, "A missed hold must eventually retire after leaving the playfield.");
             }
         }
 

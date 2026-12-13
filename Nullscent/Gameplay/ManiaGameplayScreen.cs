@@ -123,13 +123,20 @@ namespace Nullscent.Gameplay
             _maniaBeatmap = _prepared.Converted;
             _autoplay = _prepared.Auto;
 
+            var gameplayRuleset = _settings.GameplayRuleset;
+            double speedMultiplier = ManiaModRate.From(_activeMods);
+            double difficultyMultiplier = _activeMods.Any(m => m is ManiaModHardRock)
+                ? 1.4
+                : _activeMods.Any(m => m is ManiaModEasy) ? 1.0 / 1.4 : 1.0;
+
             _scoreProcessor = new ManiaScoreProcessor(
                 _prepared.NoteCount,
                 _prepared.HoldCount,
                 _originalBeatmap.HPDrainRate,
                 _settings.HealthDrainEnabled,
                 _activeMods,
-                isScoreV2: true 
+                isScoreV2: true,
+                ruleset: gameplayRuleset
             );
 
             // Initialize loading screen
@@ -142,30 +149,24 @@ namespace Nullscent.Gameplay
             _whitePixel = new Texture2D(_graphicsDevice, 1, 1);
             _whitePixel.SetData(new[] { Color.White });
 
-            // Aplicar modificaciones de dificultad según los mods activos (EZ/HR)
-            double adjustedDifficulty = _originalBeatmap.OverallDifficulty;
-            if (_activeMods.Any(m => m is ManiaModEasy))
-            {
-                adjustedDifficulty *= 0.5;
-            }
-            else if (_activeMods.Any(m => m is ManiaModHardRock))
-            {
-                adjustedDifficulty = Math.Min(10.0, adjustedDifficulty * 1.4);
-            }
-
             // Inicialización del entorno de juego (Playfield)
+            // HR/EZ aplican DifficultyMultiplier (1.4 / 1/1.4) y DT/HT aplican SpeedMultiplier
+            // directamente en ManiaHitWindows, exactamente como en osu!stable y osu!lazer.
             _playfield = new ManiaPlayfield(
                 _graphicsDevice,
                 _spriteBatch,
                 _maniaBeatmap.KeyCount,
                 _game.WindowWidth,
                 _game.WindowHeight,
-                _game.FontRenderer, 
-                adjustedDifficulty,
+                _game.FontRenderer,
+                _originalBeatmap.OverallDifficulty,
                 _hitSoundPlayer,
                 isScoreV2: true,
                 activeMods: _activeMods,
-                skinManager: _game.SkinManager
+                skinManager: _game.SkinManager,
+                ruleset: gameplayRuleset,
+                speedMultiplier: speedMultiplier,
+                difficultyMultiplier: difficultyMultiplier
             );
             _playfield.Beatmap = _originalBeatmap;
 
@@ -184,7 +185,8 @@ namespace Nullscent.Gameplay
             // Keep collecting samples even when the user hides the meter.
             if (_playfield.JudgementDisplayManager is { } judgementDisplay)
             {
-                _hitErrorBar = new HitErrorBar(new ScoreV2HitWindows(adjustedDifficulty));
+                _hitErrorBar = new HitErrorBar(new ManiaHitWindows(
+                    _originalBeatmap.OverallDifficulty, true, gameplayRuleset, speedMultiplier, difficultyMultiplier));
                 judgementDisplay.JudgementOccurred += OnJudgementOccurred;
             }
 

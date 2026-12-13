@@ -35,10 +35,14 @@ namespace Nullscent.Rulesets.Mania.UI
 
         private static void TestTimingAndAverage()
         {
-            var bar = new HitErrorBar(new ScoreV2HitWindows(5));
+            var od5Windows = new ScoreV2HitWindows(5);
+            var bar = new HitErrorBar(od5Windows);
             var harder = new HitErrorBar(new ScoreV2HitWindows(10));
             Require(bar.LegacyHalfWidth(1) > harder.LegacyHalfWidth(1), "Legacy width must shrink as OD increases.");
-            Require(bar.NormalizeOffset(-68) == -0.5f && bar.NormalizeOffset(68) == 0.5f && bar.NormalizeOffset(500) == 1,
+            double halfMeh = od5Windows.WindowFor(HitResult.Meh) / 2.0;
+            Require(Math.Abs(bar.NormalizeOffset(-halfMeh) + 0.5f) < 0.001f
+                && Math.Abs(bar.NormalizeOffset(halfMeh) - 0.5f) < 0.001f
+                && bar.NormalizeOffset(500) == 1,
                 "Signed offsets must share the scale of the active hit windows, clamped at the ends.");
             Require(HitErrorBar.LegacyColour(HitResult.Perfect) == HitErrorBar.LegacyColour(HitResult.Great)
                 && HitErrorBar.LegacyColour(HitResult.Good) == HitErrorBar.LegacyColour(HitResult.Ok)
@@ -49,8 +53,8 @@ namespace Nullscent.Rulesets.Mania.UI
             bar.RecordHit(68, HitResult.Miss);
             bar.RecordHit(double.NaN, HitResult.Perfect);
             Require(bar.SampleCount == 0 && bar.LegacyVisibility == 0, "Misses and invalid offsets cannot wake or move the meter.");
-            bar.RecordHit(-68, HitResult.Good);
-            bar.RecordHit(-68, HitResult.Good);
+            bar.RecordHit(-halfMeh, HitResult.Good);
+            bar.RecordHit(-halfMeh, HitResult.Good);
             Require(bar.SampleCount == 2 && bar.ModernAverage == 0 && bar.LegacyAverage == 0,
                 "Simultaneous hits each contribute without snapping the pointer.");
             bar.Update(1400);

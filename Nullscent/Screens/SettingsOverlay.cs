@@ -222,6 +222,17 @@ namespace Nullscent.Screens
                 () => $"{(int)(_settings.BackgroundDim * 100)}%"
             ));
 
+            _settingItems.Add(OverlaySettingItem.CreateSelector(
+                "Gameplay Ruleset",
+                new[] { "osu!stable (Classic)", "osu!lazer" },
+                () => _settings.GameplayRuleset == ManiaGameplayRuleset.Lazer ? 1 : 0,
+                index =>
+                {
+                    _settings.GameplayRuleset = index == 1 ? ManiaGameplayRuleset.Lazer : ManiaGameplayRuleset.Stable;
+                    _settings.Save();
+                }
+            ));
+
             _settingItems.Add(OverlaySettingItem.CreateToggle(
                 "Health Drain",
                 () => _settings.HealthDrainEnabled ? "ON" : "OFF (Practice)",

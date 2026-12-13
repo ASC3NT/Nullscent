@@ -134,7 +134,10 @@ namespace Nullscent.Rulesets.Mania.UI
             HitSoundPlayer? hitSoundPlayer = null,
             bool isScoreV2 = false,
             List<ManiaMod>? activeMods = null,
-            SkinManager? skinManager = null)
+            SkinManager? skinManager = null,
+            Config.ManiaGameplayRuleset? ruleset = null,
+            double speedMultiplier = 1.0,
+            double difficultyMultiplier = 1.0)
         {
             _graphicsDevice = graphicsDevice;
             _spriteBatch = spriteBatch;
@@ -157,9 +160,11 @@ namespace Nullscent.Rulesets.Mania.UI
 
             // Inicializar las columnas temporales (serán reposicionadas en CalculateLayout)
             _columns = new List<Column>();
+            var effectiveRuleset = ruleset ?? (isScoreV2 ? Config.ManiaGameplayRuleset.Lazer : Config.ManiaGameplayRuleset.Stable);
             for (int i = 0; i < columnCount; i++)
             {
-                var col = new Column(i, 0, 80, screenHeight, _whitePixel, overallDifficulty, hitSoundPlayer, isScoreV2, columnCount, skinManager);
+                var col = new Column(i, 0, 80, screenHeight, _whitePixel, overallDifficulty, hitSoundPlayer, isScoreV2, columnCount, skinManager,
+                    effectiveRuleset, speedMultiplier, difficultyMultiplier);
                 col.IsHiddenActive = _isHiddenActive;
                 _columns.Add(col);
             }
@@ -674,16 +679,16 @@ namespace Nullscent.Rulesets.Mania.UI
 
         private readonly SkinManager? _skinManager;
 
-        public Column(int index, int x, int width, int screenHeight, Texture2D pixel, double overallDifficulty, HitSoundPlayer? hitSoundPlayer = null, bool isScoreV2 = false, int totalColumnCount = 4, SkinManager? skinManager = null)
+        public Column(int index, int x, int width, int screenHeight, Texture2D pixel, double overallDifficulty, HitSoundPlayer? hitSoundPlayer = null, bool isScoreV2 = false, int totalColumnCount = 4, SkinManager? skinManager = null,
+            Config.ManiaGameplayRuleset? ruleset = null, double speedMultiplier = 1.0, double difficultyMultiplier = 1.0)
         {
             _index = index;
             _x = x;
             _width = width;
             _screenHeight = screenHeight;
             _pixel = pixel;
-            _hitWindows = isScoreV2
-                ? new ScoreV2HitWindows(overallDifficulty)
-                : new ManiaHitWindows(overallDifficulty);
+            var effectiveRuleset = ruleset ?? (isScoreV2 ? Config.ManiaGameplayRuleset.Lazer : Config.ManiaGameplayRuleset.Stable);
+            _hitWindows = new ManiaHitWindows(overallDifficulty, true, effectiveRuleset, speedMultiplier, difficultyMultiplier);
             _totalColumnCount = totalColumnCount;
             _hitSoundPlayer = hitSoundPlayer;
             _skinManager = skinManager;
@@ -741,7 +746,7 @@ namespace Nullscent.Rulesets.Mania.UI
                     LongNoteState stateBeforeFrameChecks = ((LongNote)drawableLN.HitObject).State;
                     bool tailJudgedBeforeFrameChecks = ((LongNote)drawableLN.HitObject).TailJudged;
 #endif
-                    drawableLN.UpdateHold(currentTime, _isPressed);
+                    drawableLN.UpdateHold(currentTime, _isPressed, _hitWindows.Ruleset);
                     drawableLN.CheckAutoMiss(currentTime, _hitWindows);
                     // Presentation must observe the result from this tick, including
                     // a tail completed automatically without a physical release.
@@ -761,7 +766,7 @@ namespace Nullscent.Rulesets.Mania.UI
                         // Check if head was judged but not yet applied
                         if (ln.HeadJudged && !drawableLN.IsHeadApplied)
                         {
-                            scoreProcessor.ApplyResult(ln.HeadResult);
+                            scoreProcessor.ApplyResult(ln.HeadResult, isHoldPart: true);
                             
                             // Only add explosion if it's not a Miss
                             if (ln.HeadResult != HitResult.Miss)
@@ -778,7 +783,7 @@ namespace Nullscent.Rulesets.Mania.UI
                         // Check if tail was judged but not yet applied
                         if (ln.TailJudged && !drawableLN.IsTailApplied)
                         {
-                            scoreProcessor.ApplyResult(ln.TailResult);
+                            scoreProcessor.ApplyResult(ln.TailResult, isHoldPart: true);
                             
                             // Only add explosion if it's not a Miss
                             if (ln.TailResult != HitResult.Miss)

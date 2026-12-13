@@ -545,9 +545,9 @@ namespace Nullscent.Rulesets.Mania.UI.Drawables
         /// <summary>
         /// Update hold state. Call every frame during gameplay.
         /// </summary>
-        public void UpdateHold(double currentTime, bool isKeyHeld)
+        public void UpdateHold(double currentTime, bool isKeyHeld, Nullscent.Config.ManiaGameplayRuleset ruleset = Nullscent.Config.ManiaGameplayRuleset.Stable)
         {
-            _longNote.UpdateHold(currentTime, isKeyHeld);
+            _longNote.UpdateHold(currentTime, isKeyHeld, ruleset);
         }
 
         /// <summary>

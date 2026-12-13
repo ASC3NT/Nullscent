@@ -274,6 +274,8 @@ namespace Nullscent.Rulesets.Mania.UI
         public void Update(double currentTime, ManiaScoreProcessor scoreProcessor, double scrollSpeed, float? receptorPosition, bool downScroll,
             float noteHeightScale = 1f, float receptorHeightScale = 1f, int? viewportWidth = null, int? viewportHeight = null, double playbackRate = 1.0)
         {
+            if (scoreProcessor.UsesScoreV1)
+                AdvanceClassicLogicTo(currentTime, scoreProcessor);
             _currentCombo = scoreProcessor.Combo;
             int currentWidth = viewportWidth ?? _graphicsDevice.Viewport.Width;
             int currentHeight = viewportHeight ?? _graphicsDevice.Viewport.Height;
@@ -308,6 +310,8 @@ namespace Nullscent.Rulesets.Mania.UI
         {
             if (columnIndex >= 0 && columnIndex < _columns.Count)
             {
+                if (scoreProcessor.UsesScoreV1)
+                    AdvanceClassicLogicTo(currentTime, scoreProcessor);
                 _columns[columnIndex].OnKeyPress(currentTime, scoreProcessor);
             }
         }
@@ -316,6 +320,8 @@ namespace Nullscent.Rulesets.Mania.UI
         {
             if (columnIndex >= 0 && columnIndex < _columns.Count)
             {
+                if (scoreProcessor.UsesScoreV1)
+                    AdvanceClassicLogicTo(currentTime, scoreProcessor);
                 _columns[columnIndex].OnKeyRelease(currentTime, scoreProcessor);
             }
         }
@@ -330,6 +336,31 @@ namespace Nullscent.Rulesets.Mania.UI
             {
                 _columns[columnIndex].AdvanceLogicTo(eventTime, scoreProcessor);
             }
+        }
+
+        private void AdvanceClassicLogicTo(double eventTime, ManiaScoreProcessor scoreProcessor) =>
+            AdvanceClassicLogicTo(_columns, eventTime, scoreProcessor);
+
+        internal static void AdvanceClassicLogicTo(IReadOnlyList<Column> columns, double eventTime, ManiaScoreProcessor scoreProcessor)
+        {
+            // A Miss changes subsequent ScoreV1 points. Resolve overdue objects by
+            // deadline across all lanes rather than by column or the end of a frame.
+            while (true)
+            {
+                double next = double.PositiveInfinity;
+                for (int lane = 0; lane < columns.Count; lane++)
+                    next = Math.Min(next, columns[lane].NextClassicExpiry(eventTime));
+                if (!double.IsFinite(next))
+                    break;
+
+                for (int lane = 0; lane < columns.Count; lane++)
+                    columns[lane].ApplyClassicBodyTicks(next, scoreProcessor);
+                for (int lane = 0; lane < columns.Count; lane++)
+                    columns[lane].AdvanceLogicTo(next, scoreProcessor);
+            }
+
+            for (int lane = 0; lane < columns.Count; lane++)
+                columns[lane].ApplyClassicBodyTicks(eventTime, scoreProcessor);
         }
 
         public void Draw(double currentTime, double scrollSpeed, float? receptorPosition, bool downScroll,
@@ -758,7 +789,7 @@ namespace Nullscent.Rulesets.Mania.UI
                     LongNoteState stateBeforeFrameChecks = ((LongNote)drawableLN.HitObject).State;
                     bool tailJudgedBeforeFrameChecks = ((LongNote)drawableLN.HitObject).TailJudged;
 #endif
-                    drawableLN.UpdateHold(currentTime, _isPressed, _hitWindows.Ruleset);
+                    drawableLN.UpdateHold(_isPressed);
                     drawableLN.CheckAutoMiss(currentTime, _hitWindows);
                     // Presentation must observe the result from this tick, including
                     // a tail completed automatically without a physical release.
@@ -839,20 +870,20 @@ namespace Nullscent.Rulesets.Mania.UI
                     if (ln.HeadResult == HitResult.Miss)
                     {
                         scoreProcessor.ApplyHoldBreak();
-                        drawableLN.IsHoldBreakApplied = true;
+                        drawableLN.AppliedHoldBreakCount = ln.HoldBreakCount;
                     }
                     else
                     {
-                        scoreProcessor.ApplyHoldComboTick();
+                        scoreProcessor.ApplyHoldComboTicks(1);
                         AddExplosion(ln.HeadResult, eventTime);
                     }
                     drawableLN.IsHeadApplied = true;
                 }
 
-                if (ln.State == LongNoteState.Broken && !drawableLN.IsHoldBreakApplied)
+                if (ln.HoldBreakCount != drawableLN.AppliedHoldBreakCount)
                 {
                     scoreProcessor.ApplyHoldBreak();
-                    drawableLN.IsHoldBreakApplied = true;
+                    drawableLN.AppliedHoldBreakCount = ln.HoldBreakCount;
                 }
 
                 if (ln.TailJudged && !drawableLN.IsTailApplied)
@@ -908,7 +939,7 @@ namespace Nullscent.Rulesets.Mania.UI
 
                 if (drawable is DrawableLongNote drawableLN)
                 {
-                    drawableLN.UpdateHold(eventTime, _isPressed, _hitWindows.Ruleset);
+                    drawableLN.UpdateHold(_isPressed);
                     drawableLN.CheckAutoMiss(eventTime, _hitWindows);
 
                     if (drawableLN.HitObject is LongNote ln)
@@ -938,6 +969,42 @@ namespace Nullscent.Rulesets.Mania.UI
             }
         }
 
+        internal double NextClassicExpiry(double throughTime)
+        {
+            double next = double.PositiveInfinity;
+            foreach (var drawable in _drawableHitObjects)
+            {
+                double start = drawable.HitObject.StartTime;
+                if (start > throughTime)
+                    break;
+
+                double time = drawable.HitObject is LongNote { HeadJudged: true } hold
+                    ? (hold.TailJudged ? double.PositiveInfinity : hold.EndTime)
+                    : start;
+                double expiry = ClassicExpiry(time);
+                if (expiry <= throughTime)
+                    next = Math.Min(next, expiry);
+            }
+            return next;
+        }
+
+        private double ClassicExpiry(double objectTime)
+        {
+            double expiry = objectTime + _hitWindows.AutoMissWindow;
+            return expiry - objectTime < _hitWindows.AutoMissWindow ? Math.BitIncrement(expiry) : expiry;
+        }
+
+        internal void ApplyClassicBodyTicks(double eventTime, ManiaScoreProcessor scoreProcessor)
+        {
+            foreach (var drawable in _drawableHitObjects)
+            {
+                if (drawable.HitObject.StartTime > eventTime)
+                    break;
+                if (drawable.HitObject is LongNote hold)
+                    scoreProcessor.ApplyHoldComboTicks(hold.TakeStableBodyTicks(eventTime, _hitWindows.SpeedMultiplier));
+            }
+        }
+
         private void PlayNoteHitsound(ManiaHitObject hitObject)
         {
             if (_hitSoundPlayer == null) return;
@@ -962,6 +1029,21 @@ namespace Nullscent.Rulesets.Mania.UI
             _stageLightEndTime = 0;
             _holdLightingTimeline.ClearReleaseFade();
             bool hitSuccess = false;
+
+            if (scoreProcessor.UsesScoreV1)
+            {
+                foreach (var drawable in _drawableHitObjects)
+                {
+                    if (drawable.HitObject.StartTime > currentTime)
+                        break;
+                    if (drawable is DrawableLongNote && drawable.HitObject is LongNote hold
+                        && hold.TryResumeStableHold(currentTime))
+                    {
+                        hitSuccess = true;
+                        break;
+                    }
+                }
+            }
 
             // Encontrar la primera nota pendiente (o candidata válida para LN)
             DrawableManiaHitObject? candidate = null;
@@ -1012,6 +1094,8 @@ namespace Nullscent.Rulesets.Mania.UI
                         bool tailJudgedBeforeHeadInput = ln.TailJudged;
 #endif
                         drawableLN.CheckForResult(currentTime, _hitWindows);
+                        if (scoreProcessor.UsesScoreV1)
+                            ApplyLongNoteJudgements(drawableLN, ln, currentTime, scoreProcessor);
 #if DEBUG
                         LongNoteRenderDiagnostics.TraceStateEvent("key-press", ln, _index, currentTime,
                             stateBeforeHeadInput, tailJudgedBeforeHeadInput, drawableLN.IsJudged, _isPressed);
@@ -1093,6 +1177,8 @@ namespace Nullscent.Rulesets.Mania.UI
                         bool tailJudgedBeforeRelease = ln.TailJudged;
 #endif
                         drawableLN.OnKeyRelease(currentTime, _hitWindows);
+                        if (scoreProcessor.UsesScoreV1)
+                            ApplyLongNoteJudgements(drawableLN, ln, currentTime, scoreProcessor);
 #if DEBUG
                         LongNoteRenderDiagnostics.TraceStateEvent("key-release", ln, _index, currentTime,
                             stateBeforeRelease, tailJudgedBeforeRelease, drawableLN.IsJudged, _isPressed);

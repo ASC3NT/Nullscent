@@ -163,6 +163,7 @@ namespace Nullscent.UI
         private BeatmapSet? _previewSet;
         private double _previewStart;
         private List<LocalScore> _selectedScores = new();
+        private ManiaGameplayRuleset? _lastRankingsRuleset;
 
         private int MaxCarouselScroll => Math.Max(0, _carouselItems.Count -
             Math.Max(1, (_game.WindowHeight - CarouselTop - 40) / CarouselItemHeight));
@@ -346,7 +347,8 @@ namespace Nullscent.UI
 
             // Detectar cambio de selección para programar preview de audio y carga asíncrona de fondo
             var selectedDiff = _songList.SelectedDifficulty;
-            if (selectedDiff?.FilePath != _lastSelectedDifficultyPath)
+            bool selectionChanged = selectedDiff?.FilePath != _lastSelectedDifficultyPath;
+            if (selectionChanged)
             {
                 _lastSelectedDifficultyPath = selectedDiff?.FilePath;
                 if (selectedDiff != null)
@@ -358,7 +360,6 @@ namespace Nullscent.UI
                         _audioPreviewDebounce.Schedule(selectedDiff, audioDelay);
                     }
                     RequestBackgroundForDifficulty(selectedDiff);
-                    _selectedScores = LocalScoreManager.GetScores(selectedDiff.FilePath, selectedDiff.Hash);
                 }
                 else
                 {
@@ -370,6 +371,13 @@ namespace Nullscent.UI
                     _currentBackgroundTexture = null;
                     _selectedScores.Clear();
                 }
+            }
+
+            if (selectedDiff != null && (selectionChanged || _lastRankingsRuleset != _settings.GameplayRuleset))
+            {
+                _lastRankingsRuleset = _settings.GameplayRuleset;
+                _selectedScores = LocalScoreManager.GetScores(selectedDiff.FilePath, selectedDiff.Hash,
+                    scoreV1: _lastRankingsRuleset == ManiaGameplayRuleset.Stable);
             }
 
             UpdatePendingMedia(gameTime.ElapsedGameTime.TotalMilliseconds);
@@ -1346,7 +1354,8 @@ namespace Nullscent.UI
 
                 // Rankings locales
                 _fontRenderer.SetFontSize(14);
-                _fontRenderer.DrawText("LOCAL RANKINGS:", x, y, _accentColor);
+                _fontRenderer.DrawText(_settings.GameplayRuleset == ManiaGameplayRuleset.Stable
+                    ? "LOCAL RANKINGS · SCOREV1:" : "LOCAL RANKINGS · NORMALIZED:", x, y, _accentColor);
                 y += 20;
 
                 var localScores = _selectedScores;

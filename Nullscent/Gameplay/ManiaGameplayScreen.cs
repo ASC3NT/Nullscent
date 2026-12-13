@@ -140,6 +140,7 @@ namespace Nullscent.Gameplay
             _game.SkinManager.GetResolvedKeymode(_maniaBeatmap.KeyCount);
 
             var gameplayRuleset = _settings.GameplayRuleset;
+            bool useSeparateHoldJudgements = gameplayRuleset == ManiaGameplayRuleset.Lazer;
             double speedMultiplier = ManiaModRate.From(_activeMods);
             double difficultyMultiplier = _activeMods.Any(m => m is ManiaModHardRock)
                 ? 1.4
@@ -151,7 +152,7 @@ namespace Nullscent.Gameplay
                 _originalBeatmap.HPDrainRate,
                 _settings.HealthDrainEnabled,
                 _activeMods,
-                isScoreV2: gameplayRuleset == ManiaGameplayRuleset.Lazer,
+                isScoreV2: useSeparateHoldJudgements,
                 ruleset: gameplayRuleset
             );
 
@@ -177,7 +178,7 @@ namespace Nullscent.Gameplay
                 _game.FontRenderer,
                 _originalBeatmap.OverallDifficulty,
                 _hitSoundPlayer,
-                isScoreV2: true,
+                isScoreV2: useSeparateHoldJudgements,
                 activeMods: _activeMods,
                 skinManager: _game.SkinManager,
                 ruleset: gameplayRuleset,
@@ -588,7 +589,8 @@ namespace Nullscent.Gameplay
             for (int i = 0; i < _scheduledInputs.Count; i++)
             {
                 var input = _scheduledInputs[i];
-                _playfield.AdvanceLogicTo(input.Column, input.Time, _scoreProcessor);
+                if (!_scoreProcessor.UsesScoreV1)
+                    _playfield.AdvanceLogicTo(input.Column, input.Time, _scoreProcessor);
                 if (input.Pressed)
                     _playfield.HandleKeyPress(input.Column, input.Time, _scoreProcessor);
                 else

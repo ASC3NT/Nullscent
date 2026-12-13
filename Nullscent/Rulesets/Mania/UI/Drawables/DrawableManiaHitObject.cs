@@ -304,7 +304,7 @@ namespace Nullscent.Rulesets.Mania.UI.Drawables
 
             // Only check for auto-miss during frame updates
             double offset = currentTime - HitObject.StartTime;
-            if (offset > hitWindows.WindowFor(HitResult.Miss))
+            if (hitWindows.IsPastAutoMissWindow(offset))
             {
                 OnJudged(HitResult.Miss);
             }

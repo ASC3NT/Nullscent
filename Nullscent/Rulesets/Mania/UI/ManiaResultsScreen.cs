@@ -99,6 +99,7 @@ namespace Nullscent.Rulesets.Mania.UI
                 Score = (int)_scoreProcessor.Score,
                 MaxCombo = _scoreProcessor.MaxCombo,
                 Accuracy = _scoreProcessor.AccuracyPercent,
+                IsScoreV1 = _scoreProcessor.UsesScoreV1,
                 Grade = _scoreProcessor.Rank.ToString(),
                 Mods = modsText,
                 Date = System.DateTime.Now

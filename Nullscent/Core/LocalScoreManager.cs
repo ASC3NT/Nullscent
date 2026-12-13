@@ -17,126 +17,134 @@ namespace Nullscent.Core
         public string Grade { get; set; } = "D";
         public string Mods { get; set; } = "None";
         public DateTime Date { get; set; } = DateTime.Now;
+
+        internal bool IsAuto => (Mods ?? string.Empty).Split(',', StringSplitOptions.TrimEntries)
+            .Any(mod => mod.Equals("AT", StringComparison.OrdinalIgnoreCase));
     }
 
     public static class LocalScoreManager
     {
-        private static string GetScoresPath(string fileName)
+        private static readonly Store Scores = new(GetScoresPath());
+
+        private static string GetScoresPath()
         {
-            // 1. Intentar usar la ruta local (directorio del ejecutable) para mantener portabilidad
-            string localPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, fileName);
+            string localPath = Path.Combine(AppContext.BaseDirectory, "scores.json");
+
             try
             {
-                // Verificar si tenemos permisos de escritura en la carpeta del ejecutable
-                string testFile = localPath + ".tmp";
-                File.WriteAllText(testFile, "test");
-                File.Delete(testFile);
+                string probePath = Path.Combine(AppContext.BaseDirectory, $".scores-{Guid.NewGuid():N}.tmp");
+                using (new FileStream(probePath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1,
+                    FileOptions.DeleteOnClose)) { }
                 return localPath;
             }
-            catch
+            catch (UnauthorizedAccessException)
             {
-                // 2. Si no hay permisos (ej. instalado en Program Files), usar AppData
-                string appDataFolder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Nullscent");
-                return Path.Combine(appDataFolder, fileName);
+                return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                    "Nullscent", "scores.json");
+            }
+            catch (IOException)
+            {
+                return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                    "Nullscent", "scores.json");
             }
         }
 
-        private static readonly string ScoresFilePath = GetScoresPath("scores.json");
-        private static Dictionary<string, List<LocalScore>> _scoreDb = new();
+        public static bool AddScore(string beatmapPath, LocalScore score, string hash = "") =>
+            Scores.AddScore(beatmapPath, score, hash);
 
-        static LocalScoreManager()
-        {
-            LoadScores();
-        }
+        public static List<LocalScore> GetScores(string beatmapPath, string hash = "") =>
+            Scores.GetScores(beatmapPath, hash);
 
-        private static void LoadScores()
+        internal sealed class Store(string path)
         {
-            try
+            private readonly object _gate = new();
+
+            private Dictionary<string, List<LocalScore>> Read()
             {
-                if (File.Exists(ScoresFilePath))
+                if (!File.Exists(path)) return new();
+                using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+                var scores = JsonSerializer.Deserialize<Dictionary<string, List<LocalScore>>>(stream)
+                    ?? throw new JsonException("Empty score database.");
+                if (scores.Values.Any(list => list == null || list.Any(score => score == null)))
+                    throw new JsonException("Invalid score entry.");
+                return scores;
+            }
+
+            private void Write(Dictionary<string, List<LocalScore>> scores)
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                string temporary = path + $".{Guid.NewGuid():N}.tmp";
+                try
                 {
-                    string json = File.ReadAllText(ScoresFilePath);
-                    var db = JsonSerializer.Deserialize<Dictionary<string, List<LocalScore>>>(json);
-                    if (db != null)
+                    using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                     {
-                        _scoreDb = db;
+                        JsonSerializer.Serialize(stream, scores, new JsonSerializerOptions { WriteIndented = true });
+                        stream.Flush(flushToDisk: true);
+                    }
+                    File.Move(temporary, path, overwrite: true);
+                }
+                finally
+                {
+                    File.Delete(temporary);
+                }
+            }
+
+            public bool AddScore(string beatmapPath, LocalScore score, string hash = "")
+            {
+                if (score.IsAuto || string.IsNullOrWhiteSpace(beatmapPath)) return false;
+
+                lock (_gate)
+                {
+                    try
+                    {
+                        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                        // Serialize read/modify/replace across two running clients, not only threads.
+                        using var writerLock = new FileStream(path + ".lock", FileMode.OpenOrCreate,
+                            FileAccess.Write, FileShare.None);
+                        var scores = Read();
+                        string key = KeyFor(beatmapPath, hash);
+                        if (!scores.TryGetValue(key, out var existing))
+                            existing = new List<LocalScore>();
+                        scores[key] = existing.Where(entry => !entry.IsAuto).Append(score)
+                            .OrderByDescending(entry => entry.Score).ThenByDescending(entry => entry.Accuracy).Take(50)
+                            .Concat(existing.Where(entry => entry.IsAuto)).ToList();
+                        Write(scores);
+                        return true;
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or ArgumentException)
+                    {
+                        Console.WriteLine($"[LocalScoreManager] Error saving scores: {ex.Message}");
+                        return false;
                     }
                 }
             }
-            catch (Exception ex)
-            {
-                Console.WriteLine($"[LocalScoreManager] Error loading scores: {ex.Message}");
-            }
-        }
 
-        private static void SaveScores()
-        {
-            try
+            public List<LocalScore> GetScores(string beatmapPath, string hash = "")
             {
-                // Asegurar que el directorio de destino exista (especialmente para AppData)
-                string? directory = Path.GetDirectoryName(ScoresFilePath);
-                if (directory != null)
+                if (string.IsNullOrWhiteSpace(beatmapPath)) return new();
+                lock (_gate)
                 {
-                    Directory.CreateDirectory(directory);
-                }
-
-                string json = JsonSerializer.Serialize(_scoreDb, new JsonSerializerOptions { WriteIndented = true });
-                File.WriteAllText(ScoresFilePath, json);
-            }
-            catch (Exception ex)
-            {
-                Console.WriteLine($"[LocalScoreManager] Error saving scores: {ex.Message}");
-            }
-        }
-
-        public static void AddScore(string beatmapPath, LocalScore score, string hash = "")
-        {
-            string key = !string.IsNullOrEmpty(hash) 
-                ? hash.ToLowerInvariant() 
-                : Path.GetFileName(beatmapPath).ToLowerInvariant();
-
-            if (!_scoreDb.ContainsKey(key))
-            {
-                _scoreDb[key] = new List<LocalScore>();
-            }
-
-            _scoreDb[key].Add(score);
-            
-            // Sort by Score descending, then by Accuracy descending, limit to top 50
-            _scoreDb[key] = _scoreDb[key]
-                .OrderByDescending(s => s.Score)
-                .ThenByDescending(s => s.Accuracy)
-                .Take(50)
-                .ToList();
-
-            SaveScores();
-            Console.WriteLine($"[LocalScoreManager] Added score for {key}: {score.Score} (Rank: {score.Grade})");
-        }
-
-        private static readonly List<LocalScore> _emptyList = new();
-
-        public static List<LocalScore> GetScores(string beatmapPath, string hash = "")
-        {
-            if (string.IsNullOrEmpty(beatmapPath)) return _emptyList;
-
-            // 1. Intentar buscar por Hash MD5
-            if (!string.IsNullOrEmpty(hash))
-            {
-                string hashKey = hash.ToLowerInvariant();
-                if (_scoreDb.TryGetValue(hashKey, out var hashScores))
-                {
-                    return hashScores;
+                    try
+                    {
+                        var scores = Read();
+                        if (!string.IsNullOrEmpty(hash) && scores.TryGetValue(KeyFor(beatmapPath, hash), out var hashed))
+                        {
+                            var manual = hashed.Where(entry => !entry.IsAuto).ToList();
+                            if (manual.Count > 0) return manual;
+                        }
+                        return scores.TryGetValue(KeyFor(beatmapPath, ""), out var legacy)
+                            ? legacy.Where(entry => !entry.IsAuto).ToList() : new();
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+                    {
+                        Console.WriteLine($"[LocalScoreManager] Error loading scores: {ex.Message}");
+                        return new();
+                    }
                 }
             }
 
-            // 2. Fallback de lectura legacy por nombre de archivo
-            string legacyKey = Path.GetFileName(beatmapPath).ToLowerInvariant();
-            if (_scoreDb.TryGetValue(legacyKey, out var legacyScores))
-            {
-                return legacyScores;
-            }
-
-            return _emptyList;
+            private static string KeyFor(string beatmapPath, string hash) =>
+                (!string.IsNullOrEmpty(hash) ? hash : Path.GetFileName(beatmapPath)).ToLowerInvariant();
         }
     }
 }

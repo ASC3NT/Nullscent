@@ -286,20 +286,24 @@ namespace Nullscent.Screens
                 }
             ));
 
-            // Selector de Resolución 16:9
-            var predefined = new (int Width, int Height)[]
+            // Resoluciones 16:9 y 4:3 estándar
+            var predefined = new (int Width, int Height, string Label)[]
             {
-                (1920, 1080),
-                (1600, 900),
-                (1366, 768),
-                (1360, 768),
-                (1280, 720)
+                (1920, 1080, "1920x1080 (16:9)"),
+                (1600, 900, "1600x900 (16:9)"),
+                (1366, 768, "1366x768 (16:9)"),
+                (1360, 768, "1360x768 (16:9)"),
+                (1280, 720, "1280x720 (16:9)"),
+                (1440, 1080, "1440x1080 (4:3)"),
+                (1280, 960, "1280x960 (4:3)"),
+                (1024, 768, "1024x768 (4:3)"),
+                (800, 600, "800x600 (4:3)")
             };
             string[] resNames = new string[predefined.Length + 1];
             resNames[^1] = "Custom";
             for (int i = 0; i < predefined.Length; i++)
             {
-                resNames[i] = $"{predefined[i].Width}x{predefined[i].Height}";
+                resNames[i] = predefined[i].Label;
             }
 
             _settingItems.Add(OverlaySettingItem.CreateSelector(

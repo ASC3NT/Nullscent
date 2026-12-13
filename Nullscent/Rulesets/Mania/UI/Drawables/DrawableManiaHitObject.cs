@@ -182,16 +182,11 @@ namespace Nullscent.Rulesets.Mania.UI.Drawables
                 timeDiff = objectTime - currentTime;
             }
 
-            if (downScroll)
-            {
-                double ratio = timeDiff / scrollTime;
-                return receptorY - (int)(ratio * (receptorY - ScrollTop));
-            }
-            else
-            {
-                double ratio = timeDiff / scrollTime;
-                return receptorY + (int)(ratio * (ScrollBottom - receptorY));
-            }
+            double travel = downScroll ? ScrollTop - receptorY : ScrollBottom - receptorY;
+            // Extreme SV can project a cap far beyond the screen. Keep enough
+            // offscreen space for LN clipping without overflowing pixel maths.
+            double offset = timeDiff / scrollTime * travel;
+            return receptorY + (int)Math.Clamp(offset, -16_000_000, 16_000_000);
         }
 
         public virtual void Dispose()

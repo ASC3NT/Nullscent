@@ -41,10 +41,13 @@ namespace Nullscent.UI
         public int ObjectCount { get; set; }
         public int BeatmapID { get; set; }
         public string AudioFilename { get; set; } = string.Empty;
+        public string? BackgroundFilename { get; set; }
+        public string? Tags { get; set; }
         public int PreviewTime { get; set; } = -1;
         public double? StarNormal { get; set; }
         public double? StarHalfTime { get; set; }
         public double? StarDoubleTime { get; set; }
+        public bool RatingChecked { get; set; }
 
         public ManiaStarRatings? ToStarRatings() =>
             StarNormal.HasValue && StarHalfTime.HasValue && StarDoubleTime.HasValue
@@ -52,7 +55,7 @@ namespace Nullscent.UI
                 : null;
 
         public static CachedBeatmapEntry FromBeatmap(string filePath, long fileLength, DateTime writeTimeUtc,
-            Beatmap.Beatmap map, ManiaStarRatings? stars)
+            Beatmap.Beatmap map, ManiaStarRatings? stars, bool ratingChecked = true)
         {
             var entry = new CachedBeatmapEntry
             {
@@ -82,7 +85,10 @@ namespace Nullscent.UI
             entry.ObjectCount = map.QuickObjectCount ?? map.HitObjects.Count;
             entry.BeatmapID = map.Metadata.BeatmapID;
             entry.AudioFilename = map.Metadata.AudioFilename;
+            entry.BackgroundFilename = map.Metadata.BackgroundFilename;
+            entry.Tags = map.Metadata.Tags;
             entry.PreviewTime = map.Metadata.PreviewTime;
+            entry.RatingChecked = ratingChecked;
             if (stars is { } rating)
             {
                 entry.StarNormal = rating.Normal;

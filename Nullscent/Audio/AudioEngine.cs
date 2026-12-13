@@ -4,10 +4,23 @@
 
 using System;
 using System.IO;
+using System.Threading;
 using ManagedBass;
 
 namespace Nullscent.Audio
 {
+    internal sealed class PreparedAudioTrack : IDisposable
+    {
+        private int _handle;
+        public PreparedAudioTrack(int handle) => _handle = handle;
+        internal int Take() => Interlocked.Exchange(ref _handle, 0);
+        public void Dispose()
+        {
+            int handle = Take();
+            if (handle != 0) Bass.StreamFree(handle);
+        }
+    }
+
     /// <summary>
     /// Motor de audio usando BASS.NET (ManagedBass) para reproducción sample-accurate.
     /// Proporciona el reloj maestro del juego basado en la posición del audio.
@@ -161,25 +174,41 @@ namespace Nullscent.Audio
                 return false;
             }
 
-            // Liberar stream anterior si existe
-            if (_currentStream != 0)
+            try
             {
-                Bass.StreamFree(_currentStream);
-                _currentStream = 0;
+                using var track = OpenTrack(audioPath, Bass.CurrentDevice, prescan);
+                UseTrack(track);
+                return true;
             }
-
-            LengthMs = 0;
-
-            // Prescan para seeking preciso en gameplay; omitible en previews de Song Select para evitar I/O bloqueante.
-            BassFlags flags = prescan ? (BassFlags.Prescan | BassFlags.Float) : BassFlags.Float;
-            _currentStream = Bass.CreateStream(audioPath, 0, 0, flags);
-
-            if (_currentStream == 0)
+            catch (IOException ex)
             {
-                var error = Bass.LastError;
-                Console.WriteLine($"[AudioEngine] Failed to load track: {error}");
+                Console.WriteLine($"[AudioEngine] {ex.Message}");
                 return false;
             }
+        }
+
+        internal int CurrentDevice => Bass.CurrentDevice;
+
+        internal static PreparedAudioTrack OpenTrack(string path, int device, bool prescan)
+        {
+            if (path.Length == 0) throw new FileNotFoundException("El mapa no declara un archivo de audio válido.");
+            if (device >= 0) Bass.CurrentDevice = device;
+            BassFlags flags = BassFlags.Float | BassFlags.Unicode;
+            if (prescan) flags |= BassFlags.Prescan;
+            int handle = Bass.CreateStream(path, 0, 0, flags);
+            if (handle == 0)
+                throw new IOException($"No se pudo abrir «{Path.GetFileName(path)}» ({Bass.LastError}).");
+            return new PreparedAudioTrack(handle);
+        }
+
+        internal void UseTrack(PreparedAudioTrack track)
+        {
+            int handle = track.Take();
+            if (handle == 0) throw new InvalidOperationException("El audio preparado ya fue liberado.");
+            if (_currentStream != 0) Bass.StreamFree(_currentStream);
+            _currentStream = handle;
+            _isPlaying = false;
+            CurrentPositionMs = 0;
 
             long lengthBytes = Bass.ChannelGetLength(_currentStream);
             LengthMs = lengthBytes >= 0 ? Bass.ChannelBytes2Seconds(_currentStream, lengthBytes) * 1000 : 0;
@@ -193,8 +222,7 @@ namespace Nullscent.Audio
             StreamVolume = musicVolume;
             Console.WriteLine($"[AudioEngine] Applied music volume: {musicVolume:F2} to new stream");
 
-            Console.WriteLine($"[AudioEngine] Loaded track: {Path.GetFileName(audioPath)} ({LengthMs:F0}ms)");
-            return true;
+            Console.WriteLine($"[AudioEngine] Loaded track ({LengthMs:F0}ms)");
         }
 
         /// <summary>

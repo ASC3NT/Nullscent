@@ -8,6 +8,7 @@ using Nullscent.Beatmap;
 using Nullscent.Config;
 using Nullscent.Core;
 using Nullscent.Gameplay;
+using Nullscent.IO;
 using Nullscent.Screens;
 using Nullscent.Rulesets.Mania.Mods;
 using System;
@@ -45,6 +46,10 @@ namespace Nullscent.UI
         private TrueTypeFontRenderer? _fontRenderer;
         private SongList? _songList;
         private bool _isScanning = true;
+        private List<BeatmapSet>? _appliedSnapshot;
+        private Task<List<BeatmapSet>>? _libraryScan;
+        private Task? _scanIdleBeforeGameplay;
+        private string? _directoryToSelect;
         private string _searchText = string.Empty;
         private float _scrollOffset;
         private float _smoothScrollOffset;
@@ -66,6 +71,7 @@ namespace Nullscent.UI
         private float _entranceProgress = 0f;
         private float EaseOutCubic(float x) => 1f - (float)Math.Pow(1f - x, 3);
         private Task<PreparedManiaMap>? _pendingGameplay;
+        private CancellationTokenSource? _gameplayLoadCancellation;
         private float _outgoingFade;
         private string? _loadError;
         private const int CarouselItemHeight = 60;
@@ -159,8 +165,15 @@ namespace Nullscent.UI
 
         // Audio preview, background images and sorting
         private string? _lastSelectedDifficultyPath;
+        private string? _lastSelectedHash;
+        private string? _lastBackgroundFilename;
+        private string? _lastAudioFilename;
         private string? _previewAudioPath;
-        private BeatmapSet? _previewSet;
+        private Task<PreparedAudioTrack>? _previewAudioLoad;
+        private Task _mediaIdle = Task.CompletedTask;
+        private string? _loadingAudioPath;
+        private int _loadingPreviewTime;
+        private CancellationTokenSource? _previewAudioCancellation;
         private double _previewStart;
         private List<LocalScore> _selectedScores = new();
         private ManiaGameplayRuleset? _lastRankingsRuleset;
@@ -223,7 +236,7 @@ namespace Nullscent.UI
         private int EndVisibleCard => Math.Min(_carouselItems.Count, FirstVisibleCard +
             Math.Max(1, (_game.WindowHeight - CarouselTop) / CarouselItemHeight) + 2);
         private Texture2D? _currentBackgroundTexture;
-        private string? _currentBackgroundDirectory;
+        private string? _currentBackgroundKey;
         private const double BackgroundDebounceMs = 75.0;
         private const double AudioPreviewDebounceMs = 110.0;
         private const int MaxCachedBackgrounds = 16;
@@ -297,7 +310,8 @@ namespace Nullscent.UI
             _game.Window.TextInput += OnTextInput;
 
             // Iniciar tarea asíncrona de carga de forma segura
-            _ = InitializeAsync();
+            _game.ResumeMenuLibrary();
+            RescanBeatmaps();
         }
 
         private void SaveSessionState()
@@ -313,10 +327,19 @@ namespace Nullscent.UI
                 session.ActiveModTypes.Add(mod.GetType());
         }
 
-        private Task InitializeAsync() => RescanBeatmapsAsync(null);
-
         public void Update(GameTime gameTime)
         {
+            if (_pendingGameplay == null)
+            {
+                if (_needsRescan)
+                {
+                    _needsRescan = false;
+                    RescanBeatmaps(_pendingImportedPath);
+                    _pendingImportedPath = null;
+                }
+                UpdateLibrarySnapshot();
+            }
+
             if (_isScanning || _songList == null)
             {
                 var keyboard = Keyboard.GetState();
@@ -347,18 +370,23 @@ namespace Nullscent.UI
 
             // Detectar cambio de selección para programar preview de audio y carga asíncrona de fondo
             var selectedDiff = _songList.SelectedDifficulty;
-            bool selectionChanged = selectedDiff?.FilePath != _lastSelectedDifficultyPath;
+            bool selectionChanged = selectedDiff?.FilePath != _lastSelectedDifficultyPath ||
+                selectedDiff?.Hash != _lastSelectedHash || selectedDiff?.BackgroundFilename != _lastBackgroundFilename ||
+                selectedDiff?.AudioFilename != _lastAudioFilename;
             if (selectionChanged)
             {
                 _lastSelectedDifficultyPath = selectedDiff?.FilePath;
+                _lastSelectedHash = selectedDiff?.Hash;
+                _lastBackgroundFilename = selectedDiff?.BackgroundFilename;
+                _lastAudioFilename = selectedDiff?.AudioFilename;
+                _game.LibraryIndex.Prioritize(selectedDiff?.FilePath);
                 if (selectedDiff != null)
                 {
-                    if (!ReferenceEquals(_previewSet, _songList.SelectedBeatmapSet))
-                    {
-                        _previewSet = _songList.SelectedBeatmapSet;
-                        double audioDelay = _previewAudioPath == null ? 0.0 : AudioPreviewDebounceMs;
-                        _audioPreviewDebounce.Schedule(selectedDiff, audioDelay);
-                    }
+                    string audioPath = BeatmapMediaPath.Resolve(System.IO.Path.GetDirectoryName(selectedDiff.FilePath) ?? "", selectedDiff.AudioFilename);
+                    _audioPreviewDebounce.Cancel();
+                    CancelPreviewAudioLoad();
+                    if (!string.Equals(audioPath, _previewAudioPath, StringComparison.OrdinalIgnoreCase))
+                        _audioPreviewDebounce.Schedule(selectedDiff, _previewAudioPath == null ? 0 : AudioPreviewDebounceMs);
                     RequestBackgroundForDifficulty(selectedDiff);
                 }
                 else
@@ -366,8 +394,7 @@ namespace Nullscent.UI
                     CancelPendingMedia();
                     _audioEngine.Stop();
                     _previewAudioPath = null;
-                    _previewSet = null;
-                    _currentBackgroundDirectory = null;
+                    _currentBackgroundKey = null;
                     _currentBackgroundTexture = null;
                     _selectedScores.Clear();
                 }
@@ -486,6 +513,10 @@ namespace Nullscent.UI
                                 _activeMods.RemoveAll(m => m.GetType() == typeof(ManiaModHardRock));
                             else if (mod.ModType == typeof(ManiaModHardRock))
                                 _activeMods.RemoveAll(m => m.GetType() == typeof(ManiaModEasy));
+                            else if (mod.ModType == typeof(ManiaModFlashlight))
+                                _activeMods.RemoveAll(m => m is ManiaModHidden);
+                            else if (mod.ModType == typeof(ManiaModHidden))
+                                _activeMods.RemoveAll(m => m is ManiaModFlashlight);
 
                             // Instanciar el modificador seleccionado
                             var newMod = (ManiaMod)Activator.CreateInstance(mod.ModType)!;
@@ -598,15 +629,6 @@ namespace Nullscent.UI
                 AnimateCarousel((float)gameTime.ElapsedGameTime.TotalSeconds, hovered);
             }
 
-            // Procesar re-escaneo asíncrono desde el hilo principal
-            if (_needsRescan && !_isScanning)
-            {
-                _needsRescan = false;
-                string? pathToSelect = _pendingImportedPath;
-                _pendingImportedPath = null;
-                RescanBeatmaps(pathToSelect);
-            }
-
             _previousKeyboardState = currentKeyboardState;
             _prevMouseState = currentMouseState;
         }
@@ -714,7 +736,11 @@ namespace Nullscent.UI
             CancelPendingMedia();
             _loadError = null;
             _outgoingFade = 0f;
-            _pendingGameplay = PreparedManiaMap.Load(difficulty.FilePath, _activeMods.ToArray());
+            _scanIdleBeforeGameplay = Task.WhenAll(_game.SuspendLibraryForGameplay(), _mediaIdle);
+            _gameplayLoadCancellation = new CancellationTokenSource();
+            _pendingGameplay = PreparedManiaMap.Load(difficulty.FilePath, _activeMods.ToArray(),
+                _scanIdleBeforeGameplay, _audioEngine.CurrentDevice, _settings.GameplayRuleset == ManiaGameplayRuleset.Stable,
+                _gameplayLoadCancellation.Token);
         }
 
         private void UpdateGameplayTransition(GameTime gameTime, KeyboardState keyboard)
@@ -723,31 +749,44 @@ namespace Nullscent.UI
             _outgoingFade = Math.Min(1f, _outgoingFade + (float)gameTime.ElapsedGameTime.TotalSeconds / 0.24f);
             if (IsKeyPressed(keyboard, Keys.Escape))
             {
-                _ = load.ContinueWith(task => { _ = task.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
-                _pendingGameplay = null;
+                CancelGameplayLoad();
+                _game.ResumeMenuLibrary();
                 return;
             }
-            if (!load.IsCompleted || _outgoingFade < 1f || _game.LibraryWorkInProgress) return;
-            if (_needsRescan)
-            {
-                _pendingGameplay = null;
-                _ = load.Exception;
-                _game.Notify("La biblioteca cambió; vuelve a seleccionar el mapa.");
-                return;
-            }
+            if (!load.IsCompleted || _outgoingFade < 1f ||
+                _scanIdleBeforeGameplay is { IsCompleted: false }) return;
 
             _pendingGameplay = null;
+            _gameplayLoadCancellation?.Dispose();
+            _gameplayLoadCancellation = null;
             try
             {
+                var prepared = load.GetAwaiter().GetResult();
+                using var audio = prepared.Audio;
                 var gameplay = new ManiaGameplayScreen(_game, _graphicsDevice, _spriteBatch, _stateManager,
-                    _audioEngine, _inputManager, _hitSoundPlayer, _settings, load.GetAwaiter().GetResult(), _activeMods);
+                    _audioEngine, _inputManager, _hitSoundPlayer, _settings, prepared, _activeMods);
                 _stateManager.ChangeState(GameState.Gameplay, gameplay);
             }
             catch (Exception ex)
             {
+                _game.ResumeMenuLibrary();
                 _loadError = "The beatmap could not be loaded.";
-                _game.Notify("No se pudo abrir el mapa.", NoticeKind.Error, ex);
+                _game.Notify($"No se pudo abrir el mapa: {ex.Message}", NoticeKind.Error, ex);
             }
+        }
+
+        private void CancelGameplayLoad()
+        {
+            _gameplayLoadCancellation?.Cancel();
+            _gameplayLoadCancellation?.Dispose();
+            _gameplayLoadCancellation = null;
+            if (_pendingGameplay is { } load)
+                _ = load.ContinueWith(task =>
+                {
+                    if (task.IsCompletedSuccessfully) task.Result.Audio?.Dispose();
+                    else _ = task.Exception;
+                }, TaskScheduler.Default);
+            _pendingGameplay = null;
         }
 
         public void TriggerRescan(string? importedPath = null)
@@ -758,41 +797,40 @@ namespace Nullscent.UI
 
         public void RescanBeatmaps(string? newDirectoryToSelect = null)
         {
-            if (_songList == null || _isScanning) return;
-
-            _isScanning = true;
-            _ = RescanBeatmapsAsync(newDirectoryToSelect);
+            _directoryToSelect = newDirectoryToSelect;
+            _libraryScan = _game.LoadBeatmapIndex();
         }
 
-        private async Task RescanBeatmapsAsync(string? newDirectoryToSelect)
+        private void UpdateLibrarySnapshot()
         {
-            try
+            if (_songList == null)
+                return;
+            var snapshot = _game.LibraryIndex.Snapshot;
+            if (snapshot != null && !ReferenceEquals(snapshot, _appliedSnapshot) &&
+                (_isScanning || (!_leftPressedInCarousel && !_rightScrolling && _repeatingArrow == Keys.None &&
+                    Math.Abs(_smoothScrollOffset - _scrollOffset) < .15f)))
             {
-                string? selectedDifficultyPath = _songList!.SelectedDifficulty?.FilePath ?? _game.SongSelectState.SelectedDifficultyPath;
-                string? selectedDifficultyHash = _songList!.SelectedDifficulty?.Hash ?? _game.SongSelectState.SelectedDifficultyHash;
-                Console.WriteLine($"[SongSelectScreen] Rescanning {_settings.SongsDirectory}...");
-
-                var beatmapSets = await _game.LoadBeatmapIndex();
-
-                if (_isDisposed)
-                {
-                    Console.WriteLine("[SongSelectScreen] Rescan completed after screen was disposed. Aborting.");
-                    return;
-                }
-
-                _songList.LoadBeatmapSets(beatmapSets);
-
-                ApplySorting(preserveSelection: false);
+                var selection = _songList.SelectedDifficulty;
+                string? path = selection?.FilePath ?? _game.SongSelectState.SelectedDifficultyPath;
+                string? hash = selection?.Hash ?? _game.SongSelectState.SelectedDifficultyHash;
+                var focused = _keyboardFocus >= 0 && _keyboardFocus < _carouselItems.Count
+                    ? _carouselItems[_keyboardFocus] : null;
+                int anchorIndex = _carouselItems.Count == 0 ? -1 : Math.Min(FirstVisibleCard, _carouselItems.Count - 1);
+                var anchor = anchorIndex < 0 ? null : _carouselItems[anchorIndex];
+                float scroll = _scrollOffset;
+                float smoothScroll = _smoothScrollOffset;
+                ApplySorting(snapshot);
 
                 bool selectedNew = false;
-                if (newDirectoryToSelect != null)
+                if (_directoryToSelect != null && selection == null)
                 {
                     for (int i = 0; i < _songList.FilteredBeatmapSets.Count; i++)
                     {
-                        if (string.Equals(_songList.FilteredBeatmapSets[i].Directory, newDirectoryToSelect, StringComparison.OrdinalIgnoreCase))
+                        if (string.Equals(_songList.FilteredBeatmapSets[i].Directory, _directoryToSelect, StringComparison.OrdinalIgnoreCase))
                         {
                             _songList.SelectedSetIndex = i;
                             _songList.SelectedDifficultyIndex = 0;
+                            _directoryToSelect = null;
                             selectedNew = true;
                             break;
                         }
@@ -801,28 +839,47 @@ namespace Nullscent.UI
 
                 if (!selectedNew)
                 {
-                    bool restored = selectedDifficultyPath != null && _songList.TrySelectDifficultyByPath(selectedDifficultyPath);
-                    if (!restored && !string.IsNullOrEmpty(selectedDifficultyHash))
-                        _songList.TrySelectDifficultyByHash(selectedDifficultyHash);
+                    bool restored = path != null && _songList.TrySelectDifficultyByPath(path);
+                    if (!restored && !string.IsNullOrEmpty(hash))
+                        _songList.TrySelectDifficultyByHash(hash);
                 }
 
                 _isScanning = false;
+                _appliedSnapshot = snapshot;
                 RebuildCarouselItems();
-                ScrollToSelected(snapSmooth: true);
-                SaveSessionState();
-                Console.WriteLine($"[SongSelectScreen] Rescan complete: {beatmapSets.Count} sets loaded");
+                int focus = FindCarouselItem(focused);
+                int newAnchor = FindCarouselItem(anchor);
+                if (selectedNew || anchor == null)
+                    ScrollToSelected(snapSmooth: true);
+                else
+                {
+                    _keyboardFocus = focus >= 0 ? focus : _carouselItems.FindIndex(IsSelectedDifficulty);
+                    int movement = newAnchor >= 0 ? newAnchor - anchorIndex : 0;
+                    _scrollOffset = Math.Clamp(scroll + movement, 0, MaxCarouselScroll);
+                    _smoothScrollOffset = Math.Clamp(smoothScroll + movement, 0, MaxCarouselScroll);
+                }
             }
-            catch (Exception ex)
+            if (_libraryScan is { IsCompleted: true } scan)
             {
-                if (!_isDisposed && ex is not OperationCanceledException)
-                    _game.Notify("No se pudo actualizar la biblioteca de mapas.", NoticeKind.Error, ex);
+                _libraryScan = null;
                 _isScanning = false;
+                if (scan.Exception is { } error)
+                    _game.Notify("No se pudo actualizar la biblioteca de mapas.", NoticeKind.Error, error.GetBaseException());
             }
+
+            if (_songList.AllBeatmapSets.Count > 0 && _game.LibraryIndex.TakeBackgroundWarning())
+                _game.Notify("La biblioteca se está completando en segundo plano. Un disco lento puede afectar los menús; el proceso se pausa antes de jugar.", NoticeKind.Warning);
         }
+
+        private int FindCarouselItem(CarouselItem? previous) => previous == null ? -1 : _carouselItems.FindIndex(item =>
+            item.IsSetHeader == previous.IsSetHeader && (item.IsSetHeader
+                ? item.Set.GroupKey == previous.Set.GroupKey
+                : string.Equals(item.Difficulty?.FilePath, previous.Difficulty?.FilePath, StringComparison.OrdinalIgnoreCase)));
 
         private void CancelPendingMedia()
         {
             _audioPreviewDebounce.Cancel();
+            CancelPreviewAudioLoad();
             _backgroundDebounce.Cancel();
             CancelActiveBackgroundDecode();
             lock (_bgResultGate)
@@ -830,6 +887,8 @@ namespace Nullscent.UI
                 _completedBackground = null;
             }
         }
+
+        private Task? _backgroundWork;
 
         private void CancelActiveBackgroundDecode()
         {
@@ -840,56 +899,52 @@ namespace Nullscent.UI
                 try { cts.Cancel(); } catch (ObjectDisposedException) { }
                 cts.Dispose();
             }
+            if (_backgroundWork is { } unfinished)
+                TrackMediaDrain(unfinished.ContinueWith(task => { _ = task.Exception; }, TaskScheduler.Default));
+            _backgroundWork = null;
         }
 
         private void RequestBackgroundForDifficulty(BeatmapDifficulty diff)
         {
-            string? dir = System.IO.Path.GetDirectoryName(diff.FilePath);
-            if (string.IsNullOrEmpty(dir))
-            {
-                _backgroundDebounce.Cancel();
-                CancelActiveBackgroundDecode();
-                lock (_bgResultGate) _completedBackground = null;
-                _currentBackgroundDirectory = null;
-                _currentBackgroundTexture = null;
-                return;
-            }
-
-            if (string.Equals(dir, _currentBackgroundDirectory, StringComparison.OrdinalIgnoreCase))
+            string key = diff.BackgroundFilename == null ? diff.FilePath :
+                BeatmapMediaPath.Resolve(System.IO.Path.GetDirectoryName(diff.FilePath) ?? "", diff.BackgroundFilename);
+            if (string.Equals(key, _currentBackgroundKey, StringComparison.OrdinalIgnoreCase))
                 return;
 
-            _currentBackgroundDirectory = dir;
-
-            if (_backgroundCache.TryGet(dir, out var cachedTexture))
-            {
-                _backgroundDebounce.Cancel();
-                CancelActiveBackgroundDecode();
-                lock (_bgResultGate) _completedBackground = null;
-                _currentBackgroundTexture = cachedTexture;
-                return;
-            }
-
+            _currentBackgroundKey = key;
+            _backgroundDebounce.Cancel();
             CancelActiveBackgroundDecode();
             lock (_bgResultGate) _completedBackground = null;
-            double delayMs = (_currentBackgroundTexture == null && _backgroundCache.Count == 0)
-                ? 0.0
-                : BackgroundDebounceMs;
-            _backgroundDebounce.Schedule(dir, delayMs);
+            _currentBackgroundTexture = null;
+            if (key.Length == 0) return;
+            if (_backgroundCache.TryGet(key, out var cachedTexture))
+                _currentBackgroundTexture = cachedTexture;
+            else
+                _backgroundDebounce.Schedule(key, BackgroundDebounceMs);
         }
 
-        private void StartBackgroundDecode(string directory, int generation)
+        private void StartBackgroundDecode(string key, int generation)
         {
             CancelActiveBackgroundDecode();
             var cts = new CancellationTokenSource();
             _backgroundDecodeCts = cts;
             CancellationToken token = cts.Token;
 
-            _ = Task.Run(() =>
+            _backgroundWork = Task.Run(() =>
             {
-                DecodedBackground? decoded = PreparedManiaMap.TryDecodeBackgroundOffThread(
-                    directory,
-                    maxDimension: SongSelectMaxBgDim,
-                    cancellationToken: token);
+                string path = key;
+                if (key.EndsWith(".osu", StringComparison.OrdinalIgnoreCase))
+                {
+                    try
+                    {
+                        var map = BeatmapParser.ReadSongMedia(key);
+                        path = BeatmapMediaPath.Resolve(map.Directory, map.Metadata.BackgroundFilename);
+                    }
+                    catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException)
+                    { path = string.Empty; }
+                }
+                DecodedBackground? decoded = PreparedManiaMap.TryDecodeBackgroundOffThread(path,
+                    maxDimension: SongSelectMaxBgDim, cancellationToken: token);
 
                 if (token.IsCancellationRequested)
                     return;
@@ -897,7 +952,7 @@ namespace Nullscent.UI
                 lock (_bgResultGate)
                 {
                     if (!token.IsCancellationRequested)
-                        _completedBackground = (generation, directory, decoded);
+                        _completedBackground = (generation, key, decoded);
                 }
             }, token);
         }
@@ -905,9 +960,9 @@ namespace Nullscent.UI
         private void UpdatePendingMedia(double elapsedMs)
         {
             if (_audioPreviewDebounce.TryTakeDue(elapsedMs, out var pendingDiff, out _))
-            {
-                PlaySongPreview(pendingDiff);
-            }
+                BeginSongPreview(pendingDiff);
+            if (_previewAudioLoad is { IsCompleted: true } audio)
+                ApplySongPreview(audio);
 
             if (_backgroundDebounce.TryTakeDue(elapsedMs, out string pendingDir, out int generation))
             {
@@ -947,46 +1002,75 @@ namespace Nullscent.UI
             }
         }
 
-        private void PlaySongPreview(BeatmapDifficulty diff)
+        private void BeginSongPreview(BeatmapDifficulty diff)
         {
+            string directory = System.IO.Path.GetDirectoryName(diff.FilePath) ?? "";
+            string path = BeatmapMediaPath.Resolve(directory, diff.AudioFilename);
+            if (string.Equals(path, _previewAudioPath, StringComparison.OrdinalIgnoreCase)) return;
+            CancelPreviewAudioLoad();
+            _loadingAudioPath = path;
+            _loadingPreviewTime = diff.PreviewTime;
+            int device = _audioEngine.CurrentDevice;
+            _previewAudioCancellation = new CancellationTokenSource();
+            var cancellation = _previewAudioCancellation.Token;
+            _previewAudioLoad = Task.Run(() =>
+            {
+                if (diff.BackgroundFilename == null)
+                {
+                    var map = BeatmapParser.ReadSongMedia(diff.FilePath);
+                    path = BeatmapMediaPath.Resolve(directory, map.Metadata.AudioFilename);
+                }
+                cancellation.ThrowIfCancellationRequested();
+                return AudioEngine.OpenTrack(path, device, prescan: false);
+            }, cancellation);
+        }
+
+        private void CancelPreviewAudioLoad()
+        {
+            _previewAudioCancellation?.Cancel();
+            _previewAudioCancellation?.Dispose();
+            _previewAudioCancellation = null;
+            if (_previewAudioLoad is { } load)
+                TrackMediaDrain(load.ContinueWith(task =>
+                {
+                    if (task.IsCompletedSuccessfully) task.Result.Dispose();
+                    else _ = task.Exception;
+                }, TaskScheduler.Default));
+            _previewAudioLoad = null;
+        }
+
+        private void TrackMediaDrain(Task task) =>
+            _mediaIdle = _mediaIdle.IsCompleted ? task : Task.WhenAll(_mediaIdle, task);
+
+        private void ApplySongPreview(Task<PreparedAudioTrack> task)
+        {
+            _previewAudioLoad = null;
+            _previewAudioCancellation?.Dispose();
+            _previewAudioCancellation = null;
             try
             {
-                string audioDir = System.IO.Path.GetDirectoryName(diff.FilePath) ?? string.Empty;
-                string audioPath = System.IO.Path.Combine(audioDir, diff.AudioFilename);
-                if (string.Equals(audioPath, _previewAudioPath, StringComparison.OrdinalIgnoreCase)) return;
-                _audioEngine.Stop();
-                _previewAudioPath = null;
-
-                if (System.IO.File.Exists(audioPath))
-                {
-                    if (_audioEngine.LoadTrack(audioPath, prescan: false))
-                    {
-                        double previewStart = diff.PreviewTime;
-                        if (previewStart <= 0)
-                        {
-                            previewStart = _audioEngine.LengthMs * 0.4;
-                        }
-                        
-                        _previewAudioPath = audioPath;
-                        _previewStart = Math.Clamp(previewStart, 0, Math.Max(0, _audioEngine.LengthMs - 100));
-                        _audioEngine.Seek(_previewStart);
-                        _audioEngine.Play();
-                        Console.WriteLine($"[SongSelectScreen] Playing preview for: {diff.DifficultyName} starting at {previewStart:F0}ms");
-                    }
-                }
+                using var track = task.GetAwaiter().GetResult();
+                _audioEngine.UseTrack(track);
+                _previewAudioPath = _loadingAudioPath;
+                double previewStart = _loadingPreviewTime >= 0 ? _loadingPreviewTime : _audioEngine.LengthMs * 0.4;
+                _previewStart = Math.Clamp(previewStart, 0, Math.Max(0, _audioEngine.LengthMs - 100));
+                _audioEngine.Seek(_previewStart);
+                _audioEngine.Play();
             }
             catch (Exception ex)
             {
+                _audioEngine.Stop();
+                _previewAudioPath = null;
                 Console.WriteLine($"[SongSelectScreen] Error playing preview: {ex.Message}");
             }
         }
 
-        private void ApplySorting(bool preserveSelection = true)
+        private void ApplySorting(List<BeatmapSet>? snapshot = null)
         {
             if (_songList == null) return;
-            var selectedDiffPath = preserveSelection ? _songList.SelectedDifficulty?.FilePath : null;
+            var selectedDiffPath = snapshot == null ? _songList.SelectedDifficulty?.FilePath : null;
 
-            var sets = new List<BeatmapSet>(_songList.AllBeatmapSets);
+            var sets = new List<BeatmapSet>(snapshot is null ? _songList.AllBeatmapSets : snapshot);
             switch (_currentSortMode)
             {
                 case SortMode.Artist:
@@ -1017,6 +1101,8 @@ namespace Nullscent.UI
 
             _songList.LoadBeatmapSets(sets);
             _songList.SearchQuery = _searchText;
+            if (snapshot != null)
+                return; // Snapshot application restores the selection and focus together.
             if (selectedDiffPath != null)
             {
                 _songList.TrySelectDifficultyByPath(selectedDiffPath);
@@ -1103,15 +1189,6 @@ namespace Nullscent.UI
                 title = "Buscando mapas";
                 details = $"{progress.Current:N0} archivos encontrados  ·  transcurrido {FormatDuration(progress.Elapsed)}  ·  calculando total";
             }
-            else if (progress.Phase == BeatmapScanPhase.Parsing)
-            {
-                double fraction = progress.Total == 0 ? 1 : (double)progress.Current / progress.Total;
-                string remaining = progress.EstimatedRemaining is { } eta
-                    ? $"aprox. {FormatDuration(eta)} restantes"
-                    : "calculando tiempo restante";
-                title = $"Analizando mapas  ·  {fraction:P0}";
-                details = $"{progress.Current:N0} / {progress.Total:N0} archivos  ·  transcurrido {FormatDuration(progress.Elapsed)}  ·  {remaining}";
-            }
             else
             {
                 title = "Finalizando biblioteca";
@@ -1130,11 +1207,7 @@ namespace Nullscent.UI
 
             int fillWidth;
             int fillX = barX;
-            if (progress.Phase == BeatmapScanPhase.Parsing && progress.Total > 0)
-            {
-                fillWidth = (int)(barWidth * Math.Clamp((double)progress.Current / progress.Total, 0, 1));
-            }
-            else if (progress.Phase == BeatmapScanPhase.Complete)
+            if (progress.Phase == BeatmapScanPhase.Complete)
             {
                 fillWidth = barWidth;
             }
@@ -1186,6 +1259,16 @@ namespace Nullscent.UI
 
             // Footer: Controles (desliza desde abajo)
             DrawFooter(screenWidth, screenHeight, bottomOffset);
+            if (_game.LibraryIndex.IsRunning)
+            {
+                var progress = _game.BeatmapScanProgress;
+                string status = progress.Phase == BeatmapScanPhase.Rating
+                    ? $"Estrellas: {progress.Current:N0}/{progress.Total:N0}" + (progress.EstimatedRemaining is { } eta
+                        ? $" · ~{FormatDuration(eta)} restantes" : "")
+                    : $"Actualizando biblioteca: {progress.Current:N0} mapas revisados";
+                _fontRenderer.SetFontSize(14);
+                _fontRenderer.DrawText(status, 18, screenHeight - 53, _dimTextColor);
+            }
         }
 
         private void DrawBeatmapList()
@@ -1220,13 +1303,10 @@ namespace Nullscent.UI
             Color titleColor = isSelected ? Color.White : _dimTextColor;
             Color artistColor = isSelected ? _dimTextColor : _dimTextColor * 0.7f;
             
-            string title = TruncateString(set.DisplayTitle, 28);
-            string artist = TruncateString(set.DisplayArtist, 32);
-            
             _fontRenderer.SetFontSize(16);
-            _fontRenderer.DrawText(title, x + 15, y + 8, titleColor);
+            _fontRenderer.DrawText(_fontRenderer.FitText(set.DisplayTitle, width - 95), x + 15, y + 8, titleColor);
             _fontRenderer.SetFontSize(12);
-            _fontRenderer.DrawText(artist, x + 15, y + 28, artistColor);
+            _fontRenderer.DrawText(_fontRenderer.FitText(set.DisplayArtist, width - 95), x + 15, y + 28, artistColor);
             
             if (set.MaxStarsAt(_starRate) is double stars)
             {
@@ -1250,14 +1330,14 @@ namespace Nullscent.UI
             
             Color titleColor = isSelected ? Color.White : _dimTextColor;
             string keyText = $"[{diff.KeyCount}K] ";
-            string name = TruncateString(diff.DifficultyName, 20);
-            
             _fontRenderer.SetFontSize(14);
             _fontRenderer.DrawText(keyText, x + 15, y + 8, isSelected ? _accentColor : _dimTextColor);
-            _fontRenderer.DrawText(name, x + 55, y + 8, titleColor);
+            int nameX = x + 18 + (int)MathF.Ceiling(_fontRenderer.MeasureText(keyText).X);
+            _fontRenderer.DrawText(_fontRenderer.FitText(diff.DifficultyName, x + width - 76 - nameX), nameX, y + 8, titleColor);
             
             _fontRenderer.SetFontSize(12);
-            _fontRenderer.DrawText($"BPM: {diff.BPM:F0}  OD: {diff.OverallDifficulty:F1}  HP: {diff.HPDrainRate:F1}", x + 15, y + 28, _dimTextColor * 0.7f);
+            _fontRenderer.DrawText(_fontRenderer.FitText($"BPM: {diff.BPM:F0}  OD: {diff.OverallDifficulty:F1}  HP: {diff.HPDrainRate:F1}",
+                width - 95), x + 15, y + 28, _dimTextColor * 0.7f);
             
             _fontRenderer.SetFontSize(14);
             _fontRenderer.DrawTextRight(FormatStars(diff.StarRatings?.AtRate(_starRate)), x + width - 15, y + 18, Color.Yellow);
@@ -1296,17 +1376,22 @@ namespace Nullscent.UI
                 int imgW = panelWidth - 40;
                 int imgH = (int)(imgW * 0.40f); // 2.5:1 ratio, más compacto
                 var destRect = new Rectangle(x, y, imgW, imgH);
-                _spriteBatch.Draw(_currentBackgroundTexture, destRect, Color.White * 0.85f);
+                float ratio = imgW / (float)Math.Max(1, imgH);
+                int sourceWidth = Math.Min(_currentBackgroundTexture.Width, (int)(_currentBackgroundTexture.Height * ratio));
+                int sourceHeight = Math.Min(_currentBackgroundTexture.Height, (int)(_currentBackgroundTexture.Width / ratio));
+                var crop = new Rectangle((_currentBackgroundTexture.Width - sourceWidth) / 2,
+                    (_currentBackgroundTexture.Height - sourceHeight) / 2, Math.Max(1, sourceWidth), Math.Max(1, sourceHeight));
+                _spriteBatch.Draw(_currentBackgroundTexture, destRect, crop, Color.White * 0.85f);
                 _fontRenderer.DrawBoxBorder(destRect, _accentColor * 0.7f, 2);
                 y += imgH + 15;
             }
 
             // Título y artista
             _fontRenderer.SetFontSize(22);
-            _fontRenderer.DrawText(TruncateString(selectedSet.DisplayTitle, 32), x, y, _textColor);
+            _fontRenderer.DrawText(_fontRenderer.FitText(selectedSet.DisplayTitle, panelWidth - 40), x, y, _textColor);
             y += 26;
             _fontRenderer.SetFontSize(16);
-            _fontRenderer.DrawText(TruncateString(selectedSet.DisplayArtist, 36), x, y, _dimTextColor);
+            _fontRenderer.DrawText(_fontRenderer.FitText(selectedSet.DisplayArtist, panelWidth - 40), x, y, _dimTextColor);
             y += 24;
 
             // Metadata de la dificultad seleccionada
@@ -1314,8 +1399,8 @@ namespace Nullscent.UI
             if (selectedDiff != null)
             {
                 _fontRenderer.SetFontSize(18);
-                string diffNameText = $"Difficulty: {selectedDiff.DifficultyName}";
-                _fontRenderer.DrawText(TruncateString(diffNameText, 32), x, y, _accentColor);
+                string diffNameText = $"{selectedDiff.KeyCount}K · {selectedDiff.DifficultyName}";
+                _fontRenderer.DrawText(_fontRenderer.FitText(diffNameText, panelWidth - 118), x, y, _accentColor);
                 _fontRenderer.DrawTextRight(FormatStars(selectedDiff.StarRatings?.AtRate(_starRate)), panelX + panelWidth - 20, y, Color.Gold);
                 y += 30;
             }
@@ -1416,15 +1501,15 @@ namespace Nullscent.UI
 
             // Búsqueda con tamaño de fuente controlado para evitar desbordes
             _fontRenderer.SetFontSize(16);
-            string searchDisplay = string.IsNullOrEmpty(_searchText) ? "Type to search..." : _searchText;
+            string searchDisplay = string.IsNullOrEmpty(_searchText) ? "keys=4 tag:SV" : _searchText;
             Color searchColor = string.IsNullOrEmpty(_searchText) ? _dimTextColor * 0.5f : _textColor;
 
-            int sortX = Math.Max(420, screenWidth - 460);
-            int searchX = Math.Max(660, screenWidth - 260);
+            int sortX = Math.Clamp(screenWidth - 455, 325, 465);
+            int searchX = Math.Max(sortX + 145, screenWidth - 300);
 
             _fontRenderer.DrawText($"Sort: [F2] {_currentSortMode}", sortX, 20 + offsetY, _accentColor);
             _fontRenderer.DrawText("Search: ", searchX, 20 + offsetY, _dimTextColor);
-            string truncatedSearch = TruncateString(searchDisplay, 16);
+            string truncatedSearch = _fontRenderer.FitText(searchDisplay, screenWidth - searchX - 85);
             _fontRenderer.DrawText(truncatedSearch, searchX + 70, 20 + offsetY, searchColor);
         }
 
@@ -1444,12 +1529,6 @@ namespace Nullscent.UI
         private bool IsKeyPressed(KeyboardState current, Keys key)
         {
             return current.IsKeyDown(key) && _previousKeyboardState.IsKeyUp(key);
-        }
-
-        private static string TruncateString(string text, int maxLength)
-        {
-            if (string.IsNullOrEmpty(text)) return string.Empty;
-            return text.Length > maxLength ? text[..(maxLength - 3)] + "..." : text;
         }
 
         private static string FormatTime(int milliseconds)
@@ -1558,16 +1637,14 @@ namespace Nullscent.UI
             Console.WriteLine("[SongSelectScreen] Cleanup");
             SaveSessionState();
             _isDisposed = true;
-            if (_pendingGameplay is { } load)
-                _ = load.ContinueWith(task => { _ = task.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
-            _pendingGameplay = null;
+            CancelGameplayLoad();
             if (_game?.Window != null)
             {
                 _game.Window.TextInput -= OnTextInput;
             }
             CancelPendingMedia();
             _currentBackgroundTexture = null;
-            _currentBackgroundDirectory = null;
+            _currentBackgroundKey = null;
             _backgroundCache.Clear();
             _audioEngine.Stop();
         }

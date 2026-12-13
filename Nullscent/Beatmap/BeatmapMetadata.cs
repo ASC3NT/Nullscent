@@ -77,5 +77,6 @@ namespace Nullscent.Beatmap
         /// Tags de búsqueda separados por espacios.
         /// </summary>
         public string Tags { get; set; } = string.Empty;
+        public string BackgroundFilename { get; set; } = string.Empty;
     }
 }

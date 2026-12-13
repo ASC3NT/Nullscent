@@ -5,6 +5,9 @@ using Microsoft.Xna.Framework.Graphics;
 using FontStashSharp;
 using System;
 using System.IO;
+using System.Collections.Generic;
+using System.Buffers.Binary;
+using System.Globalization;
 
 namespace Nullscent.UI
 {
@@ -19,6 +22,8 @@ namespace Nullscent.UI
         private FontSystem? _fontSystem;
         private SpriteFontBase? _font;
         private Texture2D? _pixelTexture;
+        private int _fontSize;
+        private readonly Dictionary<(int Size, int Width, string Text), string> _fittedText = new();
 
         public bool IsLoaded => _font != null;
 
@@ -63,9 +68,19 @@ namespace Nullscent.UI
 
                 // Añadir fuente al sistema
                 _fontSystem.AddFont(fontBytes);
+                foreach (string fallback in new[] { "segoeui.ttf", "seguisym.ttf", "msgothic.ttc", "msyh.ttc", "malgun.ttf" })
+                {
+                    string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Fonts), fallback);
+                    if (!File.Exists(path)) continue;
+                    try { _fontSystem.AddFont(ReadFirstFontFace(File.ReadAllBytes(path))); }
+                    catch (Exception ex)
+                    { Console.WriteLine($"[Font] Could not open fallback {fallback}: {ex.Message}"); }
+                }
 
                 // Obtener fuente con el tamaño especificado
                 _font = _fontSystem.GetFont(fontSize);
+                _fontSize = fontSize;
+                _fittedText.Clear();
 
                 Console.WriteLine($"[TrueTypeFontRenderer] Font loaded successfully: {fontPath} ({fontSize}px)");
                 return true;
@@ -82,10 +97,63 @@ namespace Nullscent.UI
         /// </summary>
         public void SetFontSize(int fontSize)
         {
-            if (_fontSystem != null)
+            if (_fontSystem != null && _fontSize != fontSize)
             {
                 _font = _fontSystem.GetFont(fontSize);
+                _fontSize = fontSize;
             }
+        }
+
+        internal string FitText(string text, int width)
+        {
+            if (width <= 0) return string.Empty;
+            var key = (_fontSize, width, text);
+            if (_fittedText.TryGetValue(key, out string? cached)) return cached;
+            string fitted = text;
+            if (MeasureText(text).X > width)
+            {
+                const string ellipsis = "…";
+                int[] starts = StringInfo.ParseCombiningCharacters(text);
+                int low = 0, high = starts.Length;
+                while (low < high)
+                {
+                    int middle = (low + high + 1) / 2;
+                    int end = middle == starts.Length ? text.Length : starts[middle];
+                    if (MeasureText(text[..end] + ellipsis).X <= width) low = middle;
+                    else high = middle - 1;
+                }
+                fitted = MeasureText(ellipsis).X > width ? "" :
+                    text[..(low == starts.Length ? text.Length : starts[low])] + ellipsis;
+            }
+            if (_fittedText.Count >= 2048) _fittedText.Clear();
+            _fittedText[key] = fitted;
+            return fitted;
+        }
+
+        // stb's FontStashSharp loader expects a standalone face at byte zero.
+        // System TTCs share tables: prepend the selected face's directory but
+        // leave those tables in place and adjust their absolute offsets.
+        internal static byte[] ReadFirstFontFace(byte[] file)
+        {
+            if (file.Length < 16 || !file.AsSpan(0, 4).SequenceEqual("ttcf"u8)) return file;
+            int start = BinaryPrimitives.ReadInt32BigEndian(file.AsSpan(12));
+            if (start < 0 || start > file.Length - 12) throw new InvalidDataException("Invalid TTC font face.");
+            int tables = BinaryPrimitives.ReadUInt16BigEndian(file.AsSpan(start + 4));
+            int headerSize = 12 + tables * 16;
+            if (headerSize > file.Length - start) throw new InvalidDataException("Truncated TTC font directory.");
+            var face = new byte[checked(file.Length + headerSize)];
+            file.AsSpan(start, headerSize).CopyTo(face);
+            file.CopyTo(face, headerSize);
+            for (int i = 0; i < tables; i++)
+            {
+                Span<byte> record = face.AsSpan(12 + i * 16, 16);
+                int offset = BinaryPrimitives.ReadInt32BigEndian(record[8..]);
+                int length = BinaryPrimitives.ReadInt32BigEndian(record[12..]);
+                if (offset < 0 || length < 0 || offset > file.Length - length)
+                    throw new InvalidDataException("Invalid TTC font table.");
+                BinaryPrimitives.WriteInt32BigEndian(record[8..], offset + headerSize);
+            }
+            return face;
         }
 
         /// <summary>

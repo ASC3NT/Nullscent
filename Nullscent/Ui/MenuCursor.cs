@@ -24,7 +24,7 @@ namespace Nullscent.UI
         public void Draw(Game1 game, GameTime time, bool visible)
         {
             var bounds = new Rectangle(0, 0, game.WindowWidth, game.WindowHeight);
-            var mouse = game.GetUiMouseState();
+            var mouse = game.GetPointerState();
             if (!visible || !game.IsActive || !bounds.Contains(mouse.Position))
             {
                 _count = 0;

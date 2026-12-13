@@ -41,15 +41,17 @@ namespace Nullscent.Rulesets.Mania.UI
             _maxWindow = Math.Max(1, windows.WindowFor(HitResult.Meh));
         }
 
-        public void RecordHit(double offset, HitResult result)
+        public void RecordHit(double offset, HitResult result, double? eventTime = null)
         {
             if (result <= HitResult.Miss || result > HitResult.Perfect || !double.IsFinite(offset) || !double.IsFinite(_time))
                 return;
 
-            _samples.Enqueue(new Sample(NormalizeOffset(offset), result, _time));
-            _lastHitTime = _time;
-            _modernPointer = _modernPointer.MoveTo(offset, 0.1, _time, legacy: false);
-            _legacyPointer = _legacyPointer.MoveTo(NormalizeOffset(offset), 0.2, _time, legacy: true);
+            double time = eventTime is double timestamp && double.IsFinite(timestamp) ? Math.Min(timestamp, _time) : _time;
+            time = Math.Max(time, _lastHitTime);
+            _samples.Enqueue(new Sample(NormalizeOffset(offset), result, time));
+            _lastHitTime = time;
+            _modernPointer = _modernPointer.MoveTo(offset, 0.1, time, legacy: false);
+            _legacyPointer = _legacyPointer.MoveTo(NormalizeOffset(offset), 0.2, time, legacy: true);
         }
 
         public void Update(double time)
@@ -75,22 +77,26 @@ namespace Nullscent.Rulesets.Mania.UI
         internal float LegacyVisibility => (float)Math.Clamp(1 - (_time - _lastHitTime - LegacyLifetime) / LegacyIdleFade, 0, 1);
         internal float LegacyHalfWidth(float scale) => (float)_maxWindow * 0.8f * scale;
 
-        public void Draw(SpriteBatch batch, Texture2D pixel, TrueTypeFontRenderer? font, HitErrorBarStyle style, float legacyScale = 1f)
+        internal static float LayoutScale(int width, int height, float userScale) =>
+            Math.Min(width / 1024f, height / 768f) * Math.Clamp(userScale, 0.5f, 3f);
+
+        public void Draw(SpriteBatch batch, Texture2D pixel, TrueTypeFontRenderer? font, HitErrorBarStyle style,
+            float meterScale, int width, int height)
         {
-            Viewport viewport = batch.GraphicsDevice.Viewport;
-            // Draw using the current viewport, not the size at the start of the map.
-            float scale = Math.Clamp(viewport.Height / 768f, 0.55f, 2f);
+            if (width <= 0 || height <= 0) return;
+            float scale = LayoutScale(width, height, meterScale);
             if (style == HitErrorBarStyle.Legacy)
             {
                 float visibility = LegacyVisibility;
                 if (visibility > 0)
-                    DrawLegacy(batch, pixel, viewport.Width, viewport.Height, scale * legacyScale, visibility);
+                    DrawLegacy(batch, pixel, width, height, scale, visibility);
                 return;
             }
 
-            float y = viewport.Height / 2f;
+            scale = Math.Min(scale, height / 248f);
+            float y = height / 2f;
             DrawModern(batch, pixel, font, new Vector2(19 * scale, y), scale, 1);
-            DrawModern(batch, pixel, font, new Vector2(viewport.Width - 19 * scale, y), scale, -1);
+            DrawModern(batch, pixel, font, new Vector2(width - 19 * scale, y), scale, -1);
         }
 
         private void DrawLegacy(SpriteBatch batch, Texture2D pixel, int width, int height, float scale, float visibility)
@@ -112,7 +118,7 @@ namespace Nullscent.Rulesets.Mania.UI
             {
                 float alpha = (float)(1 - (_time - sample.Time) / LegacyLifetime) * 0.4f * visibility;
                 // Keep ticks readable regardless of the width of the timing window.
-                Fill(batch, pixel, x + sample.Position * halfWidth, y, 3, barHeight, Additive(LegacyColour(sample.Result), alpha));
+                Fill(batch, pixel, x + sample.Position * halfWidth, y, Math.Max(1, 3 * scale), barHeight, Additive(LegacyColour(sample.Result), alpha));
             }
             batch.End();
 

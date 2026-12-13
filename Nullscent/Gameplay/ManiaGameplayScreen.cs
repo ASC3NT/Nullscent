@@ -214,26 +214,13 @@ namespace Nullscent.Gameplay
             SetupColumnBindings(_maniaBeatmap.KeyCount);
 
             // Configuración del track de audio relativo a la ruta del mapa
-            string audioPath = System.IO.Path.Combine(_originalBeatmap!.Directory ?? "", _originalBeatmap.Metadata.AudioFilename ?? "");
-            
-            if (System.IO.File.Exists(audioPath))
-            {
-                _audioEngine.LoadTrack(audioPath);
-                _audioEngine.GlobalOffsetMs = Core.SettingsService.Instance.GlobalOffsetMs;
-                _audioEngine.Volume = Core.SettingsService.Instance.MasterVolume;
-                ApplyRateMods();
-            }
-            else
-            {
-                Console.WriteLine($"[ManiaGameplayScreen] ERROR CRÍTICO: Archivo de audio no encontrado en la ruta {audioPath}");
-            }
-
-            _firstNoteTime = _prepared.FirstNoteTime;
-            double leadIn = CalculateLeadIn(_originalBeatmap.Metadata.AudioLeadIn, _firstNoteTime,
-                ManiaModRate.From(_activeMods), _audioEngine.GlobalOffsetMs);
-            _gameplayClock = new GameplayClock(_audioEngine, leadIn);
-            _gameplayClock.Start();
-            _currentTime = _gameplayClock.CurrentTime;
+            if (_prepared.Audio is { } audio)
+                _audioEngine.UseTrack(audio);
+            else if (!_audioEngine.LoadTrack(IO.BeatmapMediaPath.Resolve(_originalBeatmap.Directory, _originalBeatmap.Metadata.AudioFilename)))
+                throw new System.IO.IOException("No se pudo cargar el audio del mapa.");
+            _audioEngine.GlobalOffsetMs = Core.SettingsService.Instance.GlobalOffsetMs;
+            _audioEngine.Volume = Core.SettingsService.Instance.MasterVolume;
+            ApplyRateMods();
 
             _previousKeyboardState = Keyboard.GetState();
             _previousLaneKeyboard = _previousKeyboardState;
@@ -251,6 +238,13 @@ namespace Nullscent.Gameplay
             // Ocultar el cursor del mouse durante el gameplay
             _game.IsMouseVisible = false;
             
+            _firstNoteTime = _prepared.FirstNoteTime;
+            double leadIn = CalculateLeadIn(_originalBeatmap.Metadata.AudioLeadIn, _firstNoteTime,
+                ManiaModRate.From(_activeMods), _audioEngine.GlobalOffsetMs);
+            _gameplayClock = new GameplayClock(_audioEngine, leadIn);
+            _gameplayClock.Start();
+            _currentTime = _gameplayClock.CurrentTime;
+
             _isInitialized = true;
         }
 
@@ -694,7 +688,8 @@ namespace Nullscent.Gameplay
             // Draw hit error bar if enabled (only when loading screen is not active)
             if (_loadingScreen?.IsActive != true && _settings.ShowHitErrorBar && _whitePixel != null)
             {
-                _hitErrorBar?.Draw(_spriteBatch, _whitePixel, _fontRenderer, _settings.HitErrorBarStyle, _settings.ScoreMeterScale);
+                _hitErrorBar?.Draw(_spriteBatch, _whitePixel, _fontRenderer, _settings.HitErrorBarStyle,
+                    _settings.ScoreMeterScale, _game.WindowWidth, _game.WindowHeight);
             }
 
             // Draw loading screen overlay on top of everything if active
@@ -1087,49 +1082,14 @@ namespace Nullscent.Gameplay
                     Console.WriteLine($"[ManiaGameplayScreen] Failed to upload pre-decoded bg: {ex.Message}");
                 }
             }
-
-            if (string.IsNullOrEmpty(_originalBeatmap!.Directory) || !System.IO.Directory.Exists(_originalBeatmap.Directory))
-                return;
-
-            var extensions = new[] { "*.jpg", "*.jpeg", "*.png" };
-            string? bgPath = null;
-            foreach (var ext in extensions)
-            {
-                try
-                {
-                    var files = System.IO.Directory.GetFiles(_originalBeatmap.Directory, ext);
-                    if (files.Length > 0)
-                    {
-                        bgPath = files[0];
-                        break;
-                    }
-                }
-                catch { }
-            }
-
-            if (bgPath != null && System.IO.File.Exists(bgPath))
-            {
-                try
-                {
-                    using (var stream = new System.IO.FileStream(bgPath, System.IO.FileMode.Open, System.IO.FileAccess.Read))
-                    {
-                        _bgTexture = Texture2D.FromStream(_graphicsDevice, stream);
-                    }
-                    Console.WriteLine($"[ManiaGameplayScreen] Loaded gameplay background: {System.IO.Path.GetFileName(bgPath)}");
-                }
-                catch (Exception ex)
-                {
-                    Console.WriteLine($"[ManiaGameplayScreen] Failed to load gameplay bg: {ex.Message}");
-                }
-            }
         }
 
         /// <summary>
         /// Delegado suscrito a los juicios del Playfield para mapearlos hacia el HitErrorBar.
         /// </summary>
-        private void OnJudgementOccurred(HitResult result, double offsetMs, double _)
+        private void OnJudgementOccurred(HitResult result, double offsetMs, double eventTime)
         {
-            _hitErrorBar?.RecordHit(offsetMs, result);
+            _hitErrorBar?.RecordHit(offsetMs, result, eventTime / ManiaModRate.From(_activeMods));
         }
 
         private void OnSettingChanged(string key, object? value)

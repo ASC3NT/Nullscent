@@ -11,67 +11,83 @@ namespace Nullscent.UI;
 internal sealed class BeatmapLibraryIndex
 {
     private readonly string? _cachePath;
+    private readonly BeatmapScanActivity _activity = new();
+    private readonly object _publication = new();
     private CancellationTokenSource? _scanCancellation;
     private Task<List<BeatmapSet>>? _scan;
     private string? _local;
     private string? _external;
+    private string? _database;
     private bool _forceNextDiskScan;
+    private List<BeatmapSet>? _snapshot;
     private BeatmapScanProgress _progress = new(BeatmapScanPhase.Discovering, 0, 0, TimeSpan.Zero, null);
+    private bool _backgroundWarningShown;
 
-    public BeatmapLibraryIndex(string? cachePath = null)
-    {
-        _cachePath = cachePath;
-    }
+    public BeatmapLibraryIndex(string? cachePath = null) => _cachePath = cachePath;
 
     public BeatmapScanProgress Progress => Volatile.Read(ref _progress);
+    public List<BeatmapSet>? Snapshot => Volatile.Read(ref _snapshot);
+    public bool IsRunning => _scan is { IsCompleted: false };
+    public bool HasCompleteSnapshot => _scan is { IsCompletedSuccessfully: true };
 
-    public Task<List<BeatmapSet>> Load(string local, string? external)
+    public bool TakeBackgroundWarning()
     {
-        if (_scan != null && !_scan.IsFaulted && _local == local && _external == external)
-            return _scan;
-        bool forceRescan = _forceNextDiskScan;
-        Invalidate(rescanDisk: false);
-        _local = local;
-        _external = external;
-        _scanCancellation = new CancellationTokenSource();
-        Volatile.Write(ref _progress, new BeatmapScanProgress(BeatmapScanPhase.Discovering, 0, 0, TimeSpan.Zero, null));
-        return _scan = LoadAsync(local, external, forceRescan, _scanCancellation.Token);
+        if (_backgroundWarningShown || !IsRunning || Progress.Elapsed < TimeSpan.FromSeconds(2))
+            return false;
+        _backgroundWarningShown = true;
+        return true;
     }
 
-    private async Task<List<BeatmapSet>> LoadAsync(string local, string? external, bool forceRescan, CancellationToken cancellation)
+    public Task Pause() => _activity.Pause();
+    public void Resume() => _activity.Resume();
+    public void Prioritize(string? path) => Volatile.Write(ref _activity.PriorityPath, path);
+
+    public Task<List<BeatmapSet>> Load(string local, string? external, string? database = null)
     {
-        try
-        {
-            var result = await BeatmapScanner.ScanLibrariesAsync(local, external,
-                cancellation: cancellation,
-                detailedProgress: progress => Volatile.Write(ref _progress, progress),
-                forceRescan: forceRescan,
-                cachePath: _cachePath ?? BeatmapLibraryCache.DefaultPath);
-            var last = Progress;
-            Volatile.Write(ref _progress, last with
+        if (_scan != null && !_scan.IsFaulted && !_scan.IsCanceled &&
+            _local == local && _external == external && _database == database)
+            return _scan;
+
+        bool forceRescan = _forceNextDiskScan;
+        Invalidate(rescanDisk: false);
+        _forceNextDiskScan = false;
+        _local = local;
+        _external = external;
+        _database = database;
+        _scanCancellation = new CancellationTokenSource();
+        var cancellation = _scanCancellation.Token;
+        Volatile.Write(ref _progress, new BeatmapScanProgress(BeatmapScanPhase.Discovering, 0, 0, TimeSpan.Zero, null));
+        return _scan = BeatmapScanner.ScanLibrariesAsync(local, external,
+            cancellation: cancellation, forceRescan: forceRescan,
+            detailedProgress: progress =>
             {
-                Phase = BeatmapScanPhase.Complete,
-                Current = last.Total,
-                EstimatedRemaining = TimeSpan.Zero
+                lock (_publication)
+                    if (!cancellation.IsCancellationRequested)
+                        Volatile.Write(ref _progress, progress);
+            },
+            cachePath: _cachePath ?? BeatmapLibraryCache.DefaultPath,
+            stableDatabase: database, activity: _activity, publish: sets =>
+            {
+                lock (_publication)
+                    if (!cancellation.IsCancellationRequested)
+                        Volatile.Write(ref _snapshot, sets);
             });
-            return result;
-        }
-        catch
-        {
-            var last = Progress;
-            Volatile.Write(ref _progress, last with { Phase = BeatmapScanPhase.Complete });
-            throw;
-        }
     }
 
     public void Invalidate(bool rescanDisk = true)
     {
-        if (_scan is { IsCompleted: false } scan)
+        if (_scan is { } scan)
             _ = scan.ContinueWith(task => { _ = task.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
-        _scanCancellation?.Cancel();
+        lock (_publication)
+        {
+            _scanCancellation?.Cancel();
+            Volatile.Write(ref _snapshot, null);
+        }
         _scanCancellation?.Dispose();
         _scanCancellation = null;
         _scan = null;
+        _backgroundWarningShown = false;
+        Prioritize(null);
         if (rescanDisk)
             _forceNextDiskScan = true;
     }

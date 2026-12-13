@@ -66,7 +66,6 @@ namespace Nullscent.Rulesets.Mania.UI
         // Recursos compartidos de renderizado
         private Texture2D? _whitePixel;
         private Texture2D? _radialGlow;
-        private Texture2D? _linearGradient;
 
         // Renderizador de fuentes y gestor de juicios
         private readonly TrueTypeFontRenderer? _fontRenderer;
@@ -104,25 +103,7 @@ namespace Nullscent.Rulesets.Mania.UI
             return texture;
         }
 
-        private Texture2D CreateLinearGradientTexture(GraphicsDevice graphicsDevice, int width, int height)
-        {
-            Texture2D texture = new Texture2D(graphicsDevice, width, height);
-            Color[] data = new Color[width * height];
 
-            for (int y = 0; y < height; y++)
-            {
-                // El degradado disminuye hacia la parte superior (y = 0 es la parte de arriba del degradado)
-                float alpha = 1.0f - ((float)y / height);
-                alpha = alpha * alpha; // Suavizar
-                for (int x = 0; x < width; x++)
-                {
-                    data[y * width + x] = new Color(255, 255, 255, (int)(255 * alpha));
-                }
-            }
-
-            texture.SetData(data);
-            return texture;
-        }
 
         public ManiaPlayfield(
             GraphicsDevice graphicsDevice,
@@ -157,7 +138,6 @@ namespace Nullscent.Rulesets.Mania.UI
             _whitePixel = new Texture2D(graphicsDevice, 1, 1);
             _whitePixel.SetData(new[] { Color.White });
             _radialGlow = CreateRadialGlowTexture(graphicsDevice, 64);
-            _linearGradient = CreateLinearGradientTexture(graphicsDevice, 32, 256);
 
             // Inicializar las columnas temporales (serán reposicionadas en CalculateLayout)
             _columns = new List<Column>();
@@ -368,7 +348,7 @@ namespace Nullscent.Rulesets.Mania.UI
         public void Draw(double currentTime, double scrollSpeed, float? receptorPosition, bool downScroll,
             float noteHeightScale = 1f, float receptorHeightScale = 1f, double playbackRate = 1.0)
         {
-            if (_whitePixel == null || _radialGlow == null || _linearGradient == null) return;
+            if (_whitePixel == null || _radialGlow == null) return;
 
             int currentWidth = _graphicsDevice.Viewport.Width;
             int currentHeight = _graphicsDevice.Viewport.Height;
@@ -397,7 +377,7 @@ namespace Nullscent.Rulesets.Mania.UI
             // Dibujar el desvanecimiento de Flashlight si está activo
             if (_isFlashlightActive)
             {
-                DrawFlashlightMask(downScroll);
+                DrawFlashlightMask();
             }
 
             // Dibujar el gestor de juicios por encima de la pista
@@ -422,77 +402,26 @@ namespace Nullscent.Rulesets.Mania.UI
             return new Color(configured.R, configured.G, configured.B, configured.A);
         }
 
-        private void DrawFlashlightMask(bool downScroll)
+        internal static (int Top, int Bottom) GetFlashlightOpening(int fieldTop, int fieldBottom)
         {
-            if (_whitePixel == null || _linearGradient == null) return;
-            int fieldTop = (int)MathF.Round(_layoutResult?.OffsetY ?? 0f);
-            int fieldBottom = (int)MathF.Round((_layoutResult?.OffsetY ?? 0f)
-                + ManiaLayoutEngine.DesignHeight * (_layoutResult?.Scale ?? 1f));
+            int height = Math.Max(0, fieldBottom - fieldTop);
+            int halfOpening = Math.Max(1, (int)MathF.Round(height * 0.1f));
+            int center = fieldTop + height / 2;
+            return (Math.Max(fieldTop, center - halfOpening), Math.Min(fieldBottom, center + halfOpening));
+        }
 
-            // Calcular el radio visible escalando con el combo (más pequeño a mayor combo, de 240px a 140px)
-            double comboFactor = Math.Min(1.0, _currentCombo / 200.0);
-            int visibleRadius = (int)(240 - comboFactor * 100);
-            int gradientHeight = 150;
-
-            if (downScroll)
-            {
-                // Rectángulo superior completamente negro
-                int topBlackY = Math.Clamp(ReceptorY - visibleRadius, fieldTop, fieldBottom);
-                int topBlackHeight = topBlackY - fieldTop;
-                if (topBlackHeight > 0)
-                {
-                    var topRect = new Rectangle(_stageX, fieldTop, _stageWidth, topBlackHeight);
-                    _spriteBatch.Draw(_whitePixel, topRect, Color.Black);
-                }
-
-                // Degradado superior (de negro a transparente)
-                int topGradientY = topBlackY;
-                int topGradientHeight = Math.Min(gradientHeight, Math.Max(0, fieldBottom - topGradientY));
-                if (topGradientHeight > 0)
-                {
-                    var gradRect = new Rectangle(_stageX, topGradientY, _stageWidth, topGradientHeight);
-                    _spriteBatch.Draw(_linearGradient, gradRect, Color.Black);
-                }
-
-                // Rectángulo inferior completamente negro (debajo del receptor)
-                int bottomBlackY = Math.Clamp(ReceptorY + 60, fieldTop, fieldBottom);
-                int bottomBlackHeight = fieldBottom - bottomBlackY;
-                if (bottomBlackHeight > 0)
-                {
-                    var bottomRect = new Rectangle(_stageX, bottomBlackY, _stageWidth, bottomBlackHeight);
-                    _spriteBatch.Draw(_whitePixel, bottomRect, Color.Black);
-                }
-            }
-            else
-            {
-                // upScroll: las notas vienen desde abajo hacia ReceptorY (arriba).
-                
-                // Rectángulo inferior completamente negro
-                int bottomBlackY = Math.Clamp(ReceptorY + visibleRadius, fieldTop, fieldBottom);
-                int bottomBlackHeight = fieldBottom - bottomBlackY;
-                if (bottomBlackHeight > 0)
-                {
-                    var bottomRect = new Rectangle(_stageX, bottomBlackY, _stageWidth, bottomBlackHeight);
-                    _spriteBatch.Draw(_whitePixel, bottomRect, Color.Black);
-                }
-
-                // Degradado inferior (de negro a transparente al subir)
-                int bottomGradientY = Math.Max(fieldTop, bottomBlackY - gradientHeight);
-                int bottomGradientHeight = bottomBlackY - bottomGradientY;
-                if (bottomGradientHeight > 0)
-                {
-                    var gradRect = new Rectangle(_stageX, bottomGradientY, _stageWidth, bottomGradientHeight);
-                    _spriteBatch.Draw(_linearGradient, gradRect, null, Color.Black, 0f, Vector2.Zero, SpriteEffects.FlipVertically, 0f);
-                }
-
-                // Rectángulo superior completamente negro (encima del receptor)
-                int topBlackHeight = Math.Max(0, Math.Clamp(ReceptorY - 60, fieldTop, fieldBottom) - fieldTop);
-                if (topBlackHeight > 0)
-                {
-                    var topRect = new Rectangle(_stageX, fieldTop, _stageWidth, topBlackHeight);
-                    _spriteBatch.Draw(_whitePixel, topRect, Color.Black);
-                }
-            }
+        private void DrawFlashlightMask()
+        {
+            if (_whitePixel == null) return;
+            int top = Math.Max(0, (int)MathF.Round(_layoutResult?.OffsetY ?? 0));
+            int bottom = Math.Min(_graphicsDevice.Viewport.Height,
+                (int)MathF.Round((_layoutResult?.OffsetY ?? 0) + ManiaLayoutEngine.DesignHeight * (_layoutResult?.Scale ?? 1)));
+            if (bottom <= top) return;
+            var opening = GetFlashlightOpening(top, bottom);
+            if (opening.Top > top)
+                _spriteBatch.Draw(_whitePixel, new Rectangle(_stageX, top, _stageWidth, opening.Top - top), Color.Black);
+            if (opening.Bottom < bottom)
+                _spriteBatch.Draw(_whitePixel, new Rectangle(_stageX, opening.Bottom, _stageWidth, bottom - opening.Bottom), Color.Black);
         }
 
         private void DrawStageBackground(bool downScroll)
@@ -635,7 +564,6 @@ namespace Nullscent.Rulesets.Mania.UI
             if (_skinManager != null) _skinManager.SkinChanged -= OnSkinChanged;
             _whitePixel?.Dispose();
             _radialGlow?.Dispose();
-            _linearGradient?.Dispose();
             foreach (var column in _columns)
             {
                 column.Dispose();

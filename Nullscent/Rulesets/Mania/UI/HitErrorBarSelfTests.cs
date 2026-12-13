@@ -14,7 +14,8 @@ namespace Nullscent.Rulesets.Mania.UI
             TestSettings();
             TestTimingAndAverage();
             TestExpirationAndRewind();
-            Console.WriteLine("[HitErrorTests] 3 deterministic timing meter checks passed.");
+            TestRenderScaleAndEventTimestamp();
+            Console.WriteLine("[HitErrorTests] 4 deterministic timing meter checks passed.");
         }
 
         private static void TestSettings()
@@ -79,6 +80,22 @@ namespace Nullscent.Rulesets.Mania.UI
             bar.Update(250);
             Require(bar.SampleCount == 0 && bar.LegacyAverage == 0 && bar.ModernAverage == 0 && bar.LegacyVisibility == 0,
                 "Going backward must not leave future samples or pointer state.");
+        }
+
+        private static void TestRenderScaleAndEventTimestamp()
+        {
+            var settings = new GameSettings { ScoreMeterScale = 3 };
+            settings.Validate();
+            Require(settings.ScoreMeterScale == 3 && HitErrorBar.LayoutScale(1024, 768, 3) == 3,
+                "both styles accept a saved 3x scale");
+            Require(HitErrorBar.LayoutScale(1920, 1080, 1) == HitErrorBar.LayoutScale(1440, 1080, 1),
+                "equivalent render heights in widescreen and 4:3 have the same scale");
+            var bar = new HitErrorBar(new ScoreV2HitWindows(5));
+            bar.Update(1200);
+            bar.RecordHit(-50, HitResult.Great, eventTime: 900);
+            Require(bar.ModernAverage < 0, "raw input events use their actual time even on a late frame");
+            bar.Update(10900);
+            Require(bar.SampleCount == 0, "an old hit expires relative to event time, not the late frame");
         }
 
         private static void Require(bool condition, string message)

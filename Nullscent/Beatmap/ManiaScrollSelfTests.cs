@@ -17,7 +17,26 @@ namespace Nullscent.Beatmap
             CheckDominantTempo();
             CheckParsedProjectionAndPreference();
             CheckPlaybackRateScrollConsistency();
-            Console.WriteLine("[ScrollTests] 4 deterministic BPM/SV checks passed.");
+            CheckExtremeLegacyTempo();
+            Console.WriteLine("[ScrollTests] 5 deterministic BPM/SV checks passed.");
+        }
+
+        private static void CheckExtremeLegacyTempo()
+        {
+            var points = new[]
+            {
+                Red(0, 428.571428571429), Red(1000, 4.28571428571429), Red(1001, 60_000_000),
+                Red(1200, -100_000_000_000_000), Red(1500, 428.571428571429)
+            };
+            var stable = new ManiaScrollTimeline(points, 4000, legacyTempo: true);
+            var lazer = new ManiaScrollTimeline(points, 4000);
+            Near(stable.MainBeatLength / 4.28571428571429, stable.PositionAt(1001) - stable.PositionAt(1000),
+                "classic retains a one-millisecond tempo spike");
+            Near(stable.MainBeatLength * 199 / 60_000_000, stable.PositionAt(1200) - stable.PositionAt(1001),
+                "classic retains the long beat interval after the spike");
+            Near(stable.MainBeatLength * 300 / 1e14, stable.PositionAt(1500) - stable.PositionAt(1200),
+                "extreme negative interval is visually stationary, never a teleport");
+            Near(lazer.MainBeatLength / 6, lazer.PositionAt(1001) - lazer.PositionAt(1000), "lazer keeps its own tempo limits");
         }
 
         private static void CheckTempoAndEffectMerging()

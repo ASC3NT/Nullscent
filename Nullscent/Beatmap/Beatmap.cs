@@ -108,6 +108,8 @@ namespace Nullscent.Beatmap
         private int _scrollTimingCount;
         private int _scrollObjectCount;
         private double? _quickLastObjectTime;
+        private bool _timelineLegacyTempo;
+        internal bool UseLegacyTempo { get; set; }
 
         private ManiaScrollTimeline ScrollTimeline
         {
@@ -115,10 +117,12 @@ namespace Nullscent.Beatmap
             {
                 double? quickEnd = MetadataLastPlayableTime;
                 if (_scrollTimeline == null || _scrollTimingSource != TimingPoints || _scrollObjectSource != HitObjects
-                    || _scrollTimingCount != TimingPoints.Count || _scrollObjectCount != HitObjects.Count || _quickLastObjectTime != quickEnd)
+                    || _scrollTimingCount != TimingPoints.Count || _scrollObjectCount != HitObjects.Count ||
+                    _quickLastObjectTime != quickEnd || _timelineLegacyTempo != UseLegacyTempo)
                 {
                     double? lastObjectTime = HitObjects.Count == 0 ? quickEnd : HitObjects.Max(note => Math.Max(note.Time, note.EndTime));
-                    _scrollTimeline = new ManiaScrollTimeline(TimingPoints, lastObjectTime);
+                    _scrollTimeline = new ManiaScrollTimeline(TimingPoints, lastObjectTime, UseLegacyTempo);
+                    _timelineLegacyTempo = UseLegacyTempo;
                     _scrollTimingSource = TimingPoints;
                     _scrollObjectSource = HitObjects;
                     _scrollTimingCount = TimingPoints.Count;

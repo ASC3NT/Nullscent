@@ -23,6 +23,29 @@ namespace Nullscent.Core
                 "pointer outside cannot enter leftmost button");
             Check(Game1.MapClientToViewport(new Point(960, 540), Point.Zero, new Point(1280, 720)) ==
                 new Point(-1, -1), "minimized pointer");
+            var noticeLines = ClientNotifications.WrapText("Ruta extensa\n12🚀4567", 6, text => text.Length);
+            Check(noticeLines.SequenceEqual(new[] { "Ruta", "extens", "a", "12🚀45", "67" }),
+                "notification wraps paragraphs and long filenames without dropping text or splitting a glyph");
+            var searchFixture = new BeatmapSet
+            {
+                Title = "Chart", TitleUnicode = "変拍子",
+                Difficulties =
+                {
+                    new BeatmapDifficulty { FilePath = "a.osu", DifficultyName = "容易", KeyCount = 4, OverallDifficulty = 5, BPM = 140 },
+                    new BeatmapDifficulty { FilePath = "b.osu", DifficultyName = "難しい", KeyCount = 6, OverallDifficulty = 8.5f, BPM = 180, Tags = "tech SV" }
+                }
+            };
+            var taggedList = new SongList();
+            taggedList.LoadBeatmapSets(new() { searchFixture });
+            taggedList.SearchQuery = "変拍子 tag:SV keys>4 keys<=6 od>=8,5 bpm<200";
+            Check(taggedList.SelectedDifficulty?.FilePath == "b.osu" &&
+                taggedList.SelectedBeatmapSet!.Difficulties.Count == 1, "Unicode, tags and numerical filters match one difficulty");
+            taggedList.SearchQuery = "keys=4 od>=8";
+            Check(taggedList.FilteredBeatmapSets.Count == 0, "numerical filters must not match different difficulties");
+            taggedList.SearchQuery = "難しい";
+            Check(taggedList.SelectedDifficulty?.FilePath == "b.osu", "search includes the difficulty name");
+            var flashlight = Rulesets.Mania.UI.ManiaPlayfield.GetFlashlightOpening(100, 600);
+            Check(flashlight == (300, 400), "Flashlight opening is narrow and centered independently of receptor direction");
 
             var list = new SongList();
             list.LoadBeatmapSets(new()

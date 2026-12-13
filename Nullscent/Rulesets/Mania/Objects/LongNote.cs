@@ -131,15 +131,10 @@ namespace Nullscent.Rulesets.Mania.Objects
         {
             if (State == LongNoteState.Holding && !isKeyHeld)
             {
+                // Both osu!stable ScoreV1 and osu!lazer treat early body release as a hold break
+                // (resets combo and caps final judgement to Meh; does not end the LN immediately).
                 State = LongNoteState.Broken;
                 _breakTime = currentTime;
-                if (ruleset == ManiaGameplayRuleset.Stable)
-                {
-                    // osu!stable: releasing early during a hold drops the LN immediately.
-                    TailJudged = true;
-                    TailResult = HitResult.Miss;
-                    TailReleaseTime = currentTime;
-                }
             }
         }
 
@@ -187,10 +182,33 @@ namespace Nullscent.Rulesets.Mania.Objects
                 }
             }
 
-            // Judge tail timing using the active ruleset's 1.5x release windows
             double rawOffset = currentTime - EndTime;
+            HitResult result;
+            if (hitWindows.Ruleset == ManiaGameplayRuleset.Stable)
+            {
+                // Authentic osu!stable ScoreV1 combined hold-note judgement (head error + tail error).
+                bool wasBroken = State == LongNoteState.Broken || HeadResult == HitResult.Miss;
+                result = hitWindows.JudgeStableHoldCombined(HeadHitTime - StartTime, rawOffset, wasBroken);
+                if (result == HitResult.None)
+                {
+                    // Released before the tail's early MEH window -> hold break during body.
+                    if (State == LongNoteState.Holding)
+                    {
+                        State = LongNoteState.Broken;
+                        _breakTime = currentTime;
+                    }
+                    return;
+                }
+
+                TailJudged = true;
+                TailResult = result;
+                State = LongNoteState.Finished;
+                return;
+            }
+
+            // osu!lazer: separate tail judgement with 1.5x release lenience, broken tail capped to Meh.
             TailHitWindows tailWindows = GetTailWindows(hitWindows);
-            HitResult result = tailWindows.JudgeTail(rawOffset);
+            result = tailWindows.JudgeTail(rawOffset);
 
             if (result == HitResult.None)
                 return; // Too early for tail
@@ -235,12 +253,14 @@ namespace Nullscent.Rulesets.Mania.Objects
 
             double offset = currentTime - EndTime;
 
-            TailHitWindows tailWindows = GetTailWindows(hitWindows);
+            bool pastLateWindow = hitWindows.Ruleset == ManiaGameplayRuleset.Stable
+                ? offset > hitWindows.WindowFor(HitResult.Ok)
+                : GetTailWindows(hitWindows).IsPastAutoMissWindow(offset);
 
-            if (tailWindows.IsPastAutoMissWindow(offset))
+            if (pastLateWindow)
             {
-                // Holding past the late tail window without releasing is a Miss
-                // in both osu!stable and osu!lazer (never a free Perfect).
+                // Holding past the late tail window without releasing (or never re-holding into tail)
+                // is a Miss in both osu!stable and osu!lazer (never a free Perfect).
                 TailJudged = true;
                 TailResult = HitResult.Miss;
                 TailReleaseTime = currentTime;

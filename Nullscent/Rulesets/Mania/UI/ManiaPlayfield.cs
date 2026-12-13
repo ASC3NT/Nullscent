@@ -775,39 +775,8 @@ namespace Nullscent.Rulesets.Mania.UI
                         {
                             _isHolding = true;
                         }
-                        // Check if head was judged but not yet applied
-                        if (ln.HeadJudged && !drawableLN.IsHeadApplied)
-                        {
-                            scoreProcessor.ApplyResult(ln.HeadResult, isHoldPart: true);
-                            
-                            // Only add explosion if it's not a Miss
-                            if (ln.HeadResult != HitResult.Miss)
-                            {
-                                AddExplosion(ln.HeadResult, currentTime);
-                            }
-                            
-                            double headOffset = ln.HeadHitTime - ln.StartTime;
-                            _judgementDisplayManager?.EnqueueJudgement(ln.HeadResult, _index, headOffset, scoreProcessor.Combo, currentTime);
-                            
-                            drawableLN.IsHeadApplied = true;
-                        }
 
-                        // Check if tail was judged but not yet applied
-                        if (ln.TailJudged && !drawableLN.IsTailApplied)
-                        {
-                            scoreProcessor.ApplyResult(ln.TailResult, isHoldPart: true);
-                            
-                            // Only add explosion if it's not a Miss
-                            if (ln.TailResult != HitResult.Miss)
-                            {
-                                AddExplosion(ln.TailResult, currentTime);
-                            }
-
-                            double tailOffset = ln.TailReleaseTime - ln.EndTime;
-                            _judgementDisplayManager?.EnqueueJudgement(ln.TailResult, _index, tailOffset, scoreProcessor.Combo, currentTime);
-
-                            drawableLN.IsTailApplied = true;
-                        }
+                        ApplyLongNoteJudgements(drawableLN, ln, currentTime, scoreProcessor);
 
                         // Remove and dispose only when drawableLN.IsJudged is true (after scrolling past)
                         if (drawableLN.IsJudged)
@@ -860,6 +829,69 @@ namespace Nullscent.Rulesets.Mania.UI
             }
         }
 
+        private void ApplyLongNoteJudgements(DrawableLongNote drawableLN, LongNote ln, double eventTime, ManiaScoreProcessor scoreProcessor)
+        {
+            if (scoreProcessor.UsesScoreV1)
+            {
+                // Stable ScoreV1: 1 combined score/accuracy judgement per LN (emitted at tail completion).
+                if (ln.HeadJudged && !drawableLN.IsHeadApplied)
+                {
+                    if (ln.HeadResult == HitResult.Miss)
+                    {
+                        scoreProcessor.ApplyHoldBreak();
+                        drawableLN.IsHoldBreakApplied = true;
+                    }
+                    else
+                    {
+                        scoreProcessor.ApplyHoldComboTick();
+                        AddExplosion(ln.HeadResult, eventTime);
+                    }
+                    drawableLN.IsHeadApplied = true;
+                }
+
+                if (ln.State == LongNoteState.Broken && !drawableLN.IsHoldBreakApplied)
+                {
+                    scoreProcessor.ApplyHoldBreak();
+                    drawableLN.IsHoldBreakApplied = true;
+                }
+
+                if (ln.TailJudged && !drawableLN.IsTailApplied)
+                {
+                    scoreProcessor.ApplyResult(ln.TailResult, isHoldPart: false);
+                    if (ln.TailResult != HitResult.Miss)
+                        AddExplosion(ln.TailResult, eventTime);
+
+                    double tailOffset = ln.TailReleaseTime - ln.EndTime;
+                    _judgementDisplayManager?.EnqueueJudgement(ln.TailResult, _index, tailOffset, scoreProcessor.Combo, eventTime);
+                    drawableLN.IsTailApplied = true;
+                }
+                return;
+            }
+
+            // Lazer / ScoreV2: head and tail are judged and scored independently.
+            if (ln.HeadJudged && !drawableLN.IsHeadApplied)
+            {
+                scoreProcessor.ApplyResult(ln.HeadResult, isHoldPart: true);
+                if (ln.HeadResult != HitResult.Miss)
+                    AddExplosion(ln.HeadResult, eventTime);
+
+                double headOffset = ln.HeadHitTime - ln.StartTime;
+                _judgementDisplayManager?.EnqueueJudgement(ln.HeadResult, _index, headOffset, scoreProcessor.Combo, eventTime);
+                drawableLN.IsHeadApplied = true;
+            }
+
+            if (ln.TailJudged && !drawableLN.IsTailApplied)
+            {
+                scoreProcessor.ApplyResult(ln.TailResult, isHoldPart: true);
+                if (ln.TailResult != HitResult.Miss)
+                    AddExplosion(ln.TailResult, eventTime);
+
+                double tailOffset = ln.TailReleaseTime - ln.EndTime;
+                _judgementDisplayManager?.EnqueueJudgement(ln.TailResult, _index, tailOffset, scoreProcessor.Combo, eventTime);
+                drawableLN.IsTailApplied = true;
+            }
+        }
+
         /// <summary>
         /// Evaluates pending hold updates and auto-misses up to <paramref name="eventTime"/>
         /// without mutating presentation state, ensuring deterministic temporal ordering between
@@ -881,20 +913,7 @@ namespace Nullscent.Rulesets.Mania.UI
 
                     if (drawableLN.HitObject is LongNote ln)
                     {
-                        if (ln.HeadJudged && !drawableLN.IsHeadApplied)
-                        {
-                            scoreProcessor.ApplyResult(ln.HeadResult, isHoldPart: true);
-                            if (ln.HeadResult != HitResult.Miss) AddExplosion(ln.HeadResult, eventTime);
-                            _judgementDisplayManager?.EnqueueJudgement(ln.HeadResult, _index, ln.HeadHitTime - ln.StartTime, scoreProcessor.Combo, eventTime);
-                            drawableLN.IsHeadApplied = true;
-                        }
-                        if (ln.TailJudged && !drawableLN.IsTailApplied)
-                        {
-                            scoreProcessor.ApplyResult(ln.TailResult, isHoldPart: true);
-                            if (ln.TailResult != HitResult.Miss) AddExplosion(ln.TailResult, eventTime);
-                            _judgementDisplayManager?.EnqueueJudgement(ln.TailResult, _index, ln.TailReleaseTime - ln.EndTime, scoreProcessor.Combo, eventTime);
-                            drawableLN.IsTailApplied = true;
-                        }
+                        ApplyLongNoteJudgements(drawableLN, ln, eventTime, scoreProcessor);
                         if (drawableLN.IsJudged)
                         {
                             _drawableHitObjects.RemoveAt(i);

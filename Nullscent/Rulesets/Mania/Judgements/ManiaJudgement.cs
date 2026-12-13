@@ -284,6 +284,48 @@ namespace Nullscent.Rulesets.Mania.Judgements
         }
 
         /// <summary>
+        /// Evaluates a combined osu!stable ScoreV1 hold-note judgement from head press offset and tail release offset.
+        /// Reference: osu-wiki Gameplay/Judgement/osu!mania (HitCircleManiaLong.cs).
+        /// </summary>
+        public HitResult JudgeStableHoldCombined(double headOffset, double tailOffset, bool wasBroken)
+        {
+            double okWindow = WindowFor(HitResult.Ok);
+            double mehWindow = WindowFor(HitResult.Meh);
+
+            // Late MEH release is impossible -> Miss.
+            if (tailOffset > okWindow)
+                return HitResult.Miss;
+
+            // Released before the tail's early MEH window -> not a tail release (treated as hold break).
+            if (tailOffset < -mehWindow)
+                return HitResult.None;
+
+            // Releasing during body or missing the head caps the combined judgement at MEH.
+            if (wasBroken)
+                return HitResult.Meh;
+
+            double absHead = Math.Abs(headOffset);
+            double combinedError = absHead + Math.Abs(tailOffset);
+
+            double perfectWin = WindowFor(HitResult.Perfect);
+            if (absHead <= perfectWin * 1.2 && combinedError <= perfectWin * 2.4)
+                return HitResult.Perfect;
+
+            double greatWin = WindowFor(HitResult.Great);
+            if (absHead <= greatWin * 1.1 && combinedError <= greatWin * 2.2)
+                return HitResult.Great;
+
+            double goodWin = WindowFor(HitResult.Good);
+            if (absHead <= goodWin && combinedError <= goodWin * 2.0)
+                return HitResult.Good;
+
+            if (absHead <= okWindow && combinedError <= okWindow * 2.0)
+                return HitResult.Ok;
+
+            return HitResult.Meh;
+        }
+
+        /// <summary>
         /// Get all configured windows.
         /// </summary>
         public IEnumerable<(HitResult result, double window)> GetAllWindows()
@@ -339,9 +381,9 @@ namespace Nullscent.Rulesets.Mania.Judgements
                 return JudgeHit(headOffset);
             }
 
-            // Standard mode: combined judgement
+            // Standard mode: combined judgement (head error + tail error, both positive)
             double absHeadOffset = Math.Abs(headOffset);
-            double combinedOffset = Math.Abs(headOffset + tailOffset);
+            double combinedOffset = absHeadOffset + Math.Abs(tailOffset);
 
             // Released during body → max MEH
             if (releasedDuringBody)

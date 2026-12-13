@@ -77,6 +77,7 @@ namespace Nullscent.Skin
 
             float totalWidth = 0;
             for (int i = 0; i < keyCount; i++) totalWidth += widths[i] + gaps[i];
+            totalWidth = Math.Max(1f, totalWidth);
 
             string placement = profile?.Placement ?? "center";
             float left;

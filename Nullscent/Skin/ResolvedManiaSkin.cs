@@ -58,7 +58,9 @@ namespace Nullscent.Skin
         {
             if (Frames.Count == 0) return -1;
             if (Frames.Count == 1 || !double.IsFinite(timeMs) || timeMs < 0) return 0;
-            return Math.Clamp((int)(timeMs / FrameDurationMilliseconds), 0, Frames.Count - 1);
+            double frame = timeMs / FrameDurationMilliseconds;
+            if (frame >= Frames.Count - 1) return Frames.Count - 1;
+            return (int)frame;
         }
     }
 

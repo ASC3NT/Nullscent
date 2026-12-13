@@ -57,7 +57,71 @@ namespace Nullscent.Skin
             TestHitSoundSourcePrecedence();
             TestPairedHighResolutionLogicalSizing();
             TestTextureDownscalePreservesStraightAlphaEdges();
-            Console.WriteLine("[SkinTests] 44 deterministic skin checks passed.");
+            TestNativeManifestCaseInsensitivityAndLayoutGuards();
+            Console.WriteLine("[SkinTests] 45 deterministic skin checks passed.");
+        }
+
+        private static void TestNativeManifestCaseInsensitivityAndLayoutGuards()
+        {
+            string temp = Path.Combine(Path.GetTempPath(), $"NullscentSkinTest-{Guid.NewGuid():N}");
+            Directory.CreateDirectory(temp);
+            try
+            {
+                File.WriteAllText(Path.Combine(temp, NativeSkinAdapter.ManifestFileName), """
+                {
+                  "formatVersion": 1,
+                  "id": "test:case",
+                  "name": "Case Test",
+                  "useHorizontalManiaScorebar": true,
+                  "sharedAssets": { "Cursor": "my-cursor" },
+                  "keymodes": {
+                    "4": {
+                      "keyCount": 4,
+                      "placement": "center",
+                      "stageAssets": { "Left": "s-left" },
+                      "judgementAssets": { "hit300g": "max-hit" },
+                      "lanes": [
+                        { "width": 48 }, { "width": 48 }, { "width": 48 }, { "width": 48 }
+                      ]
+                    }
+                  }
+                }
+                """);
+                var def = NativeSkinAdapter.Load(temp);
+                Assert(def.UseHorizontalManiaScorebar, "Native manifest must preserve useHorizontalManiaScorebar.");
+                Assert(def.SharedAssets.TryGetValue("cursor", out string? cursor) && cursor == "my-cursor",
+                    "Native SharedAssets must remain case-insensitive after JSON deserialization.");
+                var mode = def.Keymodes[4];
+                Assert(mode.StageAssets.TryGetValue("left", out string? left) && left == "s-left",
+                    "Native StageAssets must remain case-insensitive after JSON deserialization.");
+                Assert(mode.JudgementAssets.TryGetValue("Hit300g", out string? hit) && hit == "max-hit",
+                    "Native JudgementAssets must remain case-insensitive after JSON deserialization.");
+
+                // Negative ColumnSpacing must never produce a non-positive playfield width.
+                var negSpacing = new ManiaKeymodeDefinition
+                {
+                    KeyCount = 4,
+                    Placement = "legacy",
+                    Lanes = new List<ManiaLaneDefinition>
+                    {
+                        new() { Width = 30, GapAfter = -80 },
+                        new() { Width = 30, GapAfter = -80 },
+                        new() { Width = 30, GapAfter = -80 },
+                        new() { Width = 30 }
+                    }
+                };
+                var layout = ManiaLayoutEngine.Calculate(negSpacing, 4, 1280, 720, downScroll: true);
+                Assert(layout.Playfield.Width > 0, "Extreme negative ColumnSpacing must not collapse playfield width to <= 0.");
+
+                // Huge timestamp in ClampedFrameIndexAt must clamp to last frame instead of overflowing int.
+                var anim = new ResolvedSkinAnimation(new Microsoft.Xna.Framework.Graphics.Texture2D[3], 60);
+                Assert(anim.ClampedFrameIndexAt(double.MaxValue / 2) == 2,
+                    "ClampedFrameIndexAt must not overflow to 0 on large timestamps.");
+            }
+            finally
+            {
+                Directory.Delete(temp, recursive: true);
+            }
         }
 
         private static void TestLegacyJudgementResolutionRules()

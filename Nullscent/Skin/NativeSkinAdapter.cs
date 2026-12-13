@@ -1,6 +1,7 @@
 #nullable enable
 
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -17,7 +18,11 @@ namespace Nullscent.Skin
             AllowTrailingCommas = true
         };
 
-        static NativeSkinAdapter() => jsonOptions.Converters.Add(new JsonStringEnumConverter());
+        static NativeSkinAdapter()
+        {
+            jsonOptions.Converters.Add(new JsonStringEnumConverter());
+            jsonOptions.Converters.Add(new CaseInsensitiveDictionaryConverterFactory());
+        }
 
         public static ManiaSkinDefinition Load(string directory)
         {
@@ -44,8 +49,9 @@ namespace Nullscent.Skin
                 ComboOverlap = loaded.ComboOverlap,
                 ScorePrefix = string.IsNullOrWhiteSpace(loaded.ScorePrefix) ? "score" : loaded.ScorePrefix,
                 ScoreOverlap = loaded.ScoreOverlap,
+                UseHorizontalManiaScorebar = loaded.UseHorizontalManiaScorebar,
                 Keymodes = loaded.Keymodes,
-                SharedAssets = loaded.SharedAssets
+                SharedAssets = new Dictionary<string, string>(loaded.SharedAssets, StringComparer.OrdinalIgnoreCase)
             };
         }
 
@@ -171,6 +177,44 @@ namespace Nullscent.Skin
         private static bool IsPositiveFinite(float value) => float.IsFinite(value) && value > 0f;
         private static bool IsOptionalPositiveFinite(float? value) => value is null || IsPositiveFinite(value.Value);
         private static bool IsValidHoldAnchor(float value) => float.IsFinite(value) && value >= 0f && value <= 0.5f;
+        private sealed class CaseInsensitiveDictionaryConverterFactory : JsonConverterFactory
+        {
+            public override bool CanConvert(Type typeToConvert) =>
+                typeToConvert.IsGenericType &&
+                typeToConvert.GetGenericTypeDefinition() == typeof(Dictionary<,>) &&
+                typeToConvert.GetGenericArguments()[0] == typeof(string);
+
+            public override JsonConverter CreateConverter(Type typeToConvert, JsonSerializerOptions options)
+            {
+                Type valueType = typeToConvert.GetGenericArguments()[1];
+                return (JsonConverter)Activator.CreateInstance(
+                    typeof(CaseInsensitiveDictionaryConverter<>).MakeGenericType(valueType))!;
+            }
+
+            private sealed class CaseInsensitiveDictionaryConverter<TValue> : JsonConverter<Dictionary<string, TValue>>
+            {
+                public override Dictionary<string, TValue>? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+                {
+                    if (reader.TokenType == JsonTokenType.Null) return null;
+                    if (reader.TokenType != JsonTokenType.StartObject)
+                        throw new JsonException("Expected object for string dictionary.");
+                    var result = new Dictionary<string, TValue>(StringComparer.OrdinalIgnoreCase);
+                    while (reader.Read())
+                    {
+                        if (reader.TokenType == JsonTokenType.EndObject) return result;
+                        if (reader.TokenType != JsonTokenType.PropertyName)
+                            throw new JsonException("Expected property name.");
+                        string key = reader.GetString()!;
+                        reader.Read();
+                        result[key] = JsonSerializer.Deserialize<TValue>(ref reader, options)!;
+                    }
+                    throw new JsonException("Unexpected end of JSON object.");
+                }
+
+                public override void Write(Utf8JsonWriter writer, Dictionary<string, TValue> value, JsonSerializerOptions options) =>
+                    JsonSerializer.Serialize<IDictionary<string, TValue>>(writer, value, options);
+            }
+        }
     }
 
     public static class SkinSourceDecoder

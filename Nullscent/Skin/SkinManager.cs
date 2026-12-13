@@ -152,15 +152,27 @@ namespace Nullscent.Skin
                 else
                     definition = SkinSourceDecoder.Load(validation.Directory, out _, candidateCompatibilityMode);
 
+                var sw = System.Diagnostics.Stopwatch.StartNew();
                 candidate = new SkinAssetResolver(_graphicsDevice, validation.Directory, _highResolutionSkinAssets);
+                PredecodeSkinAssets(candidate, definition);
+                double predecodeMs = sw.Elapsed.TotalMilliseconds;
+
                 // Pre-resolve UI/menu overlays only; Mania keymode animations and HUD glyphs
                 // are prepared eagerly inside TryCommitActivation without uploading unused static duplicates.
                 foreach (string name in new[] { "cursor", "cursortrail", "cursormiddle", "pause-overlay", "pause-continue", "pause-retry", "pause-back", "fail-background" })
                     candidate.Resolve(name);
                 SkinAssetResolver preparedAssets = candidate;
                 candidate = null;
-                return TryCommitActivation(preparedAssets, definition, validation.Directory, validation,
+                bool committed = TryCommitActivation(preparedAssets, definition, validation.Directory, validation,
                     candidateCompatibilityMode, persistSelection);
+                if (committed)
+                {
+                    double totalMs = sw.Elapsed.TotalMilliseconds;
+                    double vramMiB = _assets.UploadedVramBytes / (1024.0 * 1024.0);
+                    Console.WriteLine(FormattableString.Invariant(
+                        $"[Perf] SkinManager.TryActivate({Path.GetFileName(validation.Directory)}): predecode={predecodeMs:F1}ms, gpuUpload={totalMs - predecodeMs:F1}ms, total={totalMs:F1}ms, vram={vramMiB:F1}MiB"));
+                }
+                return committed;
             }
             catch (Exception ex)
             {
@@ -289,10 +301,8 @@ namespace Nullscent.Skin
             try
             {
                 ClearResolvedState();
-                // ManiaPlayfield and its drawables must never discover skin files or
-                // construct textures during Draw. Prepare every supported keymode in
-                // the same activation transaction, including modes which will use the
-                // internal fallback provider.
+                // Prepare every supported keymode in the activation transaction (reusing parallel pre-decoded
+                // and cached textures so Draw() never touches disk or allocates Texture2D).
                 for (int keyCount = 1; keyCount <= 18; keyCount++)
                     GetResolvedKeymode(keyCount);
                 PrepareHudAssets();
@@ -401,6 +411,8 @@ namespace Nullscent.Skin
             GetAnimation("scorebar-colour");
             if (_currentDefinition.UsesStableLegacyUnits)
                 GetAnimationFromProvider(_assets, "scorebar-colour-mania");
+            // Preload play-skip here so Frame 1 of ManiaGameplayScreen.Draw() never stalls on PNG decoding.
+            GetAnimation("play-skip");
 
             foreach (string prefix in new[] { "score", "default", _currentDefinition.ScorePrefix, _currentDefinition.ComboPrefix }
                          .Distinct(StringComparer.OrdinalIgnoreCase))
@@ -423,6 +435,56 @@ namespace Nullscent.Skin
                 }
                 _resolvedNumberSets[prefix] = new ResolvedNumberSet(glyphs, maxHeight);
             }
+        }
+
+        private static void PredecodeSkinAssets(SkinAssetResolver resolver, ManiaSkinDefinition definition)
+        {
+            var standardAssets = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                "cursor", "cursortrail", "cursormiddle", "pause-overlay", "pause-continue", "pause-retry", "pause-back",
+                "fail-background", "scorebar-bg", "scorebar-bg-mania", "scorebar-marker", "scorebar-ki",
+                "scorebar-kidanger", "scorebar-kidanger2", "hitlighting",
+                "ranking-X", "ranking-S", "ranking-A", "ranking-B", "ranking-C", "ranking-D"
+            };
+
+            foreach (string name in SkinCatalog.ReferencedImages(definition))
+                standardAssets.Add(name);
+
+            foreach (string prefix in new[] { "score", "default", definition.ScorePrefix, definition.ComboPrefix }
+                         .Where(p => !string.IsNullOrWhiteSpace(p))
+                         .Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                foreach (char c in HudNumberCharacters)
+                    standardAssets.Add(NumberGlyphAssetName(prefix, c));
+            }
+
+            // Discover multi-frame HUD animations up-front so they decode in parallel (never sequentially on the main thread).
+            // For large HUD animations (>12 frames, e.g. 120-frame scorebar-colour or 30-frame fullscreen play-skip),
+            // prefer 1x frames when available to avoid multi-hundred-MiB @2x VRAM bloat and software ResizeBilinear stalls,
+            // while preserving exact LogicalSize.
+            void PredecodeHudAnimation(string baseName)
+            {
+                var frames = new List<string>();
+                for (int i = 0; i < 1000; i++)
+                {
+                    string frameName = SkinAssetResolver.AnimationFrameName(baseName, i);
+                    if (!resolver.HasAnyCandidateFile(frameName)) break;
+                    frames.Add(frameName);
+                }
+                if (frames.Count > 12)
+                    resolver.PredecodeParallel(frames, preferStandardOverHd: true);
+                else if (frames.Count > 0)
+                    resolver.PredecodeParallel(frames);
+                else
+                    standardAssets.Add(baseName);
+            }
+
+            PredecodeHudAnimation("scorebar-colour");
+            if (definition.UsesStableLegacyUnits)
+                PredecodeHudAnimation("scorebar-colour-mania");
+            PredecodeHudAnimation("play-skip");
+
+            resolver.PredecodeParallel(standardAssets);
         }
 
         private static string NumberGlyphAssetName(string prefix, char character)

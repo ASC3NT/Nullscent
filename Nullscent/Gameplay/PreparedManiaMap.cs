@@ -1,16 +1,22 @@
 #nullable enable
 
+using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using Nullscent.Beatmap;
 using Nullscent.Rulesets.Mania.Beatmaps;
 using Nullscent.Rulesets.Mania.Mods;
+using Nullscent.Skin;
 
 namespace Nullscent.Gameplay;
 
+internal sealed record DecodedBackground(byte[] Pixels, int Width, int Height);
+
 internal sealed record PreparedManiaMap(Beatmap.Beatmap Original, ManiaBeatmap Converted,
-    ManiaAutoplay? Auto, int NoteCount, int HoldCount, double FirstNoteTime)
+    ManiaAutoplay? Auto, int NoteCount, int HoldCount, double FirstNoteTime,
+    DecodedBackground? Background = null)
 {
     public static PreparedManiaMap From(Beatmap.Beatmap map, IReadOnlyList<ManiaMod> mods)
     {
@@ -23,10 +29,52 @@ internal sealed record PreparedManiaMap(Beatmap.Beatmap Original, ManiaBeatmap C
             if (mod is ManiaModMirror) converter.ApplyMirror(chart.HitObjects);
         }
         var auto = mods.Any(mod => mod is ManiaModAutoplay) ? new ManiaAutoplay(chart.HitObjects, chart.KeyCount) : null;
+        var bg = TryDecodeBackgroundOffThread(map.Directory);
         return new PreparedManiaMap(map, chart, auto, chart.Notes.Count(), chart.HoldNotes.Count(),
-            chart.HitObjects.Count == 0 ? 0 : chart.HitObjects.Min(note => note.StartTime));
+            chart.HitObjects.Count == 0 ? 0 : chart.HitObjects.Min(note => note.StartTime), bg);
     }
 
     public static Task<PreparedManiaMap> Load(string path, IReadOnlyList<ManiaMod> mods) =>
         Task.Run(() => From(BeatmapParser.Parse(path), mods.ToArray()));
+
+    internal static DecodedBackground? TryDecodeBackgroundOffThread(string? directory)
+    {
+        if (string.IsNullOrWhiteSpace(directory) || !Directory.Exists(directory))
+            return null;
+
+        try
+        {
+            string? bgPath = null;
+            foreach (string ext in new[] { "*.jpg", "*.jpeg", "*.png" })
+            {
+                var files = Directory.GetFiles(directory, ext);
+                if (files.Length > 0)
+                {
+                    bgPath = files[0];
+                    break;
+                }
+            }
+            if (bgPath == null) return null;
+
+            using var stream = File.OpenRead(bgPath);
+            var img = StbImageSharp.ImageResult.FromStream(stream, StbImageSharp.ColorComponents.RedGreenBlueAlpha);
+            if (img.Width <= 0 || img.Height <= 0) return null;
+
+            const int maxBgDim = 1920;
+            if (Math.Max(img.Width, img.Height) > maxBgDim)
+            {
+                float scale = maxBgDim / (float)Math.Max(img.Width, img.Height);
+                int w = Math.Max(1, (int)MathF.Round(img.Width * scale));
+                int h = Math.Max(1, (int)MathF.Round(img.Height * scale));
+                byte[] resized = SkinAssetResolver.ResizeBilinear(img.Data, img.Width, img.Height, w, h);
+                return new DecodedBackground(resized, w, h);
+            }
+
+            return new DecodedBackground(img.Data, img.Width, img.Height);
+        }
+        catch
+        {
+            return null;
+        }
+    }
 }

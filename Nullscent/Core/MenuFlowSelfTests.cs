@@ -128,6 +128,7 @@ namespace Nullscent.Core
             TestGameplayClockInterpolation();
             TestRawKeyboardInputAndFrameStall();
             TestPerformanceMonitor();
+            TestSongSelectMediaScheduling();
             TestScoreStorage();
             Console.WriteLine("[MenuFlowTests] Volume, pointer, song navigation, prelude, Auto and score storage checks passed.");
         }
@@ -461,6 +462,64 @@ namespace Nullscent.Core
             Check(Math.Abs(mon.GetChronologicalSample(mon.SampleCount - 1).FrameMs - 5.0) < 0.001 &&
                   Math.Abs(mon.GetChronologicalSample(mon.SampleCount - 2).FrameMs - 35.0) < 0.001,
                 "ring buffer wrap-around preserves chronological sample ordering");
+        }
+
+        private static void TestSongSelectMediaScheduling()
+        {
+            // 1. Rapid arrow-key spamming: 30 song switches every 16 ms (480 ms total) must trigger 0 intermediate loads
+            var debounce = new SelectionDebounce<string>();
+            int intermediateLoads = 0;
+            for (int i = 0; i < 30; i++)
+            {
+                debounce.Schedule($"song-{i}", 75.0);
+                if (debounce.TryTakeDue(16.0, out _, out _))
+                    intermediateLoads++;
+            }
+            Check(intermediateLoads == 0, "rapid song navigation triggers zero intermediate media loads");
+
+            // Settling for 60 ms (total 76 ms after last switch) dispatches exactly the final song
+            Check(debounce.TryTakeDue(60.0, out string settledSong, out int settledGen) && settledSong == "song-29",
+                "debounced media load dispatches final selected song once user settles");
+            Check(!debounce.TryTakeDue(100.0, out _, out _),
+                "settled debounce does not fire twice");
+
+            // Cancellation invalidates generation so stale async completions are discarded
+            int cancelledGen = debounce.Cancel();
+            Check(cancelledGen > settledGen, "cancel bumps generation to discard stale in-flight decode results");
+
+            // 2. Bounded LRU cache enforces capacity, promotes MRU, supports negative-cache null, and invokes onEvict
+            var evicted = new List<string>();
+            var lru = new BoundedLruCache<string, string?>(capacity: 3, StringComparer.OrdinalIgnoreCase, onEvict: v =>
+            {
+                if (v != null) evicted.Add(v);
+            });
+            lru.Put("dirA", "texA");
+            lru.Put("dirB", null); // negative cache for imageless map
+            lru.Put("dirC", "texC");
+            Check(lru.TryGet("DIRA", out string? hitA) && hitA == "texA", "LRU lookup is case-insensitive and promotes dirA");
+            Check(lru.TryGet("dirB", out string? hitB) && hitB == null, "LRU caches null entries for imageless folders");
+            lru.Put("dirD", "texD"); // dirC is now LRU -> evicted
+            Check(lru.Count == 3 && evicted.SequenceEqual(new[] { "texC" }), "LRU evicts least-recently-used texture");
+            lru.Clear();
+            Check(lru.Count == 0 && evicted.Contains("texA") && evicted.Contains("texD"), "LRU clear disposes all remaining textures");
+
+            // 3. LocalScoreManager in-memory cache invalidates when scores.json changes externally
+            string directory = Path.Combine(Path.GetTempPath(), $"nullscent-scorecache-{Guid.NewGuid():N}");
+            Directory.CreateDirectory(directory);
+            try
+            {
+                string path = Path.Combine(directory, "scores.json");
+                var store = new LocalScoreManager.Store(path);
+                File.WriteAllText(path, """{"h1":[{"Score":500}]}""");
+                Check(store.GetScores("m.osu", "h1").Single().Score == 500, "score cache initial read");
+                Check(store.GetScores("m.osu", "h1").Single().Score == 500, "score cache hit returns same score");
+                File.WriteAllText(path, """{"h1":[{"Score":950000}]}""");
+                Check(store.GetScores("m.osu", "h1").Single().Score == 950000, "score cache invalidates on external file change");
+            }
+            finally
+            {
+                Directory.Delete(directory, recursive: true);
+            }
         }
 
         private static void TestScoreStorage()

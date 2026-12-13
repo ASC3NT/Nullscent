@@ -147,7 +147,7 @@ namespace Nullscent.Audio
         /// </summary>
         /// <param name="audioPath">Ruta completa al archivo de audio</param>
         /// <returns>True si la carga fue exitosa</returns>
-        public bool LoadTrack(string audioPath)
+        public bool LoadTrack(string audioPath, bool prescan = true)
         {
             if (!_isInitialized)
             {
@@ -170,8 +170,9 @@ namespace Nullscent.Audio
 
             LengthMs = 0;
 
-            // Crear stream con prescan para seeking preciso y float para mejor calidad
-            _currentStream = Bass.CreateStream(audioPath, 0, 0, BassFlags.Prescan | BassFlags.Float);
+            // Prescan para seeking preciso en gameplay; omitible en previews de Song Select para evitar I/O bloqueante.
+            BassFlags flags = prescan ? (BassFlags.Prescan | BassFlags.Float) : BassFlags.Float;
+            _currentStream = Bass.CreateStream(audioPath, 0, 0, flags);
 
             if (_currentStream == 0)
             {

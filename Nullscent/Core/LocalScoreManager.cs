@@ -58,15 +58,36 @@ namespace Nullscent.Core
         internal sealed class Store(string path)
         {
             private readonly object _gate = new();
+            private Dictionary<string, List<LocalScore>>? _cachedScores;
+            private long _cachedLength = -1;
+            private long _cachedWriteTicks = -1;
 
-            private Dictionary<string, List<LocalScore>> Read()
+            private Dictionary<string, List<LocalScore>> Read(bool allowCache = false)
             {
-                if (!File.Exists(path)) return new();
+                if (!File.Exists(path))
+                {
+                    _cachedScores = new();
+                    _cachedLength = 0;
+                    _cachedWriteTicks = 0;
+                    return _cachedScores;
+                }
+
+                var info = new FileInfo(path);
+                if (allowCache && _cachedScores != null &&
+                    info.Length == _cachedLength && info.LastWriteTimeUtc.Ticks == _cachedWriteTicks)
+                {
+                    return _cachedScores;
+                }
+
                 using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
                 var scores = JsonSerializer.Deserialize<Dictionary<string, List<LocalScore>>>(stream)
                     ?? throw new JsonException("Empty score database.");
                 if (scores.Values.Any(list => list == null || list.Any(score => score == null)))
                     throw new JsonException("Invalid score entry.");
+
+                _cachedScores = scores;
+                _cachedLength = info.Length;
+                _cachedWriteTicks = info.LastWriteTimeUtc.Ticks;
                 return scores;
             }
 
@@ -82,6 +103,10 @@ namespace Nullscent.Core
                         stream.Flush(flushToDisk: true);
                     }
                     File.Move(temporary, path, overwrite: true);
+                    var info = new FileInfo(path);
+                    _cachedScores = scores;
+                    _cachedLength = info.Length;
+                    _cachedWriteTicks = info.LastWriteTimeUtc.Ticks;
                 }
                 finally
                 {
@@ -101,7 +126,7 @@ namespace Nullscent.Core
                         // Serialize read/modify/replace across two running clients, not only threads.
                         using var writerLock = new FileStream(path + ".lock", FileMode.OpenOrCreate,
                             FileAccess.Write, FileShare.None);
-                        var scores = Read();
+                        var scores = Read(allowCache: false);
                         string key = KeyFor(beatmapPath, hash);
                         if (!scores.TryGetValue(key, out var existing))
                             existing = new List<LocalScore>();
@@ -126,7 +151,7 @@ namespace Nullscent.Core
                 {
                     try
                     {
-                        var scores = Read();
+                        var scores = Read(allowCache: true);
                         if (!string.IsNullOrEmpty(hash) && scores.TryGetValue(KeyFor(beatmapPath, hash), out var hashed))
                         {
                             var manual = hashed.Where(entry => !entry.IsAuto).ToList();

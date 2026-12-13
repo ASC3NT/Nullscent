@@ -9,6 +9,8 @@
 
 ### Mejorado
 - Índice persistente de mapas y escaneo incremental, sin copiar la biblioteca de osu!stable.
+- El selector muestra los mapas por tandas y reaprovecha los metadatos de osu!.db en solo lectura. El cálculo de estrellas continúa en segundo plano y se pausa al entrar a jugar.
+- Avisos animados abajo a la derecha, con texto adaptable y acceso a la carpeta de capturas.
 - Navegación de canciones con selección conservada, carga de fondos en segundo plano y previews más ligeras.
 - Captura Win32 de teclado en un hilo dedicado, reloj de gameplay interpolado y menor trabajo al cargar skins y fondos.
 
@@ -16,6 +18,10 @@
 - El contador animado de combo refleja los ticks de las notas largas sin esperar al juicio de la cola.
 - El mapa termina después del último objeto, sin esperar al audio sobrante.
 - Se ajustaron el scroll con DT/HT, los receptores legacy y la recuperación ante fallos al cambiar el modo de pantalla.
+- Cada dificultad usa su propio audio y fondo; la búsqueda incluye etiquetas, nombres Unicode y filtros numéricos.
+- El selector conserva la posición al actualizar el índice, separa canciones distintas dentro de packs y elimina copias duplicadas.
+- Las importaciones en partida quedan en cola y el audio se prepara antes de iniciar el reloj de juego.
+- Ajustes al scroll con tempos extremos en Classic, a la máscara de Flashlight y al medidor de precisión, ahora hasta 3,0×.
 
 ## [0.1.1-Alpha]
 

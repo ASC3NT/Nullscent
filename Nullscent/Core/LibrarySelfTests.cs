@@ -1,10 +1,15 @@
 #nullable enable
 
 using System;
+using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
 using System.Security.Cryptography;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 using Nullscent.IO;
 using Nullscent.Skin;
 using Nullscent.UI;
@@ -115,9 +120,202 @@ internal static class LibrarySelfTests
             ExpectFailure(() => FileDropManager.ImportArchive(archive, stableSongs, skins, library));
             Check(!Directory.EnumerateDirectories(songs, ".import-*").Any(), "no partial publication");
             Check(Snapshot(stable) + Snapshot(stableSongs) == snapshot, "no external file added, removed or changed");
+            string skinArchive = Path.Combine(root, "Fixture.osk");
+            using (var package = ZipFile.Open(skinArchive, ZipArchiveMode.Create))
+            {
+                using var ini = new StreamWriter(package.CreateEntry("skin.ini").Open());
+                ini.Write("[General]\nName: Fixture\n[Mania]\nKeys: 4\n");
+            }
+            var installed = FileDropManager.ImportArchive(skinArchive, songs, skins, library);
+            Check(installed.Skin != null && Directory.Exists(installed.Skin) &&
+                FileDropManager.ImportArchive(skinArchive, songs, skins, library).Notice != null,
+                "skin publishes once, then the size and content fingerprint detects duplicates");
+            CheckMixedPacksAndMedia(root);
+            CheckColdIndex(root);
             Console.WriteLine("[LibraryTests] Read-only, custom path, indexing, duplicate and transaction checks passed.");
         }
         finally { Directory.Delete(root, true); }
+    }
+
+    private static void CheckMixedPacksAndMedia(string root)
+    {
+        string external = Directory.CreateDirectory(Path.Combine(root, "mixed-external")).FullName;
+        string local = Directory.CreateDirectory(Path.Combine(root, "mixed-local")).FullName;
+        string pack = Directory.CreateDirectory(Path.Combine(external, "mixed-pack")).FullName;
+        string duplicatePack = Directory.CreateDirectory(Path.Combine(external, "second-directory")).FullName;
+        string first = Path.Combine(pack, "第一.osu");
+        string second = Path.Combine(pack, "第二.osu");
+        string distinct = Path.Combine(pack, "different-set.osu");
+        File.WriteAllText(first, WithMedia(500, 10, "第一", "音声一.mp3", "景色,夜.png"));
+        File.WriteAllText(second, WithMedia(600, 11, "第二", "音声二.mp3", "景色,昼.png"));
+        File.WriteAllText(distinct, WithMedia(800, 12, "別", "audio.wav", "other.png")
+            .Replace("Title:Synthetic fixture", "Title:Another song"));
+        string newerRevision = Path.Combine(duplicatePack, "newer.osu");
+        File.WriteAllText(newerRevision, WithMedia(900, 10, "第一", "音声一.mp3", "景色,夜.png"));
+        File.SetLastWriteTimeUtc(newerRevision, DateTime.UtcNow.AddMinutes(1));
+        File.WriteAllBytes(Path.Combine(duplicatePack, "音声一.mp3"), [1, 2, 3]);
+        File.WriteAllBytes(Path.Combine(pack, "音声一.mp3"), [1, 2, 3]);
+        File.WriteAllBytes(Path.Combine(pack, "音声二.mp3"), [4, 5, 6]);
+        var media = Beatmap.BeatmapParser.ReadSongMedia(first);
+        var parsed = Beatmap.BeatmapParser.Parse(first);
+        Check(media.Metadata.BackgroundFilename == "景色,夜.png" && parsed.Metadata.BackgroundFilename == media.Metadata.BackgroundFilename &&
+            media.Metadata.AudioFilename == "音声一.mp3" && media.Metadata.Tags == "SV tech", "per-chart Unicode media and quoted comma");
+        Check(BeatmapMediaPath.Resolve(pack, "../outside.mp3") == "", "media stays under its chart directory");
+
+        var sets = BeatmapScanner.ScanLibrariesAsync(local, external).GetAwaiter().GetResult();
+        var charts = sets.SelectMany(set => set.Difficulties).ToList();
+        Check(sets.Count == 2 && charts.Count == 3 && charts.Any(chart => chart.FilePath == newerRevision) &&
+            charts.All(chart => chart.FilePath != first),
+            "different songs in one directory stay separate; duplicate stable revision is only listed once");
+        Check(charts.Single(chart => chart.FilePath == second).AudioFilename == "音声二.mp3" &&
+            charts.Single(chart => chart.FilePath == second).BackgroundFilename == "景色,昼.png", "second difficulty keeps its own media");
+
+        string package = Path.Combine(root, "partially-duplicate.osz");
+        File.WriteAllText(Path.Combine(local, "existing.osu"), Map(3, 800));
+        using (var archive = ZipFile.Open(package, ZipArchiveMode.Create))
+        {
+            using (var existing = new StreamWriter(archive.CreateEntry("existing.osu").Open())) existing.Write(Map(3, 800));
+            using (var added = new StreamWriter(archive.CreateEntry("new.osu").Open())) added.Write(Map(3, 900));
+            using var audio = archive.CreateEntry("audio.wav").Open();
+            audio.WriteByte(1);
+        }
+        var imported = FileDropManager.ImportArchive(package, local, root, library: null);
+        Check(imported.Beats != null && File.Exists(Path.Combine(imported.Beats, "new.osu")) &&
+            !File.Exists(Path.Combine(imported.Beats, "existing.osu")), "partially duplicate archive preserves only the genuinely new chart");
+
+        static string WithMedia(int start, int id, string difficulty, string audio, string background) =>
+            Map(3, start).Replace("AudioFilename:audio.wav", $"AudioFilename:{audio}")
+                .Replace("Version:fixture", $"Version:{difficulty}\nBeatmapID:{id}\nTags:SV tech")
+                .Replace("[TimingPoints]", $"[Events]\n0,0,\"{background}\",0,0\n[TimingPoints]");
+    }
+
+    private static void CheckColdIndex(string root)
+    {
+        const int chartCount = 10_000;
+        string songs = Directory.CreateDirectory(Path.Combine(root, "benchmarkSongs")).FullName;
+        string local = Path.Combine(root, "benchmarkLocal");
+        string database = Path.Combine(root, "fixture.db");
+        string cache = Path.Combine(root, "benchmark-cache.json");
+        using (var writer = new BinaryWriter(File.Create(database), Encoding.UTF8))
+        {
+            writer.Write(20261118);
+            writer.Write(chartCount);
+            writer.Write(false);
+            writer.Write(0L);
+            writer.Write((byte)0);
+            writer.Write(chartCount);
+            for (int i = 0; i < chartCount; i++)
+            {
+                string folder = $"Set {i / 10}";
+                string directory = Path.Combine(songs, folder);
+                Directory.CreateDirectory(directory);
+                string name = $"{i}.osu";
+                string path = Path.Combine(directory, name);
+                int mode = i % 2 == 0 ? 3 : 0;
+                string map = Map(mode, 300 + i).Replace("BeatmapSetID:1", $"BeatmapSetID:{i / 10 + 1}");
+                File.WriteAllText(path, map);
+                string hash = Convert.ToHexString(MD5.HashData(Encoding.UTF8.GetBytes(map)));
+                long stamp = File.GetLastWriteTimeUtc(path).Ticks;
+                WriteDatabaseEntry(writer, folder, name, hash, mode, i / 10 + 1, stamp);
+            }
+            writer.Write(0);
+        }
+
+        string extraFolder = Directory.CreateDirectory(Path.Combine(songs, "Set extra")).FullName;
+        File.WriteAllText(Path.Combine(extraFolder, "extra.osu"), Map(3, 99_000));
+        File.Delete(Path.Combine(songs, "Set 0", "0.osu"));
+        string changed = Path.Combine(songs, "Set 0", "1.osu");
+        File.WriteAllText(changed, Map(3, 8));
+        File.SetLastWriteTimeUtc(changed, DateTime.UtcNow.AddMinutes(1));
+
+        var clock = Stopwatch.StartNew();
+        var activity = new BeatmapScanActivity();
+        var first = new TaskCompletionSource<List<BeatmapSet>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var metadata = new TaskCompletionSource<List<BeatmapSet>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var scan = BeatmapScanner.ScanLibrariesAsync(local, songs, stableDatabase: database,
+            activity: activity, cachePath: cache, publish: sets =>
+            {
+                first.TrySetResult(sets);
+                if (sets.Sum(set => set.Difficulties.Count) == chartCount / 2 + 1 && !metadata.Task.IsCompleted)
+                {
+                    activity.Pause();
+                    metadata.TrySetResult(sets);
+                }
+            });
+        var visible = first.Task.WaitAsync(TimeSpan.FromSeconds(30)).GetAwaiter().GetResult();
+        Console.WriteLine($"[LibraryTests] 10,000-chart fixture: first snapshot in {clock.ElapsedMilliseconds}ms.");
+        Check(visible.Count > 0 && visible.All(set => set.Difficulties.All(diff => diff.StarRatings == null)),
+            "first snapshot usable before stars");
+        var ready = metadata.Task.WaitAsync(TimeSpan.FromSeconds(30)).GetAwaiter().GetResult();
+        Check(ready.SelectMany(set => set.Difficulties).Any(diff => diff.FilePath == changed) &&
+            ready.SelectMany(set => set.Difficulties).Any(diff => diff.FilePath.EndsWith("extra.osu")),
+            "stale database mode and unindexed map fall back to the chart");
+        Check(!scan.IsCompleted && ready.All(set => set.Difficulties.All(diff => diff.StarRatings == null)),
+            "no rating or completion while gameplay has paused the index");
+        activity.Resume();
+        var finished = scan.WaitAsync(TimeSpan.FromSeconds(30)).GetAwaiter().GetResult();
+        Check(finished.Sum(set => set.Difficulties.Count) == chartCount / 2 + 1 &&
+            finished.All(set => set.Difficulties.All(diff => diff.StarRatings.HasValue)),
+            "resume finishes ratings without missing or duplicate maps");
+
+        using (var truncated = new BinaryWriter(File.Create(database)))
+            truncated.Write(20261118);
+        var fallback = BeatmapScanner.ScanLibrariesAsync(local, extraFolder, stableDatabase: database)
+            .GetAwaiter().GetResult();
+        Check(fallback.Sum(set => set.Difficulties.Count) == 1, "truncated database falls back to local files");
+
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var inFlight = Task.Run(() => activity.Run(() => { entered.Set(); release.Wait(); }, default));
+        Check(entered.Wait(TimeSpan.FromSeconds(5)), "in-flight scan unit started");
+        var drained = activity.Pause();
+        bool mustWait = !drained.IsCompleted;
+        release.Set();
+        drained.GetAwaiter().GetResult();
+        inFlight.GetAwaiter().GetResult();
+        Check(mustWait, "pause waits for only the in-flight unit");
+        activity.Resume();
+    }
+
+    private static void WriteDatabaseEntry(BinaryWriter writer, string folder, string name, string hash, int mode, int set, long stamp)
+    {
+        void Text(string value)
+        {
+            writer.Write((byte)0x0b);
+            writer.Write(value);
+        }
+        void Zero(int bytes) => writer.Write(new byte[bytes]);
+
+        Text("Nullscent test");
+        writer.Write((byte)0);
+        Text("Synthetic fixture");
+        writer.Write((byte)0);
+        Text("Test");
+        Text(name);
+        Text("audio.wav");
+        Text(hash);
+        Text(name);
+        writer.Write((byte)0);
+        writer.Write((ushort)2);
+        Zero(4);
+        writer.Write(stamp);
+        writer.Write(5f);
+        writer.Write(4f);
+        writer.Write(5f);
+        writer.Write(5f);
+        Zero(8 + 4 * 4);
+        Zero(12);
+        writer.Write(1);
+        writer.Write(500d);
+        writer.Write(0d);
+        writer.Write(true);
+        writer.Write(0);
+        writer.Write(set);
+        Zero(14);
+        writer.Write((byte)mode);
+        Zero(2 + 2 + 1 + 10);
+        Text(folder);
+        Zero(18);
     }
 
     private static string Map(int mode, int start) => $"""

@@ -19,7 +19,7 @@ namespace Nullscent.Beatmap
         public double MainBeatLength { get; }
         public double SongSpeedMultiplier => ReferenceBeatLength / MainBeatLength;
 
-        public ManiaScrollTimeline(IEnumerable<TimingPoint> points, double? lastObjectTime)
+        public ManiaScrollTimeline(IEnumerable<TimingPoint> points, double? lastObjectTime, bool legacyTempo = false)
         {
             var changes = points.Where(p => double.IsFinite(p.Offset) && (!p.Uninherited || !double.IsNaN(p.BeatLength)))
                 .OrderBy(p => p.Offset)
@@ -28,7 +28,13 @@ namespace Nullscent.Beatmap
                 {
                     var red = group.FirstOrDefault(point => point.Uninherited);
                     var green = group.LastOrDefault(point => !point.Uninherited);
-                    return new Change(group.Key, red == null ? null : Math.Clamp(red.BeatLength, 6, 60000), green ?? red!);
+                    // Stable-authored SV charts use extreme red lines as very
+                    // slow/fast visual segments. Keep them separate from lazer's
+                    // editor limits; neither branch changes judgement time.
+                    double? length = red == null ? null : legacyTempo
+                        ? Math.Clamp(Math.Abs(red.BeatLength), .01, 1e15)
+                        : Math.Clamp(red.BeatLength, 6, 60000);
+                    return new Change(group.Key, length, green ?? red!);
                 }).ToArray();
 
             var tempos = changes.Where(change => change.BeatLength.HasValue).ToArray();
@@ -97,8 +103,8 @@ namespace Nullscent.Beatmap
                 {
                     double length = tempo.BeatLength.GetValueOrDefault();
                     double from = index == 0 ? 0 : tempo.Time;
-                    double to = index + 1 < tempos.Length ? tempos[index + 1].Time : end;
-                    return (Length: Math.Round(length * 1000) / 1000, Duration: tempo.Time > end ? 0 : to - from);
+                    double to = index + 1 < tempos.Length ? Math.Min(end, tempos[index + 1].Time) : end;
+                    return (Length: Math.Round(length * 1000) / 1000, Duration: Math.Max(0, to - from));
                 })
                 .GroupBy(tempo => tempo.Length)
                 .OrderByDescending(group => group.Sum(tempo => tempo.Duration))

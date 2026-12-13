@@ -9,6 +9,8 @@ namespace Nullscent.IO;
 
 internal sealed record StableLibrary(string Root, string? Songs, string? Skins)
 {
+    internal string DatabasePath => Path.Combine(Root, "osu!.db");
+
     internal static StableLibrary Open(string value)
     {
         string path = Path.GetFullPath(Environment.ExpandEnvironmentVariables(value.Trim().Trim('"')));
@@ -21,7 +23,7 @@ internal sealed record StableLibrary(string Root, string? Songs, string? Skins)
         string settings = Path.Combine(path, $"osu!.{Environment.UserName}.cfg");
         if (File.Exists(settings))
         {
-            // Read only the named key, not osu!'s credentials or its database.
+            // Only consume the configured Songs path from the settings file.
             using var stream = new FileStream(settings, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             using var reader = new StreamReader(stream);
             while (reader.ReadLine() is { } line)
@@ -68,7 +70,10 @@ internal sealed record StableLibrary(string Root, string? Songs, string? Skins)
         return root;
     }
 
-    internal static IEnumerable<string> EnumerateMaps(string root)
+    internal static IEnumerable<string> EnumerateMaps(string root) =>
+        EnumerateMapFiles(root).Select(file => file.FullName);
+
+    internal static IEnumerable<FileInfo> EnumerateMapFiles(string root)
     {
         if (!Directory.Exists(root)) yield break;
         var options = new EnumerationOptions
@@ -80,12 +85,12 @@ internal sealed record StableLibrary(string Root, string? Songs, string? Skins)
         pending.Push(root);
         while (pending.TryPop(out string? directory))
         {
-            foreach (string file in Directory.EnumerateFiles(directory, "*.osu", options))
-                yield return file;
-            foreach (string child in Directory.EnumerateDirectories(directory, "*", options))
+            foreach (var entry in new DirectoryInfo(directory).EnumerateFileSystemInfos("*", options))
             {
-                if (!Path.GetFileName(child).StartsWith(".import-", StringComparison.OrdinalIgnoreCase))
-                    pending.Push(child);
+                if (entry is FileInfo file && file.Extension.Equals(".osu", StringComparison.OrdinalIgnoreCase))
+                    yield return file;
+                else if (entry is DirectoryInfo && !entry.Name.StartsWith(".import-", StringComparison.OrdinalIgnoreCase))
+                    pending.Push(entry.FullName);
             }
         }
     }

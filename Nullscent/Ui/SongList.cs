@@ -16,6 +16,7 @@ namespace Nullscent.UI
         /// ID del beatmap set.
         /// </summary>
         public int BeatmapSetID { get; set; }
+        internal string GroupKey { get; set; } = string.Empty;
 
         /// <summary>
         /// Ruta al directorio del beatmap set.
@@ -67,24 +68,18 @@ namespace Nullscent.UI
         /// </summary>
         public string FullDisplayName => $"{DisplayArtist} - {DisplayTitle}";
 
-        // Caché de strings en minúsculas para optimizar búsquedas (evitar asignaciones de memoria repetitivas en cada frame/tecla)
-        private string? _titleLower;
-        public string TitleLower => _titleLower ??= Title.ToLowerInvariant();
-
-        private string? _titleUnicodeLower;
-        public string TitleUnicodeLower => _titleUnicodeLower ??= TitleUnicode.ToLowerInvariant();
-
-        private string? _artistLower;
-        public string ArtistLower => _artistLower ??= Artist.ToLowerInvariant();
-
-        private string? _artistUnicodeLower;
-        public string ArtistUnicodeLower => _artistUnicodeLower ??= ArtistUnicode.ToLowerInvariant();
-
-        private string? _creatorLower;
-        public string CreatorLower => _creatorLower ??= Creator.ToLowerInvariant();
-
         public double? MaxStarsAt(double rate)
             => Difficulties.Max(difficulty => difficulty.StarRatings?.AtRate(rate));
+
+        internal BeatmapSet? Filter(BeatmapSearch query)
+        {
+            var matches = Difficulties.Where(difficulty => query.Matches(this, difficulty)).ToList();
+            if (matches.Count == 0) return null;
+            if (matches.Count == Difficulties.Count) return this;
+            var filtered = (BeatmapSet)MemberwiseClone();
+            filtered.Difficulties = matches;
+            return filtered;
+        }
     }
 
     public class BeatmapDifficulty
@@ -143,6 +138,8 @@ namespace Nullscent.UI
         /// Nombre del archivo de audio (.mp3, etc.).
         /// </summary>
         public string AudioFilename { get; set; } = string.Empty;
+        public string? BackgroundFilename { get; init; }
+        public string Tags { get; init; } = string.Empty;
 
         /// <summary>
         /// Tiempo de previsualización en ms.
@@ -261,14 +258,10 @@ namespace Nullscent.UI
             }
             else
             {
-                string query = _searchQuery.ToLowerInvariant();
+                var query = new BeatmapSearch(_searchQuery);
                 _filteredBeatmapSets = _allBeatmapSets
-                    .Where(set =>
-                        set.TitleLower.Contains(query) ||
-                        set.TitleUnicodeLower.Contains(query) ||
-                        set.ArtistLower.Contains(query) ||
-                        set.ArtistUnicodeLower.Contains(query) ||
-                        set.CreatorLower.Contains(query))
+                    .Select(set => set.Filter(query))
+                    .OfType<BeatmapSet>()
                     .ToList();
             }
 
@@ -293,7 +286,8 @@ namespace Nullscent.UI
 
             if (previousSet != null)
             {
-                int setIdx = _filteredBeatmapSets.IndexOf(previousSet);
+                int setIdx = _filteredBeatmapSets.FindIndex(set => ReferenceEquals(set, previousSet) ||
+                    (set.GroupKey.Length > 0 && set.GroupKey == previousSet.GroupKey));
                 if (setIdx >= 0)
                 {
                     _selectedSetIndex = setIdx;

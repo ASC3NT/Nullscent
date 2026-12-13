@@ -27,38 +27,21 @@ namespace Nullscent.Beatmap
         /// <exception cref="InvalidDataException">Si el archivo no es válido o no es modo mania</exception>
         public static Beatmap Parse(string filePath)
         {
-            if (!File.Exists(filePath))
-                throw new FileNotFoundException($"Beatmap file not found: {filePath}");
-
             var beatmap = new Beatmap
             {
                 FilePath = filePath,
                 Directory = Path.GetDirectoryName(filePath) ?? string.Empty
             };
 
-            // Calcular Hash MD5 del archivo .osu
-            try
-            {
-                using (var md5 = MD5.Create())
-                using (var stream = File.OpenRead(filePath))
-                {
-                    var hashBytes = md5.ComputeHash(stream);
-                    beatmap.Hash = BitConverter.ToString(hashBytes).Replace("-", "").ToLowerInvariant();
-                }
-            }
-            catch (Exception ex)
-            {
-                Console.WriteLine($"[BeatmapParser] Error calculating hash for {filePath}: {ex.Message}");
-            }
-
-            // Leer todas las líneas con encoding UTF-8 (soporta BOM)
-            var lines = File.ReadAllLines(filePath, Encoding.UTF8);
+            byte[] bytes = File.ReadAllBytes(filePath);
+            beatmap.Hash = Convert.ToHexString(MD5.HashData(bytes)).ToLowerInvariant();
+            using var reader = new StreamReader(new MemoryStream(bytes), Encoding.UTF8);
 
             string currentSection = string.Empty;
             var hitObjectLines = new List<string>();
             var timingPointLines = new List<string>();
 
-            foreach (var rawLine in lines)
+            while (reader.ReadLine() is { } rawLine)
             {
                 var line = rawLine.Trim();
 
@@ -252,6 +235,27 @@ namespace Nullscent.Beatmap
         /// </summary>
         private static void ParseEventLine(string line, Beatmap beatmap)
         {
+            int firstComma = line.IndexOf(',');
+            if (firstComma < 0) return;
+            var eventType = line.AsSpan(0, firstComma).Trim();
+            if (eventType.SequenceEqual("0") || eventType.Equals("Background", StringComparison.OrdinalIgnoreCase))
+            {
+                if (beatmap.Metadata.BackgroundFilename.Length > 0) return;
+                var fields = line.AsSpan(firstComma + 1);
+                int startSeparator = fields.IndexOf(',');
+                if (startSeparator < 0) return;
+                var asset = fields[(startSeparator + 1)..].TrimStart();
+                int closingQuote = asset.Length > 0 && asset[0] == '"' ? asset[1..].IndexOf('"') : -1;
+                if (closingQuote >= 0)
+                    beatmap.Metadata.BackgroundFilename = asset.Slice(1, closingQuote).ToString();
+                else if (!asset.IsEmpty)
+                {
+                    int separator = asset.IndexOf(',');
+                    beatmap.Metadata.BackgroundFilename = (separator < 0 ? asset : asset[..separator]).Trim().ToString();
+                }
+                return;
+            }
+
             // osu! [Events] break format: "2,<startTime>,<endTime>" or "Break,<startTime>,<endTime>"
             var parts = line.Split(',');
             if (parts.Length < 3) return;
@@ -391,23 +395,76 @@ namespace Nullscent.Beatmap
         public static Beatmap ParseMetadataOnly(string filePath)
             => ReadForSongSelect(filePath, _ => (true, null)).Beatmap;
 
-        internal static (Beatmap Beatmap, ManiaStarRatings? Stars) ReadForSongSelect(
-            string filePath, Func<string, (bool Found, ManiaStarRatings? Stars)> findCachedRatings)
+        internal static Beatmap ReadSongMedia(string path)
         {
-            if (!File.Exists(filePath))
-                throw new FileNotFoundException($"Beatmap file not found: {filePath}");
+            var map = new Beatmap { FilePath = path, Directory = Path.GetDirectoryName(path) ?? string.Empty };
+            using var reader = new StreamReader(path, Encoding.UTF8);
+            string section = string.Empty;
+            while (reader.ReadLine() is { } raw)
+            {
+                string line = raw.Trim();
+                if (line.StartsWith('[') && line.EndsWith(']'))
+                {
+                    section = line[1..^1];
+                    if (section == "HitObjects") break;
+                }
+                else if (section == "Events") ParseEventLine(line, map);
+                else if (section == "General") ParseGeneralLine(line, map);
+                else if (section == "Metadata") ParseMetadataLine(line, map);
+            }
+            return map;
+        }
 
+        internal static (Beatmap Beatmap, ManiaStarRatings? Stars) ReadForSongSelect(
+            string filePath, Func<string, (bool Found, ManiaStarRatings? Stars)> findCachedRatings,
+            bool skipNonMania = false)
+        {
             var beatmap = new Beatmap
             {
                 FilePath = filePath,
                 Directory = Path.GetDirectoryName(filePath) ?? string.Empty
             };
 
+            using var chart = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read);
+            using var buffer = new MemoryStream();
+            if (skipNonMania)
+            {
+                // Probe the conventional header. If inconclusive, use the normal
+                // parser rather than interpreting a missing or malformed mode.
+                Span<byte> header = stackalloc byte[4096];
+                int length = chart.ReadAtLeast(header, header.Length, false);
+                using var probe = new StreamReader(new MemoryStream(header[..length].ToArray()), Encoding.UTF8);
+                string? section = null;
+                int? mode = null;
+                while (probe.ReadLine() is { } line)
+                {
+                    int comment = line.IndexOf("//", StringComparison.Ordinal);
+                    var clean = (comment < 0 ? line.AsSpan() : line.AsSpan(0, comment)).Trim();
+                    if (clean.Length >= 2 && clean[0] == '[' && clean[^1] == ']')
+                    {
+                        if (section == "General" && mode is >= 0 and <= 2)
+                        {
+                            beatmap.Metadata.Mode = mode.Value;
+                            return (beatmap, null);
+                        }
+                        section = clean[1..^1].ToString();
+                    }
+                    else if (section == "General")
+                    {
+                        int colon = clean.IndexOf(':');
+                        if (colon >= 0 && clean[..colon].Trim().SequenceEqual("Mode"))
+                            mode = int.TryParse(clean[(colon + 1)..], NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsed)
+                                ? parsed : null;
+                    }
+                }
+                buffer.Write(header[..length]);
+            }
+            chart.CopyTo(buffer);
             // Key the calculation by the exact bytes being parsed.
-            byte[] bytes = File.ReadAllBytes(filePath);
-            beatmap.Hash = Convert.ToHexString(MD5.HashData(bytes)).ToLowerInvariant();
+            beatmap.Hash = Convert.ToHexString(MD5.HashData(buffer.GetBuffer().AsSpan(0, (int)buffer.Length))).ToLowerInvariant();
             var cached = findCachedRatings(beatmap.Hash);
-            using var reader = new StreamReader(new MemoryStream(bytes), Encoding.UTF8);
+            buffer.Position = 0;
+            using var reader = new StreamReader(buffer, Encoding.UTF8);
             string currentSection = string.Empty;
             int formatVersion = 14;
 

@@ -146,7 +146,7 @@ namespace Nullscent.Screens
             ));
 
             _settingItems.Add(OverlaySettingItem.CreateSlider(
-                "Legacy Meter Scale", 0.5f, 2f,
+                "Hit Error Meter Scale", 0.5f, 3f,
                 () => _settings.ScoreMeterScale,
                 value => { _settings.ScoreMeterScale = MathF.Round(value, 1); },
                 () => $"{_settings.ScoreMeterScale:F1}x"

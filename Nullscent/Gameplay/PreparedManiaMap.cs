@@ -10,6 +10,8 @@ using Nullscent.Beatmap;
 using Nullscent.Rulesets.Mania.Beatmaps;
 using Nullscent.Rulesets.Mania.Mods;
 using Nullscent.Skin;
+using Nullscent.IO;
+using Nullscent.Audio;
 
 namespace Nullscent.Gameplay;
 
@@ -17,7 +19,7 @@ internal sealed record DecodedBackground(byte[] Pixels, int Width, int Height);
 
 internal sealed record PreparedManiaMap(Beatmap.Beatmap Original, ManiaBeatmap Converted,
     ManiaAutoplay? Auto, int NoteCount, int HoldCount, double FirstNoteTime,
-    DecodedBackground? Background = null)
+    DecodedBackground? Background = null, PreparedAudioTrack? Audio = null)
 {
     public static PreparedManiaMap From(Beatmap.Beatmap map, IReadOnlyList<ManiaMod> mods)
     {
@@ -30,40 +32,46 @@ internal sealed record PreparedManiaMap(Beatmap.Beatmap Original, ManiaBeatmap C
             if (mod is ManiaModMirror) converter.ApplyMirror(chart.HitObjects);
         }
         var auto = mods.Any(mod => mod is ManiaModAutoplay) ? new ManiaAutoplay(chart.HitObjects, chart.KeyCount) : null;
-        var bg = TryDecodeBackgroundOffThread(map.Directory);
+        var bg = TryDecodeBackgroundOffThread(BeatmapMediaPath.Resolve(map.Directory, map.Metadata.BackgroundFilename));
+        _ = map.MostCommonBPM; // Compute the scroll timeline before the gameplay thread needs it.
         return new PreparedManiaMap(map, chart, auto, chart.Notes.Count(), chart.HoldNotes.Count(),
             chart.HitObjects.Count == 0 ? 0 : chart.HitObjects.Min(note => note.StartTime), bg);
     }
 
-    public static Task<PreparedManiaMap> Load(string path, IReadOnlyList<ManiaMod> mods) =>
-        Task.Run(() => From(BeatmapParser.Parse(path), mods.ToArray()));
+    public static async Task<PreparedManiaMap> Load(string path, IReadOnlyList<ManiaMod> mods,
+        Task diskIdle, int audioDevice, bool legacyTempo, CancellationToken cancellation)
+    {
+        await diskIdle.WaitAsync(cancellation).ConfigureAwait(false);
+        return await Task.Run(() =>
+        {
+            var map = BeatmapParser.Parse(path);
+            map.UseLegacyTempo = legacyTempo;
+            cancellation.ThrowIfCancellationRequested();
+            var prepared = From(map, mods);
+            cancellation.ThrowIfCancellationRequested();
+            var audio = AudioEngine.OpenTrack(BeatmapMediaPath.Resolve(map.Directory, map.Metadata.AudioFilename),
+                audioDevice, prescan: true);
+            if (cancellation.IsCancellationRequested)
+            {
+                audio.Dispose();
+                cancellation.ThrowIfCancellationRequested();
+            }
+            return prepared with { Audio = audio };
+        }, cancellation).ConfigureAwait(false);
+    }
 
     internal static DecodedBackground? TryDecodeBackgroundOffThread(
-        string? directory,
+        string? path,
         int maxDimension = 1920,
         CancellationToken cancellationToken = default)
     {
         if (cancellationToken.IsCancellationRequested ||
-            string.IsNullOrWhiteSpace(directory) ||
-            !Directory.Exists(directory))
+            string.IsNullOrWhiteSpace(path))
             return null;
 
         try
         {
-            string? bgPath = null;
-            foreach (string ext in new[] { "*.jpg", "*.jpeg", "*.png" })
-            {
-                if (cancellationToken.IsCancellationRequested) return null;
-                var files = Directory.GetFiles(directory, ext);
-                if (files.Length > 0)
-                {
-                    bgPath = files[0];
-                    break;
-                }
-            }
-            if (bgPath == null || cancellationToken.IsCancellationRequested) return null;
-
-            using var stream = File.OpenRead(bgPath);
+            using var stream = File.OpenRead(path);
             var img = StbImageSharp.ImageResult.FromStream(stream, StbImageSharp.ColorComponents.RedGreenBlueAlpha);
             if (cancellationToken.IsCancellationRequested || img.Width <= 0 || img.Height <= 0) return null;
 

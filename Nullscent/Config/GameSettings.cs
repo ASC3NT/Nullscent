@@ -439,7 +439,7 @@ namespace Nullscent.Config
                 HitErrorBarStyle = HitErrorBarStyle.Lazer;
             if (!Enum.IsDefined(GameplayRuleset))
                 GameplayRuleset = ManiaGameplayRuleset.Stable;
-            ScoreMeterScale = float.IsFinite(ScoreMeterScale) ? Math.Clamp(ScoreMeterScale, 0.5f, 2f) : 1f;
+            ScoreMeterScale = float.IsFinite(ScoreMeterScale) ? Math.Clamp(ScoreMeterScale, 0.5f, 3f) : 1f;
         }
 
         /// <summary>

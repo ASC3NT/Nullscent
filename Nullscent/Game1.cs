@@ -29,6 +29,7 @@ namespace Nullscent
     public class Game1 : Game
     {
         private readonly GraphicsDeviceManager _graphics;
+        private readonly System.Drawing.Icon? _windowIcon;
         private SpriteBatch? _spriteBatch;
 
         // Sistemas core
@@ -45,8 +46,21 @@ namespace Nullscent
         private Task<StableLibrary?>? _openingLibrary;
         private bool _libraryChangeQueued;
         private string? _queuedLibraryPath;
-        internal bool LibraryWorkInProgress => _openingLibrary != null || _libraryChangeQueued ||
-            _skinCatalogRefresh != null || _refreshSkinCatalog || _fileDropManager?.IsBusy == true;
+        private bool _menuLibrarySuspended;
+        private bool _scanPausedForImport;
+        internal async Task SuspendLibraryForGameplay()
+        {
+            _menuLibrarySuspended = true;
+            await Task.WhenAll(_libraryIndex.Pause(), _fileDropManager?.ActiveImport ?? Task.CompletedTask,
+                _openingLibrary ?? (Task)Task.CompletedTask, _skinCatalogRefresh ?? Task.CompletedTask);
+        }
+
+        internal void ResumeMenuLibrary()
+        {
+            _menuLibrarySuspended = false;
+            if (!_scanPausedForImport)
+                _libraryIndex.Resume();
+        }
         private bool _refreshSkinCatalog;
         private bool _selectStoredSkin;
         private Task? _skinCatalogRefresh;
@@ -100,11 +114,15 @@ namespace Nullscent
         public SkinCatalog SkinCatalog => _skinCatalog!;
         public string? StableLibraryPath => _stableLibrary?.Root ?? _settings.StableLibraryPath;
         internal Task<System.Collections.Generic.List<BeatmapSet>> LoadBeatmapIndex() =>
-            _libraryIndex.Load(_settings.SongsDirectory, _stableLibrary?.Songs);
+            _libraryIndex.Load(_settings.SongsDirectory, _stableLibrary?.Songs, _stableLibrary?.DatabasePath);
         internal Nullscent.UI.BeatmapScanProgress BeatmapScanProgress => _libraryIndex.Progress;
+        internal BeatmapLibraryIndex LibraryIndex => _libraryIndex;
 
         internal void Notify(string message, NoticeKind kind = NoticeKind.Info, Exception? exception = null) =>
             _notifications.Post(message, kind, exception);
+
+        private bool _noticeCapturedMouse;
+        private bool CanUseNoticeActions => _stateManager?.CurrentScreen is not ManiaGameplayScreen gameplay || gameplay.ShowsMenuCursor;
 
         public void SetStableLibrary(string? requestedPath)
         {
@@ -137,7 +155,11 @@ namespace Nullscent
 
         private void UpdateLibrary()
         {
-            if (_stateManager?.CurrentScreen is ManiaGameplayScreen) return;
+            if (_stateManager?.CurrentScreen is ManiaGameplayScreen || _menuLibrarySuspended)
+            {
+                _fileDropManager?.NotifyDeferred();
+                return;
+            }
             if (_libraryChangeQueued && _openingLibrary == null && _fileDropManager?.IsBusy != true)
             {
                 _libraryChangeQueued = false;
@@ -176,8 +198,22 @@ namespace Nullscent
                 catch (Exception ex) { Notify(ex.Message, NoticeKind.Warning, ex); }
             }
 
-            if (_openingLibrary == null)
-                _fileDropManager?.Update(_stableLibrary);
+            if (_openingLibrary == null && _fileDropManager is { } imports)
+            {
+                var lookup = _libraryIndex.HasCompleteSnapshot ? _libraryIndex.Snapshot : null;
+                bool startImport = false;
+                if (imports.HasPending)
+                {
+                    _scanPausedForImport = true;
+                    startImport = _libraryIndex.Pause().IsCompleted;
+                }
+                imports.Update(_stableLibrary, startImport, lookup);
+                if (_scanPausedForImport && !imports.IsBusy)
+                {
+                    _scanPausedForImport = false;
+                    _libraryIndex.Resume();
+                }
+            }
             if (_skinCatalogRefresh?.IsCompleted == true)
             {
                 if (_skinCatalogRefresh.Exception is { } error)
@@ -285,6 +321,17 @@ namespace Nullscent
 
         public MouseState GetUiMouseState()
         {
+            var mouse = GetPointerState();
+            if (!_noticeCapturedMouse)
+                return new MouseState(mouse.X, mouse.Y, mouse.ScrollWheelValue - _noticeScrollOffset,
+                    mouse.LeftButton, mouse.MiddleButton, mouse.RightButton, mouse.XButton1, mouse.XButton2);
+            return new MouseState(-1, -1, mouse.ScrollWheelValue - _noticeScrollOffset, ButtonState.Released,
+                ButtonState.Released, ButtonState.Released, ButtonState.Released, ButtonState.Released);
+        }
+
+        private int _noticeScrollOffset, _previousPointerScroll;
+        internal MouseState GetPointerState()
+        {
             var mouse = Mouse.GetState(Window);
             var client = Window.ClientBounds.Size;
             var position = MapClientToViewport(mouse.Position, client, RenderSize);
@@ -313,7 +360,16 @@ namespace Nullscent
             _settings = GameSettings.Load();
             _settings.Validate();
             if (System.Windows.Forms.Control.FromHandle(Window.Handle) is System.Windows.Forms.Form form)
+            {
                 _windowChrome = form.Size - form.ClientSize;
+                // MonoGame's icon lookup uses Assembly.Location, which is empty in single-file builds.
+                using var iconStream = typeof(Game1).Assembly.GetManifestResourceStream("Nullscent.WindowIcon.ico");
+                if (iconStream != null)
+                {
+                    _windowIcon = new System.Drawing.Icon(iconStream);
+                    form.Icon = _windowIcon;
+                }
+            }
             var initialMode = _settings.EffectiveDisplayMode;
             if (initialMode == WindowDisplayMode.ExclusiveFullscreen &&
                 !IsAdapterResolutionSupported(_settings.WindowWidth, _settings.WindowHeight))
@@ -438,6 +494,8 @@ namespace Nullscent
             _performanceOverlay = new PerformanceOverlay(GraphicsDevice);
             _stateManager!.OnStateChanged += (prev, next) =>
             {
+                if (next is GameState.MainMenu or GameState.SongSelect)
+                    ResumeMenuLibrary();
                 _transitionAlpha = 1.0;
             };
 
@@ -467,13 +525,15 @@ namespace Nullscent
                     songSelect.TriggerRescan(path);
                 Notify($"Mapa importado: {Path.GetFileName(path)}");
             };
-            _fileDropManager.OnSkinImported += validation =>
+            _fileDropManager.OnSkinImported += path =>
             {
                 _refreshSkinCatalog = true;
-                Notify($"Skin importada: {Path.GetFileName(validation.Directory)}");
+                Notify($"Skin importada: {Path.GetFileName(path)}");
             };
             _fileDropManager.OnImportError += error => Notify(error, NoticeKind.Error);
             _fileDropManager.OnImportNotice += message => Notify(message);
+            _fileDropManager.OnImportStarted += name => Notify($"Importando: {name}");
+            _fileDropManager.OnImportDeferred += () => Notify("Importación en cola. Empezará al volver al menú.");
 
             Console.WriteLine("[Game1] File drop manager initialized (drag .osz or .osk files to import!)");
 
@@ -549,7 +609,12 @@ namespace Nullscent
                 ApplyPendingWindowSize(gameTime.ElapsedGameTime.TotalSeconds);
                 RefreshFrameLimit();
                 UpdateLibrary();
-                _notifications.Update(gameTime.ElapsedGameTime.TotalSeconds);
+                var pointer = GetPointerState();
+                _noticeCapturedMouse = _notifications.Update(gameTime.ElapsedGameTime.TotalSeconds,
+                    pointer, IsActive, CanUseNoticeActions || SettingsOwnInput);
+                if (_noticeCapturedMouse)
+                    _noticeScrollOffset += pointer.ScrollWheelValue - _previousPointerScroll;
+                _previousPointerScroll = pointer.ScrollWheelValue;
 
                 // Exit con Alt+F4 (no con Escape, usado para pause)
                 var keyboardState = Keyboard.GetState();
@@ -774,7 +839,7 @@ namespace Nullscent
                 }
 
                 if (_spriteBatch != null && _fontRenderer != null)
-                    _notifications.Draw(_spriteBatch, _fontRenderer, WindowWidth);
+                    _notifications.Draw(_spriteBatch, _fontRenderer, WindowWidth, WindowHeight);
 
                 _menuCursor?.Draw(this, gameTime, SettingsOwnInput ||
                     _stateManager?.CurrentScreen is not ManiaGameplayScreen gameplay || gameplay.ShowsMenuCursor);
@@ -803,7 +868,9 @@ namespace Nullscent
             if (_takeScreenshotRequested)
             {
                 ScreenshotHelper.TakeScreenshot(GraphicsDevice, _settings.CompressScreenshots,
-                    path => Notify($"Captura guardada: {Path.GetFileName(path)}"),
+                    path => _notifications.Post($"Captura guardada: {Path.GetFileName(path)}",
+                        actionLabel: "Abrir carpeta de capturas",
+                        action: () => Process.Start(new ProcessStartInfo(Path.GetDirectoryName(path)!) { UseShellExecute = true })),
                     ex => Notify("No se pudo guardar la captura.", NoticeKind.Error, ex));
                 _takeScreenshotRequested = false;
             }
@@ -1079,6 +1146,8 @@ namespace Nullscent
             }
 
             base.Dispose(disposing);
+            if (disposing)
+                _windowIcon?.Dispose();
         }
     }
 }

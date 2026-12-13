@@ -65,6 +65,7 @@ namespace Nullscent
         private int _lastValidHeight;
         private bool _lastValidFullscreen;
         private WindowDisplayMode _lastValidDisplayMode;
+        private readonly DisplayModeController _displayController = new();
         private System.Drawing.Size _windowChrome;
         private bool _applyingDisplayMode;
         private Point? _pendingWindowSize;
@@ -314,6 +315,12 @@ namespace Nullscent
             if (System.Windows.Forms.Control.FromHandle(Window.Handle) is System.Windows.Forms.Form form)
                 _windowChrome = form.Size - form.ClientSize;
             var initialMode = _settings.EffectiveDisplayMode;
+            if (initialMode == WindowDisplayMode.ExclusiveFullscreen &&
+                !IsAdapterResolutionSupported(_settings.WindowWidth, _settings.WindowHeight))
+            {
+                Console.WriteLine($"[Game1] Initial ExclusiveFullscreen {_settings.WindowWidth}x{_settings.WindowHeight} is not natively supported by adapter; starting in Borderless.");
+                initialMode = WindowDisplayMode.Borderless;
+            }
             SetDisplayParameters(_settings.WindowWidth, _settings.WindowHeight, initialMode);
             _lastValidWidth = _settings.WindowWidth;
             _lastValidHeight = _settings.WindowHeight;
@@ -325,7 +332,9 @@ namespace Nullscent
             // Leave time to pump Windows events in the background without a second, competing draw cap.
             InactiveSleepTime = TimeSpan.Zero;
 
-            Window.AllowUserResizing = true;
+            // Keep AllowUserResizing disabled in fullscreen so MonoGame WinFormsGameWindow.OnResize
+            // does not trigger redundant GraphicsDevice.Reset -> SetHardwareFullscreen on OS bounds events.
+            Window.AllowUserResizing = initialMode == WindowDisplayMode.Windowed;
         }
 
         protected override void Initialize()
@@ -536,6 +545,7 @@ namespace Nullscent
             long updateStartTicks = Stopwatch.GetTimestamp();
             try
             {
+                ProcessPendingDisplayTransition();
                 ApplyPendingWindowSize(gameTime.ElapsedGameTime.TotalSeconds);
                 RefreshFrameLimit();
                 UpdateLibrary();
@@ -835,8 +845,89 @@ namespace Nullscent
             ApplyDisplayMode(width, height, mode);
         }
 
-        public void ApplyDisplayMode(int width, int height, WindowDisplayMode mode) =>
-            ApplyResolutionCore(width, height, mode);
+        public void ApplyDisplayMode(int width, int height, WindowDisplayMode mode)
+        {
+            _pendingWindowSize = null;
+            _displayController.Request(width, height, mode);
+        }
+
+        internal bool HandleWinFormsThreadException(Exception ex)
+        {
+            if (!DisplayModeController.IsRecoverableDxgiTransitionException(ex))
+                return false;
+
+            bool isMinimized = IsWindowMinimized();
+            Console.WriteLine(
+                $"[Game1] Recoverable DXGI WinForms exception caught (HRESULT 0x{ex.HResult:X8}, " +
+                $"mode={_lastValidDisplayMode}, active={IsActive}, minimized={isMinimized}): {ex.Message}");
+            Console.WriteLine(ex.StackTrace);
+            ClientNotifications.WriteDiagnostic(NoticeKind.Warning, "Error de transición DXGI recuperado", ex);
+
+            if (_displayController.TryRequestRecovery(_lastValidWidth, _lastValidHeight, _lastValidDisplayMode, out var fallbackMode))
+            {
+                string modeLabel = fallbackMode == WindowDisplayMode.Borderless ? "Borderless" : "Ventana";
+                Notify($"DirectX rechazó la transición de pantalla completa; recuperando en modo {modeLabel}.", NoticeKind.Warning);
+            }
+            else
+            {
+                Console.WriteLine("[Game1] DXGI recovery budget reached; keeping current display state without further retries.");
+            }
+            return true;
+        }
+
+        private bool IsWindowMinimized()
+        {
+            if (System.Windows.Forms.Control.FromHandle(Window.Handle) is System.Windows.Forms.Form form &&
+                form.WindowState == System.Windows.Forms.FormWindowState.Minimized)
+                return true;
+
+            var bounds = Window.ClientBounds;
+            return bounds.Width <= 0 || bounds.Height <= 0;
+        }
+
+        private static bool IsAdapterResolutionSupported(int width, int height)
+        {
+            try
+            {
+                foreach (var mode in GraphicsAdapter.DefaultAdapter.SupportedDisplayModes)
+                {
+                    if (mode.Width == width && mode.Height == height)
+                        return true;
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[Game1] Unable to enumerate SupportedDisplayModes: {ex.Message}");
+            }
+            return false;
+        }
+
+        private void ProcessPendingDisplayTransition()
+        {
+            double nowSeconds = Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
+            if (!_displayController.TryBeginNextTransition(
+                    IsActive,
+                    IsWindowMinimized(),
+                    _lastValidWidth,
+                    _lastValidHeight,
+                    _lastValidDisplayMode,
+                    nowSeconds,
+                    out var request))
+            {
+                return;
+            }
+
+            bool succeeded = false;
+            try
+            {
+                succeeded = ExecuteDisplayTransition(request);
+            }
+            finally
+            {
+                double endSeconds = Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
+                _displayController.EndTransition(endSeconds, succeeded, request.IsRecovery);
+            }
+        }
 
         private void SetDisplayParameters(int width, int height, WindowDisplayMode mode)
         {
@@ -857,19 +948,29 @@ namespace Nullscent
             _graphics.IsFullScreen = fullscreen;
         }
 
-        private void ApplyResolutionCore(int width, int height, WindowDisplayMode mode)
+        private bool ExecuteDisplayTransition(DisplayTransitionRequest request)
         {
-            _pendingWindowSize = null;
-            if (width == _lastValidWidth && height == _lastValidHeight && mode == _lastValidDisplayMode)
-                return;
+            int width = request.Width;
+            int height = request.Height;
+            WindowDisplayMode mode = request.Mode;
+
+            // Validate hardware fullscreen resolutions before calling DXGI SetFullscreenState.
+            if (mode == WindowDisplayMode.ExclusiveFullscreen && !IsAdapterResolutionSupported(width, height))
+            {
+                Console.WriteLine($"[Game1] ExclusiveFullscreen {width}x{height} is not supported by adapter; degrading to Borderless.");
+                mode = WindowDisplayMode.Borderless;
+                Notify("Resolución no soportada en Fullscreen exclusivo; usando Borderless.", NoticeKind.Warning);
+            }
 
             try
             {
-                // 1. Intentar aplicar el cambio a nivel de hardware gráfico
+                if (mode != WindowDisplayMode.Windowed)
+                    Window.AllowUserResizing = false;
+
                 SetDisplayParameters(width, height, mode);
                 ApplyGraphicsChanges();
+                Window.AllowUserResizing = mode == WindowDisplayMode.Windowed;
 
-                // 2. Si tiene éxito, registrar nuevo estado de rollback y guardar de forma persistente
                 _lastValidWidth = width;
                 _lastValidHeight = height;
                 _lastValidDisplayMode = mode;
@@ -882,56 +983,32 @@ namespace Nullscent
                 _settings.Fullscreen = _lastValidFullscreen;
                 _settings.Save();
 
-                Console.WriteLine($"[Game1] Display applied: {WindowWidth}x{WindowHeight} (requested {width}x{height}, mode: {mode}, hardwareModeSwitch: {_graphics.HardwareModeSwitch})");
+                Console.WriteLine($"[Game1] Display applied: {WindowWidth}x{WindowHeight} (requested {width}x{height}, mode: {mode}, hardwareModeSwitch: {_graphics.HardwareModeSwitch}, recovery: {request.IsRecovery})");
+                return true;
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[Game1] ERROR Gráfico al aplicar resolución ({width}x{height} Mode={mode}): {ex.Message}.");
+                Console.WriteLine($"[Game1] Display transition failed ({width}x{height} Mode={mode}, HRESULT 0x{ex.HResult:X8}): {ex.Message}");
+                Console.WriteLine(ex.StackTrace);
+                ClientNotifications.WriteDiagnostic(NoticeKind.Warning, $"Error al cambiar modo de pantalla ({mode})", ex);
 
-                // Si ExclusiveFullscreen fue rechazado por el monitor/driver, degradar suavemente a Borderless antes de rollback
-                if (mode == WindowDisplayMode.ExclusiveFullscreen)
+                // Bounded fallback: ExclusiveFullscreen -> Borderless -> Windowed (never infinite retries).
+                if (_displayController.TryRequestRecovery(width, height, mode, out var fallbackMode))
                 {
-                    try
-                    {
-                        SetDisplayParameters(width, height, WindowDisplayMode.Borderless);
-                        ApplyGraphicsChanges();
-                        _lastValidWidth = width;
-                        _lastValidHeight = height;
-                        _lastValidDisplayMode = WindowDisplayMode.Borderless;
-                        _lastValidFullscreen = true;
-                        _settings.WindowWidth = width;
-                        _settings.WindowHeight = height;
-                        _settings.DisplayMode = WindowDisplayMode.Borderless;
-                        _settings.Fullscreen = true;
-                        _settings.Save();
-                        Notify("Fullscreen exclusivo no soportado en esta resolución; usando Borderless.", NoticeKind.Warning);
-                        return;
-                    }
-                    catch { }
+                    string label = fallbackMode == WindowDisplayMode.Borderless ? "Borderless" : "Ventana";
+                    Notify($"No se pudo aplicar {mode}; recuperando en modo {label}.", NoticeKind.Warning);
                 }
-
-                // 3. Rollback de hardware al último modo seguro
-                try
+                else
                 {
-                    SetDisplayParameters(_lastValidWidth, _lastValidHeight, _lastValidDisplayMode);
-                    ApplyGraphicsChanges();
+                    Console.WriteLine("[Game1] No further display fallback available; keeping window in safe state.");
                 }
-                catch (Exception rollbackEx)
-                {
-                    Console.WriteLine($"[Game1] Fallback crítico de hardware fallido: {rollbackEx.Message}. Forzando modo ventana.");
-                    try
-                    {
-                        SetDisplayParameters(1280, 720, WindowDisplayMode.Windowed);
-                        ApplyGraphicsChanges();
-                    }
-                    catch { }
-                }
+                return false;
             }
         }
 
         public void ToggleFullscreen()
         {
-            WindowDisplayMode next = _settings.EffectiveDisplayMode == WindowDisplayMode.Windowed
+            WindowDisplayMode next = _lastValidDisplayMode == WindowDisplayMode.Windowed
                 ? WindowDisplayMode.ExclusiveFullscreen
                 : WindowDisplayMode.Windowed;
             ApplyDisplayMode(_settings.WindowWidth, _settings.WindowHeight, next);

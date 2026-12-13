@@ -129,6 +129,7 @@ namespace Nullscent.Core
             TestRawKeyboardInputAndFrameStall();
             TestPerformanceMonitor();
             TestSongSelectMediaScheduling();
+            TestDisplayModeController();
             TestScoreStorage();
             Console.WriteLine("[MenuFlowTests] Volume, pointer, song navigation, prelude, Auto and score storage checks passed.");
         }
@@ -520,6 +521,65 @@ namespace Nullscent.Core
             {
                 Directory.Delete(directory, recursive: true);
             }
+        }
+
+        private static void TestDisplayModeController()
+        {
+            var ctrl = new DisplayModeController();
+
+            // 1. Rapid requests coalesce into the latest request (no redundant intermediate resets)
+            ctrl.Request(1280, 720, WindowDisplayMode.Borderless);
+            ctrl.Request(1920, 1080, WindowDisplayMode.ExclusiveFullscreen);
+
+            // 2. ExclusiveFullscreen is held back while window is inactive or minimized (prevents DXGI_ERROR_NOT_CURRENTLY_AVAILABLE)
+            Check(!ctrl.TryBeginNextTransition(windowActive: false, isMinimized: false, 1280, 720, WindowDisplayMode.Windowed, 1.0, out _),
+                "ExclusiveFullscreen must wait while window is inactive");
+            Check(!ctrl.TryBeginNextTransition(windowActive: true, isMinimized: true, 1280, 720, WindowDisplayMode.Windowed, 1.0, out _),
+                "display transitions must wait while window is minimized");
+
+            // Once active and non-minimized, the coalesced request begins cleanly
+            Check(ctrl.TryBeginNextTransition(windowActive: true, isMinimized: false, 1280, 720, WindowDisplayMode.Windowed, 1.0, out var req) &&
+                  req.Width == 1920 && req.Height == 1080 && req.Mode == WindowDisplayMode.ExclusiveFullscreen,
+                "coalesced ExclusiveFullscreen transition executes when window is active");
+
+            // 3. Re-entrancy guard blocks overlapping transitions while one is in progress
+            ctrl.Request(1280, 720, WindowDisplayMode.Windowed);
+            Check(!ctrl.TryBeginNextTransition(true, false, 1920, 1080, WindowDisplayMode.ExclusiveFullscreen, 1.01, out _),
+                "re-entrant transition blocked while transition is active");
+            ctrl.EndTransition(1.02, succeeded: true, wasRecovery: false);
+
+            // 4. Cooldown prevents back-to-back resets inside MinTransitionIntervalSeconds
+            Check(!ctrl.TryBeginNextTransition(true, false, 1920, 1080, WindowDisplayMode.ExclusiveFullscreen, 1.05, out _),
+                "cooldown blocks rapid back-to-back user transition");
+            Check(ctrl.TryBeginNextTransition(true, false, 1920, 1080, WindowDisplayMode.ExclusiveFullscreen, 1.25, out req) &&
+                  req.Mode == WindowDisplayMode.Windowed,
+                "transition proceeds cleanly once cooldown elapses");
+            ctrl.EndTransition(1.26, succeeded: true, wasRecovery: false);
+
+            // 5. No-op request matching current state is discarded
+            ctrl.Request(1280, 720, WindowDisplayMode.Windowed);
+            Check(!ctrl.TryBeginNextTransition(true, false, 1280, 720, WindowDisplayMode.Windowed, 2.0, out _) && !ctrl.HasPending,
+                "redundant no-op transition is discarded");
+
+            // 6. Bounded DXGI recovery fallback chain: ExclusiveFullscreen -> Borderless -> Windowed -> stop (no infinite retries)
+            Check(ctrl.TryRequestRecovery(1920, 1080, WindowDisplayMode.ExclusiveFullscreen, out var fb1) && fb1 == WindowDisplayMode.Borderless,
+                "first DXGI recovery degrades ExclusiveFullscreen to Borderless");
+            Check(ctrl.TryBeginNextTransition(windowActive: false, isMinimized: false, 1920, 1080, WindowDisplayMode.ExclusiveFullscreen, 2.01, out var rec1) &&
+                  rec1.IsRecovery && rec1.Mode == WindowDisplayMode.Borderless,
+                "Borderless recovery can run immediately without waiting for cooldown or focus");
+            ctrl.EndTransition(2.02, succeeded: false, wasRecovery: true);
+
+            Check(ctrl.TryRequestRecovery(1920, 1080, WindowDisplayMode.Borderless, out var fb2) && fb2 == WindowDisplayMode.Windowed,
+                "second DXGI recovery degrades Borderless to Windowed");
+            Check(!ctrl.TryRequestRecovery(1920, 1080, WindowDisplayMode.ExclusiveFullscreen, out _),
+                "recovery budget caps consecutive retries to prevent infinite loops");
+
+            // 7. Exception classifier identifies DXGI_ERROR_NOT_CURRENTLY_AVAILABLE without catching unrelated exceptions
+            var dxgiEx = new System.Runtime.InteropServices.COMException("DXGI_ERROR_NOT_CURRENTLY_AVAILABLE", DisplayModeController.DxgiErrorNotCurrentlyAvailable);
+            Check(DisplayModeController.IsRecoverableDxgiTransitionException(dxgiEx),
+                "classifies DXGI_ERROR_NOT_CURRENTLY_AVAILABLE (0x887A0022) as recoverable");
+            Check(!DisplayModeController.IsRecoverableDxgiTransitionException(new InvalidOperationException("unrelated")),
+                "does not classify unrelated exceptions as recoverable DXGI errors");
         }
 
         private static void TestScoreStorage()

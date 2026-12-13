@@ -14,6 +14,7 @@ using Nullscent.Screens;
 using Nullscent.UI;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading.Tasks;
 
 namespace Nullscent.Rulesets.Mania.UI
 {
@@ -95,8 +96,14 @@ namespace Nullscent.Rulesets.Mania.UI
                 _scoreSaveNotice = "Unable to save this score locally";
         }
 
+        private Task<PreparedManiaMap>? _retry;
         public void Update(GameTime gameTime)
         {
+            if (_retry != null)
+            {
+                if (_retry.IsCompleted) CompleteRetry();
+                return;
+            }
             var currentKeyboardState = Keyboard.GetState();
 
             if (IsKeyPressed(currentKeyboardState, Keys.Escape) || (IsKeyPressed(currentKeyboardState, Keys.Enter) &&
@@ -179,22 +186,19 @@ namespace Nullscent.Rulesets.Mania.UI
             _stateManager.ChangeState(GameState.SongSelect, songSelect);
         }
 
-        private void RetryBeatmap()
-        {
-            var gameplay = new ManiaGameplayScreen(
-                _game,
-                _graphicsDevice,
-                _spriteBatch,
-                _stateManager,
-                _audioEngine,
-                _inputManager,
-                _game.HitSoundPlayer,
-                _settings,
-                _beatmap,
-                _activeMods
-            );
+        private void RetryBeatmap() => _retry ??= Task.Run(() => PreparedManiaMap.From(_beatmap, _activeMods));
 
-            _stateManager.ChangeState(GameState.Gameplay, gameplay);
+        private void CompleteRetry()
+        {
+            var retry = _retry!;
+            _retry = null;
+            try
+            {
+                var gameplay = new ManiaGameplayScreen(_game, _graphicsDevice, _spriteBatch, _stateManager,
+                    _audioEngine, _inputManager, _game.HitSoundPlayer, _settings, retry.GetAwaiter().GetResult(), _activeMods);
+                _stateManager.ChangeState(GameState.Gameplay, gameplay);
+            }
+            catch (System.Exception ex) { _game.Notify("No se pudo reiniciar el mapa.", NoticeKind.Error, ex); }
         }
 
         private bool IsKeyPressed(KeyboardState currentState, Keys key)

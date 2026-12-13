@@ -2,227 +2,229 @@
 
 using Microsoft.Xna.Framework;
 using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
-using System.Windows.Forms;
+using System.Security.Cryptography;
+using System.Threading.Tasks;
 using Nullscent.Skin;
 
-namespace Nullscent.IO
+namespace Nullscent.IO;
+
+public sealed class FileDropManager
 {
-    /// <summary>
-    /// Gestiona la importación de archivos .osz (beatmaps) y .osk (skins).
-    /// Inspirado en osu!lazer - permite integrar fácilmente contenido.
-    /// Implementa drag-and-drop usando Windows Forms para MonoGame.
-    /// </summary>
-    public class FileDropManager
+    private readonly string _songsDirectory;
+    private readonly string _skinsDirectory;
+    private readonly SkinCatalog _skinCatalog;
+    private readonly ConcurrentQueue<string> _pending = new();
+    private Task<ImportResult>? _import;
+
+    public event Action<string>? OnBeatmapImported;
+    public event Action<SkinValidation>? OnSkinImported;
+    public event Action<string>? OnImportError;
+    public event Action<string>? OnImportNotice;
+
+    public FileDropManager(GameWindow window, string songsDirectory, string skinsDirectory, SkinCatalog skinCatalog)
     {
-        private readonly string _songsDirectory;
-        private readonly string _skinsDirectory;
-        private readonly SkinCatalog _skinCatalog;
+        _songsDirectory = Path.GetFullPath(songsDirectory);
+        _skinsDirectory = Path.GetFullPath(skinsDirectory);
+        _skinCatalog = skinCatalog;
 
-        public event Action<string>? OnBeatmapImported;
-        public event Action<SkinValidation>? OnSkinImported;
-        public event Action<string>? OnImportError;
-
-        public FileDropManager(GameWindow window, string songsDirectory, string skinsDirectory, SkinCatalog skinCatalog)
+        window.FileDrop += (_, e) =>
         {
-            _songsDirectory = songsDirectory;
-            _skinsDirectory = skinsDirectory;
-            _skinCatalog = skinCatalog;
+            foreach (string file in e.Files)
+                ImportFile(file);
+        };
+    }
 
-            // Asegurar que las carpetas existan
-            Directory.CreateDirectory(_songsDirectory);
-            try { Directory.CreateDirectory(_skinsDirectory); }
-            catch (Exception ex) { Console.WriteLine($"[FileDropManager] Skin imports unavailable: {ex.Message}"); }
+    internal bool IsBusy => _import != null || !_pending.IsEmpty;
 
-            Console.WriteLine($"[FileDropManager] Songs directory: {_songsDirectory}");
-            Console.WriteLine($"[FileDropManager] Skins directory: {_skinsDirectory}");
+    public void ImportFile(string filePath) => _pending.Enqueue(filePath);
 
-            try
-            {
-                window.FileDrop += (sender, e) =>
-                {
-                    Console.WriteLine($"[FileDropManager] FileDrop event triggered via MonoGame, found {e.Files.Length} file(s)");
-                    foreach (var file in e.Files)
-                    {
-                        Console.WriteLine($"[FileDropManager] Processing file: {file}");
-                        ImportFile(file);
-                    }
-                };
-                Console.WriteLine("[FileDropManager] ✓ Drag & drop enabled successfully via MonoGame FileDrop!");
-            }
+    // Only called from the menu; the worker never activates a skin or touches graphics.
+    internal void Update(StableLibrary? library)
+    {
+        if (_import?.IsCompleted == true)
+        {
+            var result = _import.GetAwaiter().GetResult();
+            _import = null;
+            if (result.Error != null) OnImportError?.Invoke(result.Error);
+            else if (result.Skin != null) OnSkinImported?.Invoke(result.Skin);
+            else if (result.Beats != null) OnBeatmapImported?.Invoke(result.Beats);
+            else if (result.Notice != null) OnImportNotice?.Invoke(result.Notice);
+        }
+        if (_import != null || !_pending.TryDequeue(out string? file)) return;
+        var mode = _skinCatalog.CompatibilityMode;
+        _import = Task.Run(() =>
+        {
+            try { return ImportArchive(file, _songsDirectory, _skinsDirectory, library, mode); }
             catch (Exception ex)
             {
-                Console.WriteLine($"[FileDropManager] ERROR: Could not enable MonoGame drag & drop: {ex.Message}");
+                Console.WriteLine($"[Import] {Path.GetFileName(file)}: {ex}");
+                return new ImportResult(Error: $"No se pudo importar {Path.GetFileName(file)}: {ex.Message}");
+            }
+        });
+    }
+
+    internal sealed record ImportResult(string? Beats = null, SkinValidation? Skin = null, string? Notice = null, string? Error = null);
+
+    internal static ImportResult ImportArchive(string source, string songs, string skins, StableLibrary? library,
+        LegacySkinCompatibilityMode mode = LegacySkinCompatibilityMode.Stable)
+    {
+        string extension = Path.GetExtension(source).ToLowerInvariant();
+        bool skin = extension == ".osk";
+        if (!skin && extension is not (".osz" or ".osu"))
+            throw new InvalidDataException("Usa un archivo .osz, .osu u .osk.");
+        string targetRoot = skin ? skins : songs;
+        if (library?.Overlaps(targetRoot) == true)
+            throw new IOException("El destino se cruza con la biblioteca de osu!stable de solo lectura.");
+        var sourceDirectory = Path.GetDirectoryName(Path.GetFullPath(source))!;
+        if (library != null && new[] { library.Root, library.Songs, library.Skins }.OfType<string>().Any(folder =>
+                StableLibrary.Contains(StableLibrary.ResolveLinks(folder), StableLibrary.ResolveLinks(sourceDirectory))))
+            return new ImportResult(Notice: "Los archivos de osu!stable se usan directamente, sin copiarlos.");
+
+        Directory.CreateDirectory(targetRoot);
+        using var importLock = new FileStream(Path.Combine(targetRoot, ".nullscent-import.lock"),
+            FileMode.OpenOrCreate, FileAccess.Write, FileShare.None);
+        if (!skin && ContainsKnownMap(source, extension, songs, library?.Songs))
+            return new ImportResult(Notice: "El paquete contiene un mapa que ya está en la biblioteca. No se extrajo nada.");
+
+        string stage = Path.Combine(targetRoot, ".import-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(stage);
+        try
+        {
+            if (extension == ".osu")
+            {
+                string filename = Path.GetFileName(source);
+                File.Copy(source, Path.Combine(stage, filename));
+                var metadata = Beatmap.BeatmapParser.ParseMetadataOnly(Path.Combine(stage, filename));
+                string sourceFolder = Path.GetDirectoryName(Path.GetFullPath(source))!;
+                string audio = Path.GetFullPath(metadata.Metadata.AudioFilename ?? "", sourceFolder);
+                if (!StableLibrary.Contains(sourceFolder, audio) || !File.Exists(audio) ||
+                    (File.GetAttributes(audio) & FileAttributes.ReparsePoint) != 0)
+                    throw new InvalidDataException("Falta el audio del mapa. Importa el .osz completo.");
+                string outputAudio = Path.Combine(stage, Path.GetRelativePath(sourceFolder, audio));
+                Directory.CreateDirectory(Path.GetDirectoryName(outputAudio)!);
+                File.Copy(audio, outputAudio);
+            }
+            else
+                ZipFile.ExtractToDirectory(source, stage);
+
+            string root = stage;
+            while (!Directory.EnumerateFiles(root).Any() && Directory.GetDirectories(root) is { Length: 1 } children)
+                root = children[0];
+
+            var diagnosticCatalog = new SkinCatalog(targetRoot, compatibilityMode: mode);
+            if (File.Exists(Path.Combine(root, ".nullscent-content-id")))
+                throw new InvalidDataException("El paquete contiene metadatos internos de importación.");
+            if (skin && diagnosticCatalog.Validate(root) is { Status: SkinValidity.Invalid } invalid)
+                throw new InvalidDataException(invalid.Summary);
+            if (!skin && !StableLibrary.EnumerateMaps(root)
+                    .Any(file => Beatmap.BeatmapParser.ParseMetadataOnly(file).Metadata.Mode == 3))
+                throw new InvalidDataException("El paquete no contiene mapas de osu!mania.");
+
+            string fingerprint = skin ? Fingerprint(root) : string.Empty;
+            string? externalRoot = skin ? library?.Skins : library?.Songs;
+            if (skin && (HasMatchingContents(targetRoot, fingerprint) || HasMatchingContents(externalRoot, fingerprint)))
+                return new ImportResult(Notice: "Ese contenido ya está instalado.");
+
+            string name = Path.GetFileNameWithoutExtension(source).TrimEnd('.', ' ');
+            if (string.IsNullOrWhiteSpace(name) || name.StartsWith(".import-", StringComparison.OrdinalIgnoreCase))
+                name = skin ? "Skin importada" : "Mapa importado";
+            string target = Path.Combine(targetRoot, name);
+            for (int i = 2; Path.Exists(target); i++)
+                target = Path.Combine(targetRoot, $"{name} ({i})");
+
+            if (skin) File.WriteAllText(Path.Combine(root, ".nullscent-content-id"), fingerprint);
+            if (library?.Overlaps(targetRoot) == true)
+                throw new IOException("El destino no es una carpeta local segura.");
+            Directory.Move(root, target); // Same volume; never merge into an existing directory.
+            return skin ? new ImportResult(Skin: diagnosticCatalog.Validate(target)) : new ImportResult(Beats: target);
+        }
+        finally
+        {
+            if (Directory.Exists(stage)) Directory.Delete(stage, recursive: true);
+        }
+    }
+
+    private static bool ContainsKnownMap(string source, string extension, string localSongs, string? externalSongs)
+    {
+        var candidates = new Dictionary<long, HashSet<string>>();
+        if (extension == ".osu")
+            AddCandidate(new FileInfo(source).Length, MapHash(source));
+        else
+        {
+            using var archive = ZipFile.OpenRead(source);
+            foreach (var chart in archive.Entries.Where(entry => entry.Name.EndsWith(".osu", StringComparison.OrdinalIgnoreCase)))
+            {
+                string entryPath = chart.FullName.Replace('\\', '/');
+                if (Path.IsPathRooted(entryPath) || entryPath.Split('/').Contains(".."))
+                    throw new InvalidDataException("El archivo contiene una ruta de mapa no válida.");
+                using var stream = chart.Open();
+                AddCandidate(chart.Length, Convert.ToHexString(SHA256.HashData(stream)));
             }
         }
 
-        /// <summary>
-        /// Importa un archivo (puede ser .osz, .osk o .osu).
-        /// </summary>
-        public void ImportFile(string filePath)
+        foreach (string folder in new[] { localSongs, externalSongs }.OfType<string>())
         {
+            foreach (string chart in StableLibrary.EnumerateMaps(folder))
+            {
+                if (candidates.TryGetValue(new FileInfo(chart).Length, out var hashes) && hashes.Contains(MapHash(chart)))
+                    return true;
+            }
+        }
+        return false;
+
+        void AddCandidate(long length, string hash)
+        {
+            if (!candidates.TryGetValue(length, out var hashes))
+                candidates[length] = hashes = new HashSet<string>(StringComparer.Ordinal);
+            hashes.Add(hash);
+        }
+    }
+
+    private static string MapHash(string file)
+    {
+        using var stream = File.OpenRead(file);
+        return Convert.ToHexString(SHA256.HashData(stream));
+    }
+
+    private static bool HasMatchingContents(string? root, string fingerprint)
+    {
+        if (!Directory.Exists(root)) return false;
+        var options = new EnumerationOptions { IgnoreInaccessible = true, AttributesToSkip = FileAttributes.ReparsePoint };
+        foreach (string directory in Directory.EnumerateDirectories(root, "*", options))
+        {
+            if (Path.GetFileName(directory).StartsWith(".import-", StringComparison.OrdinalIgnoreCase)) continue;
+            string marker = Path.Combine(directory, ".nullscent-content-id");
             try
             {
-                ProcessFile(filePath);
+                if (File.Exists(marker) && !File.ReadAllText(marker).Equals(fingerprint, StringComparison.Ordinal))
+                    continue;
+                if (Fingerprint(directory) == fingerprint)
+                    return true;
             }
-            catch (Exception ex)
-            {
-                OnImportError?.Invoke($"Error importing {Path.GetFileName(filePath)}: {ex.Message}");
-                Console.WriteLine($"[FileDropManager] Import failed: {ex}");
-            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
         }
+        return false;
+    }
 
-        private void ProcessFile(string filePath)
+    private static string Fingerprint(string directory)
+    {
+        var options = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = false,
+            AttributesToSkip = FileAttributes.ReparsePoint };
+        using var digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        foreach (string file in Directory.EnumerateFiles(directory, "*", options).OrderBy(path => path, StringComparer.OrdinalIgnoreCase))
         {
-            if (!File.Exists(filePath))
-                return;
-
-            string extension = Path.GetExtension(filePath).ToLowerInvariant();
-
-            switch (extension)
-            {
-                case ".osz":
-                    ImportBeatmap(filePath);
-                    break;
-
-                case ".osk":
-                    ImportSkin(filePath);
-                    break;
-
-                case ".osu":
-                    ImportLooseOsuFile(filePath);
-                    break;
-
-                default:
-                    OnImportError?.Invoke($"Unsupported file type: {extension}");
-                    break;
-            }
+            string name = Path.GetRelativePath(directory, file).ToUpperInvariant();
+            if (name == ".NULLSCENT-CONTENT-ID") continue;
+            digest.AppendData(System.Text.Encoding.UTF8.GetBytes(name + "\0"));
+            using var stream = File.OpenRead(file);
+            digest.AppendData(SHA256.HashData(stream));
         }
-
-        /// <summary>
-        /// Importa un archivo .osz (beatmap pack) extrayéndolo a Songs/.
-        /// </summary>
-        private void ImportBeatmap(string oszPath)
-        {
-            string fileName = Path.GetFileNameWithoutExtension(oszPath);
-            string targetDirectory = Path.Combine(_songsDirectory, SanitizeFolderName(fileName));
-
-            // Si ya existe, agregar número
-            int counter = 1;
-            string baseDirectory = targetDirectory;
-            while (Directory.Exists(targetDirectory))
-            {
-                targetDirectory = $"{baseDirectory} ({counter})";
-                counter++;
-            }
-
-            Directory.CreateDirectory(targetDirectory);
-
-            try
-            {
-                // Extraer .osz (es un ZIP)
-                ZipFile.ExtractToDirectory(oszPath, targetDirectory);
-
-                Console.WriteLine($"[FileDropManager] Imported beatmap: {fileName} -> {targetDirectory}");
-                OnBeatmapImported?.Invoke(targetDirectory);
-            }
-            catch (Exception ex)
-            {
-                // Limpiar si falla
-                if (Directory.Exists(targetDirectory) && !Directory.EnumerateFiles(targetDirectory).Any())
-                    Directory.Delete(targetDirectory);
-
-                throw new Exception($"Failed to extract beatmap: {ex.Message}", ex);
-            }
-        }
-
-        /// <summary>
-        /// Importa un archivo .osk (skin pack) extrayéndolo a Skins/.
-        /// </summary>
-        private void ImportSkin(string oskPath)
-        {
-            string fileName = Path.GetFileNameWithoutExtension(oskPath);
-            string targetDirectory = Path.Combine(_skinsDirectory, SanitizeFolderName(fileName));
-            int counter = 1;
-            string baseDirectory = targetDirectory;
-            while (Directory.Exists(targetDirectory))
-            {
-                targetDirectory = $"{baseDirectory} ({counter})";
-                counter++;
-            }
-            string staging = Path.Combine(_skinsDirectory, ".import-" + Guid.NewGuid().ToString("N"));
-            try
-            {
-                Directory.CreateDirectory(staging);
-                ZipFile.ExtractToDirectory(oskPath, staging);
-                string root = staging;
-                while (true)
-                {
-                    string[] files = Directory.GetFiles(root);
-                    string[] dirs = Directory.GetDirectories(root);
-                    if (files.Length != 0 || dirs.Length != 1) break;
-                    root = dirs[0];
-                }
-                var checkedSkin = _skinCatalog.Validate(root);
-                if (checkedSkin.Status == SkinValidity.Invalid)
-                    throw new InvalidDataException(checkedSkin.Summary);
-                if (!IsWithin(staging, root) && !Path.GetFullPath(root).Equals(Path.GetFullPath(staging), StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidDataException("La raíz de skin sale de la carpeta temporal.");
-                if (!IsWithin(_skinsDirectory, targetDirectory))
-                    throw new InvalidDataException("El destino de la skin sale de la biblioteca.");
-                Directory.Move(root, targetDirectory);
-                _skinCatalog.Refresh();
-                var installed = _skinCatalog.Validate(targetDirectory);
-                Console.WriteLine($"[FileDropManager] Imported skin: {fileName} -> {targetDirectory}");
-                OnSkinImported?.Invoke(installed);
-            }
-            catch (Exception ex)
-            {
-                throw new Exception($"Failed to extract skin: {ex.Message}", ex);
-            }
-            finally
-            {
-                if (IsWithin(_skinsDirectory, staging) && Directory.Exists(staging)) Directory.Delete(staging, true);
-            }
-        }
-
-        private static bool IsWithin(string parent, string child) => Path.GetFullPath(child).StartsWith(
-            Path.GetFullPath(parent).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar,
-            StringComparison.OrdinalIgnoreCase);
-
-        /// <summary>
-        /// Importa un archivo .osu suelto creando una carpeta para él.
-        /// </summary>
-        private void ImportLooseOsuFile(string osuFilePath)
-        {
-            string fileName = Path.GetFileNameWithoutExtension(osuFilePath);
-            string targetDirectory = Path.Combine(_songsDirectory, SanitizeFolderName(fileName));
-
-            int counter = 1;
-            string baseDirectory = targetDirectory;
-            while (Directory.Exists(targetDirectory))
-            {
-                targetDirectory = $"{baseDirectory} ({counter})";
-                counter++;
-            }
-
-            Directory.CreateDirectory(targetDirectory);
-            string targetFile = Path.Combine(targetDirectory, Path.GetFileName(osuFilePath));
-            File.Copy(osuFilePath, targetFile);
-
-            Console.WriteLine($"[FileDropManager] Imported loose .osu file: {fileName}");
-            OnBeatmapImported?.Invoke(targetDirectory);
-        }
-
-        /// <summary>
-        /// Sanitiza nombres de carpeta para evitar caracteres inválidos.
-        /// </summary>
-        private string SanitizeFolderName(string name)
-        {
-            char[] invalidChars = Path.GetInvalidFileNameChars();
-            return string.Join("_", name.Split(invalidChars, StringSplitOptions.RemoveEmptyEntries));
-        }
+        return Convert.ToHexString(digest.GetHashAndReset());
     }
 }

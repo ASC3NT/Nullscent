@@ -22,7 +22,8 @@ internal static class SkinSelectionWorkflow
         Action<string>? onActivated = null,
         Action<string>? showNotice = null)
     {
-        SkinValidation? validation = path == null ? null : catalog.Validate(path);
+        SkinValidation? validation = path == null ? null : catalog.Entries.FirstOrDefault(entry =>
+            entry.Directory.Equals(path, StringComparison.OrdinalIgnoreCase)) ?? catalog.Validate(path);
         if (validation?.Status == SkinValidity.Invalid)
         {
             showNotice?.Invoke(validation.Summary);

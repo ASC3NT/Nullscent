@@ -18,12 +18,11 @@ namespace Nullscent.Core
     /// </summary>
     public static class ScreenshotHelper
     {
-        private static bool _isCapturing = false;
+        private static int _isCapturing;
 
-        public static void TakeScreenshot(GraphicsDevice graphicsDevice, bool compress)
+        public static void TakeScreenshot(GraphicsDevice graphicsDevice, bool compress, Action<string> saved, Action<Exception> failed)
         {
-            if (_isCapturing) return;
-            _isCapturing = true;
+            if (System.Threading.Interlocked.Exchange(ref _isCapturing, 1) != 0) return;
 
             try
             {
@@ -35,7 +34,7 @@ namespace Nullscent.Core
                 graphicsDevice.GetBackBufferData(backBufferData);
 
                 // 2. Procesar y guardar el archivo en un hilo de fondo (sin congelar el gameplay)
-                string timestamp = DateTime.Now.ToString("yyyyMMdd_HHmmss");
+                string timestamp = DateTime.Now.ToString("yyyyMMdd_HHmmss_fff");
                 string extension = compress ? ".png" : ".bmp";
                 string fileName = $"screenshot_{timestamp}{extension}";
                 string screenshotsDir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Screenshots");
@@ -68,33 +67,35 @@ namespace Nullscent.Core
                             Marshal.Copy(argbPixels, 0, bmpData.Scan0, argbPixels.Length);
                             bitmap.UnlockBits(bmpData);
 
-                            // Guardar en el formato correspondiente
-                            if (compress)
+                            string tempPath = filePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                            try
                             {
-                                bitmap.Save(filePath, ImageFormat.Png);
+                                using (var output = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write))
+                                    bitmap.Save(output, compress ? ImageFormat.Png : ImageFormat.Bmp);
+                                File.Move(tempPath, filePath);
                             }
-                            else
+                            finally
                             {
-                                bitmap.Save(filePath, ImageFormat.Bmp);
+                                if (File.Exists(tempPath)) File.Delete(tempPath);
                             }
                         }
 
-                        Console.WriteLine($"[ScreenshotHelper] Screenshot saved successfully: {filePath}");
+                        saved(filePath);
                     }
                     catch (Exception ex)
                     {
-                        Console.WriteLine($"[ScreenshotHelper] Error saving screenshot: {ex.Message}");
+                        failed(ex);
                     }
                     finally
                     {
-                        _isCapturing = false;
+                        System.Threading.Volatile.Write(ref _isCapturing, 0);
                     }
                 });
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[ScreenshotHelper] Error capturing backbuffer: {ex.Message}");
-                _isCapturing = false;
+                failed(ex);
+                System.Threading.Volatile.Write(ref _isCapturing, 0);
             }
         }
     }

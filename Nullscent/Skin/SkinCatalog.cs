@@ -50,6 +50,7 @@ namespace Nullscent.Skin
 
         private readonly List<SkinValidation> entries = new();
         public string Root { get; }
+        public string? ExternalRoot { get; private set; }
         public string? BuiltInRoot { get; }
         public LegacySkinCompatibilityMode CompatibilityMode { get; private set; }
         public IReadOnlyList<SkinValidation> Entries => entries;
@@ -70,12 +71,34 @@ namespace Nullscent.Skin
             Refresh();
         }
 
+        public void SetExternalRoot(string? path)
+        {
+            ExternalRoot = path;
+        }
+
+        internal async System.Threading.Tasks.Task RefreshAsync()
+        {
+            string? external = ExternalRoot;
+            var mode = CompatibilityMode;
+            var snapshot = await System.Threading.Tasks.Task.Run(() =>
+            {
+                var catalog = new SkinCatalog(Root, BuiltInRoot, mode) { ExternalRoot = external };
+                catalog.Refresh();
+                return catalog.entries;
+            });
+            if (ExternalRoot != external || CompatibilityMode != mode) return;
+            entries.Clear();
+            entries.AddRange(snapshot);
+            CatalogChanged?.Invoke();
+        }
+
         public void Refresh()
         {
             entries.Clear();
             try
             {
                 AddDirectories(Root, requireNativeManifest: false);
+                if (ExternalRoot != null) AddDirectories(ExternalRoot, requireNativeManifest: false);
                 if (BuiltInRoot != null)
                     AddDirectories(BuiltInRoot, requireNativeManifest: true);
             }
@@ -86,7 +109,7 @@ namespace Nullscent.Skin
         private void AddDirectories(string root, bool requireNativeManifest)
         {
             if (!System.IO.Directory.Exists(root)) return;
-            foreach (string path in System.IO.Directory.GetDirectories(root)
+            foreach (string path in System.IO.Directory.GetDirectories(root, "*", new EnumerationOptions { IgnoreInaccessible = true, AttributesToSkip = FileAttributes.ReparsePoint })
                          .Where(p => !Path.GetFileName(p).StartsWith(".import-", StringComparison.OrdinalIgnoreCase))
                          .OrderBy(p => p, StringComparer.OrdinalIgnoreCase))
             {

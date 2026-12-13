@@ -18,6 +18,7 @@ using Nullscent.UI;
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading.Tasks;
 
 namespace Nullscent.Gameplay
 {
@@ -73,7 +74,9 @@ namespace Nullscent.Gameplay
         private KeyboardState _previousKeyboardState;
         private readonly Dictionary<int, Keys> _columnBindings = new();
 
-        public ManiaGameplayScreen(
+        private readonly PreparedManiaMap _prepared;
+
+        internal ManiaGameplayScreen(
             Game1 game,
             GraphicsDevice graphicsDevice,
             SpriteBatch spriteBatch,
@@ -82,7 +85,7 @@ namespace Nullscent.Gameplay
             InputManager inputManager,
             HitSoundPlayer hitSoundPlayer,
             GameSettings settings,
-            Beatmap.Beatmap beatmap,
+            PreparedManiaMap prepared,
             List<ManiaMod>? mods = null)
         {
             _game = game;
@@ -93,7 +96,8 @@ namespace Nullscent.Gameplay
             _inputManager = inputManager;
             _hitSoundPlayer = hitSoundPlayer;
             _settings = settings;
-            _originalBeatmap = beatmap;
+            _prepared = prepared;
+            _originalBeatmap = prepared.Original;
 
             _maniaConfig = LoadManiaConfig();
 
@@ -116,20 +120,12 @@ namespace Nullscent.Gameplay
 
             Console.WriteLine($"[ManiaGameplayScreen] Iniciando mapa: {_originalBeatmap.Metadata.Title} [{_originalBeatmap.Metadata.Version}]");
 
-            // Convertir el formato del mapa base al formato nativo de Mania
-            var converter = new ManiaBeatmapConverter(_originalBeatmap);
-            _maniaBeatmap = converter.Convert();
+            _maniaBeatmap = _prepared.Converted;
+            _autoplay = _prepared.Auto;
 
-            ApplyMods();
-            if (_activeMods.Any(m => m is ManiaModAutoplay))
-                _autoplay = new ManiaAutoplay(_maniaBeatmap.HitObjects, _maniaBeatmap.KeyCount);
-
-            // Configurar procesador de puntuaciones (Soporte ScoreV2 activo para LNs)
-            int totalNotes = _maniaBeatmap.Notes.Count();
-            int totalLongNotes = _maniaBeatmap.HoldNotes.Count();
             _scoreProcessor = new ManiaScoreProcessor(
-                totalNotes,
-                totalLongNotes,
+                _prepared.NoteCount,
+                _prepared.HoldCount,
                 _originalBeatmap.HPDrainRate,
                 _settings.HealthDrainEnabled,
                 _activeMods,
@@ -209,7 +205,7 @@ namespace Nullscent.Gameplay
                 Console.WriteLine($"[ManiaGameplayScreen] ERROR CRÍTICO: Archivo de audio no encontrado en la ruta {audioPath}");
             }
 
-            _firstNoteTime = _maniaBeatmap.HitObjects.Count > 0 ? _maniaBeatmap.HitObjects.Min(note => note.StartTime) : 0;
+            _firstNoteTime = _prepared.FirstNoteTime;
             double leadIn = CalculateLeadIn(_originalBeatmap.Metadata.AudioLeadIn, _firstNoteTime,
                 ManiaModRate.From(_activeMods), _audioEngine.GlobalOffsetMs);
             _gameplayClock = new GameplayClock(_audioEngine, leadIn);
@@ -247,28 +243,6 @@ namespace Nullscent.Gameplay
             {
                 _wasEscapePressed = Keyboard.GetState().IsKeyDown(Keys.Escape);
                 _gameplayClock.Resume();
-            }
-        }
-
-        private void ApplyMods()
-        {
-            if (_maniaBeatmap == null) return;
-
-            foreach (var mod in _activeMods)
-            {
-                mod.Apply();
-
-                // Lógica especial para mods que alteran la disposición de las notas
-                if (mod is ManiaModRandom)
-                {
-                    var converter = new ManiaBeatmapConverter(_originalBeatmap!);
-                    converter.ApplyRandomization(_maniaBeatmap.HitObjects);
-                }
-                else if (mod is ManiaModMirror)
-                {
-                    var converter = new ManiaBeatmapConverter(_originalBeatmap!);
-                    converter.ApplyMirror(_maniaBeatmap.HitObjects);
-                }
             }
         }
 
@@ -359,6 +333,12 @@ namespace Nullscent.Gameplay
         {
             if (!_isInitialized || _maniaBeatmap == null || _playfield == null || _scoreProcessor == null)
                 return;
+
+            if (_retry != null)
+            {
+                if (_retry.IsCompleted) CompleteRetry();
+                return;
+            }
 
             var keyboardState = Keyboard.GetState();
 
@@ -602,13 +582,28 @@ namespace Nullscent.Gameplay
             _previousKeyboardState = Keyboard.GetState(); 
         }
 
+        private Task<PreparedManiaMap>? _retry;
         private void Retry()
         {
-            var newGameplay = new ManiaGameplayScreen(
-                _game, _graphicsDevice, _spriteBatch, _stateManager, _audioEngine, _inputManager,
-                _hitSoundPlayer, _settings, _originalBeatmap!, _activeMods
-            );
-            _stateManager.ChangeState(GameState.Gameplay, newGameplay);
+            _retry ??= Task.Run(() => PreparedManiaMap.From(_originalBeatmap!, _activeMods));
+        }
+
+        private void CompleteRetry()
+        {
+            var retry = _retry!;
+            _retry = null;
+            try
+            {
+                var next = new ManiaGameplayScreen(_game, _graphicsDevice, _spriteBatch, _stateManager, _audioEngine,
+                    _inputManager, _hitSoundPlayer, _settings, retry.GetAwaiter().GetResult(), _activeMods);
+                _stateManager.ChangeState(GameState.Gameplay, next);
+            }
+            catch (Exception ex)
+            {
+                _game.Notify("No se pudo reiniciar el mapa.", Core.NoticeKind.Error, ex);
+                _pauseOverlay?.Show();
+                _failOverlay?.Show();
+            }
         }
 
         private void QuitToSongSelect()

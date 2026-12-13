@@ -32,6 +32,7 @@ namespace Nullscent.Config
         /// Default: ./Songs/
         /// </summary>
         public string SongsDirectory { get; set; } = "./Songs/";
+        public string? StableLibraryPath { get; set; }
 
         /// <summary>
         /// Ruta heredada de instalaciones anteriores. Se conserva para migración.
@@ -280,9 +281,9 @@ namespace Nullscent.Config
             try
             {
                 // Verificar si tenemos permisos de escritura en la carpeta del ejecutable
-                string testFile = localPath + ".tmp";
-                File.WriteAllText(testFile, "test");
-                File.Delete(testFile);
+                string probe = Path.Combine(AppContext.BaseDirectory, $".settings-{Guid.NewGuid():N}.tmp");
+                using (new FileStream(probe, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1,
+                    FileOptions.DeleteOnClose)) { }
                 return localPath;
             }
             catch

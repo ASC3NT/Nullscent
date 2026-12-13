@@ -48,7 +48,7 @@ namespace Nullscent.UI
         private double _starRate = 1;
         private float _entranceProgress = 0f;
         private float EaseOutCubic(float x) => 1f - (float)Math.Pow(1f - x, 3);
-        private Task<Beatmap.Beatmap>? _pendingGameplay;
+        private Task<PreparedManiaMap>? _pendingGameplay;
         private float _outgoingFade;
         private string? _loadError;
         private const int CarouselItemHeight = 60;
@@ -233,63 +233,24 @@ namespace Nullscent.UI
             _prevMouseState = _game.GetUiMouseState();
 
             _isScanning = true;
+            _game.Window.TextInput += OnTextInput;
 
             // Iniciar tarea asíncrona de carga de forma segura
             _ = InitializeAsync();
         }
 
-        private async Task InitializeAsync()
-        {
-            try
-            {
-                Console.WriteLine(
-                    $"[SongSelectScreen] Initialize thread: {Environment.CurrentManagedThreadId}, " +
-                    $"Context: {System.Threading.SynchronizationContext.Current?.GetType().FullName ?? "null"}");
-
-                Console.WriteLine($"[SongSelectScreen] Scanning {_settings.SongsDirectory}...");
-
-                var beatmapSets = await BeatmapScanner.ScanDirectoryAsync(
-                    _settings.SongsDirectory,
-                    (current, total) =>
-                    {
-                        // Progress callback (opcional: actualizar UI)
-                    }
-                );
-
-                Console.WriteLine(
-                    $"[SongSelectScreen] After await thread: {Environment.CurrentManagedThreadId}, " +
-                    $"Context: {System.Threading.SynchronizationContext.Current?.GetType().FullName ?? "null"}");
-
-                if (_isDisposed)
-                {
-                    Console.WriteLine("[SongSelectScreen] Initialize completed after screen was disposed. Aborting setup.");
-                    return;
-                }
-
-                if (_songList == null) return;
-                _songList.LoadBeatmapSets(beatmapSets);
-                _isScanning = false;
-                _game.Window.TextInput += OnTextInput;
-                ApplySorting(preserveSelection: false);
-
-                Console.WriteLine($"[SongSelectScreen] Scan complete: {beatmapSets.Count} sets loaded");
-            }
-            catch (Exception ex)
-            {
-                Console.WriteLine($"[SongSelectScreen] CRITICAL ERROR during initialization: {ex.Message}");
-                Console.WriteLine(ex.StackTrace);
-                _isScanning = false;
-                if (_songList != null)
-                {
-                    _songList.LoadBeatmapSets(new List<BeatmapSet>());
-                }
-            }
-        }
+        private Task InitializeAsync() => RescanBeatmapsAsync(null);
 
         public void Update(GameTime gameTime)
         {
             if (_isScanning || _songList == null)
+            {
+                var keyboard = Keyboard.GetState();
+                if (_game.IsActive && IsKeyPressed(keyboard, Keys.Escape))
+                    _stateManager.ChangeState(GameState.MainMenu, new MainMenuScreen(_game, _inputManager, _game.FontRenderer));
+                _previousKeyboardState = keyboard;
                 return;
+            }
 
             _entranceProgress = Math.Min(1.0f, _entranceProgress + (float)gameTime.ElapsedGameTime.TotalSeconds * 3.0f);
 
@@ -360,6 +321,9 @@ namespace Nullscent.UI
                 AnimateCarousel((float)gameTime.ElapsedGameTime.TotalSeconds, -1);
                 return;
             }
+
+            if (IsKeyPressed(currentKeyboardState, Keys.F5))
+                _game.RefreshLibrary();
 
             // Tecla F2 para ciclo de ordenamiento
             if (IsKeyPressed(currentKeyboardState, Keys.F2))
@@ -603,7 +567,7 @@ namespace Nullscent.UI
 
             _loadError = null;
             _outgoingFade = 0f;
-            _pendingGameplay = Task.Run(() => BeatmapParser.Parse(difficulty.FilePath));
+            _pendingGameplay = PreparedManiaMap.Load(difficulty.FilePath, _activeMods.ToArray());
         }
 
         private void UpdateGameplayTransition(GameTime gameTime, KeyboardState keyboard)
@@ -616,7 +580,14 @@ namespace Nullscent.UI
                 _pendingGameplay = null;
                 return;
             }
-            if (!load.IsCompleted || _outgoingFade < 1f) return;
+            if (!load.IsCompleted || _outgoingFade < 1f || _game.LibraryWorkInProgress) return;
+            if (_needsRescan)
+            {
+                _pendingGameplay = null;
+                _ = load.Exception;
+                _game.Notify("La biblioteca cambió; vuelve a seleccionar el mapa.");
+                return;
+            }
 
             _pendingGameplay = null;
             try
@@ -628,7 +599,7 @@ namespace Nullscent.UI
             catch (Exception ex)
             {
                 _loadError = "The beatmap could not be loaded.";
-                Console.WriteLine($"[SongSelectScreen] Failed to load beatmap: {ex.Message}");
+                _game.Notify("No se pudo abrir el mapa.", NoticeKind.Error, ex);
             }
         }
 
@@ -653,10 +624,7 @@ namespace Nullscent.UI
                 string? selectedDifficultyPath = _songList!.SelectedDifficulty?.FilePath;
                 Console.WriteLine($"[SongSelectScreen] Rescanning {_settings.SongsDirectory}...");
 
-                var beatmapSets = await BeatmapScanner.ScanDirectoryAsync(
-                    _settings.SongsDirectory,
-                    null
-                );
+                var beatmapSets = await _game.LoadBeatmapIndex();
 
                 if (_isDisposed)
                 {
@@ -666,8 +634,7 @@ namespace Nullscent.UI
 
                 _songList.LoadBeatmapSets(beatmapSets);
 
-                if (_currentSortMode == SortMode.Stars)
-                    ApplySorting();
+                ApplySorting(preserveSelection: false);
 
                 bool selectedNew = false;
                 if (newDirectoryToSelect != null)
@@ -696,8 +663,8 @@ namespace Nullscent.UI
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[SongSelectScreen] Error during rescan: {ex.Message}");
-                Console.WriteLine(ex.StackTrace);
+                if (!_isDisposed && ex is not OperationCanceledException)
+                    _game.Notify("No se pudo actualizar la biblioteca de mapas.", NoticeKind.Error, ex);
                 _isScanning = false;
             }
         }

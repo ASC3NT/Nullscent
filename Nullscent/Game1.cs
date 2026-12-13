@@ -16,6 +16,7 @@ using System;
 using System.IO;
 using System.Diagnostics;
 using System.Linq;
+using System.Threading.Tasks;
 
 namespace Nullscent
 {
@@ -37,6 +38,17 @@ namespace Nullscent
         private GameStateManager? _stateManager;
         private SkinManager? _skinManager;
         private SkinCatalog? _skinCatalog;
+        private StableLibrary? _stableLibrary;
+        private readonly BeatmapLibraryIndex _libraryIndex = new();
+        private readonly ClientNotifications _notifications = new();
+        private Task<StableLibrary?>? _openingLibrary;
+        private bool _libraryChangeQueued;
+        private string? _queuedLibraryPath;
+        internal bool LibraryWorkInProgress => _openingLibrary != null || _libraryChangeQueued ||
+            _skinCatalogRefresh != null || _refreshSkinCatalog || _fileDropManager?.IsBusy == true;
+        private bool _refreshSkinCatalog;
+        private bool _selectStoredSkin;
+        private Task? _skinCatalogRefresh;
         private readonly GameSettings _settings;
         private FileDropManager? _fileDropManager;
         private TrueTypeFontRenderer? _fontRenderer;
@@ -84,8 +96,109 @@ namespace Nullscent
         public FileDropManager FileDropManager => _fileDropManager!;
         public SkinManager SkinManager => _skinManager!;
         public SkinCatalog SkinCatalog => _skinCatalog!;
-        public string? SkinNotice { get; private set; }
-        private double _skinNoticeTimer;
+        public string? StableLibraryPath => _stableLibrary?.Root ?? _settings.StableLibraryPath;
+        internal Task<System.Collections.Generic.List<BeatmapSet>> LoadBeatmapIndex() =>
+            _libraryIndex.Load(_settings.SongsDirectory, _stableLibrary?.Songs);
+
+        internal void Notify(string message, NoticeKind kind = NoticeKind.Info, Exception? exception = null) =>
+            _notifications.Post(message, kind, exception);
+
+        public void SetStableLibrary(string? requestedPath)
+        {
+            if (_stateManager?.CurrentScreen is ManiaGameplayScreen)
+            {
+                _queuedLibraryPath = requestedPath;
+                _libraryChangeQueued = true;
+                Notify("El cambio de biblioteca se aplicará al volver al menú.");
+                return;
+            }
+
+            if (_openingLibrary != null || _fileDropManager?.IsBusy == true)
+            {
+                Notify("Espera a que termine la operación de biblioteca.", NoticeKind.Warning);
+                return;
+            }
+
+            var localSongs = _settings.SongsDirectory;
+            var localSkins = _settings.ResolveSkinPaths().Root;
+            _openingLibrary = Task.Run<StableLibrary?>(() =>
+            {
+                if (string.IsNullOrWhiteSpace(requestedPath)) return null;
+                var candidate = StableLibrary.Open(requestedPath);
+                if (candidate.Overlaps(localSongs) || candidate.Overlaps(localSkins) ||
+                    StableLibrary.Contains(StableLibrary.ResolveLinks(candidate.Root), StableLibrary.ResolveLinks(AppContext.BaseDirectory)))
+                    throw new IOException("La biblioteca externa se cruza con una carpeta de escritura de Nullscent.");
+                return candidate;
+            });
+        }
+
+        private void UpdateLibrary()
+        {
+            if (_stateManager?.CurrentScreen is ManiaGameplayScreen) return;
+            if (_libraryChangeQueued && _openingLibrary == null && _fileDropManager?.IsBusy != true)
+            {
+                _libraryChangeQueued = false;
+                SetStableLibrary(_queuedLibraryPath);
+                _queuedLibraryPath = null;
+            }
+
+            if (_openingLibrary?.IsCompleted == true)
+            {
+                var opening = _openingLibrary;
+                _openingLibrary = null;
+                try
+                {
+                    var candidate = opening.GetAwaiter().GetResult();
+                    if (candidate?.Root != _settings.StableLibraryPath)
+                    {
+                        string? previous = _settings.StableLibraryPath;
+                        _settings.StableLibraryPath = candidate?.Root;
+                        if (!_settings.TrySave())
+                        {
+                            _settings.StableLibraryPath = previous;
+                            throw new IOException("No se pudo guardar el ajuste; se conservó la biblioteca anterior.");
+                        }
+                    }
+                    var previousSkins = _stableLibrary?.Skins;
+                    _stableLibrary = candidate;
+                    if (previousSkins != null && _skinManager is { CurrentSkinDirectory.Length: > 0 } manager &&
+                        StableLibrary.Contains(previousSkins, manager.CurrentSkinDirectory) &&
+                        (candidate?.Skins == null || !StableLibrary.Contains(candidate.Skins, manager.CurrentSkinDirectory)))
+                        SelectSkin(null);
+                    _skinCatalog?.SetExternalRoot(candidate?.Skins);
+                    RefreshLibrary();
+                    Notify(candidate == null ? "Biblioteca de osu!stable desconectada." :
+                        "Biblioteca de osu!stable conectada · solo lectura.");
+                }
+                catch (Exception ex) { Notify(ex.Message, NoticeKind.Warning, ex); }
+            }
+
+            if (_openingLibrary == null)
+                _fileDropManager?.Update(_stableLibrary);
+            if (_skinCatalogRefresh?.IsCompleted == true)
+            {
+                if (_skinCatalogRefresh.Exception is { } error)
+                    Notify("No se pudo actualizar el catálogo de skins.", NoticeKind.Error, error);
+                _skinCatalogRefresh = null;
+                if (!_refreshSkinCatalog && _selectStoredSkin)
+                {
+                    _selectStoredSkin = false;
+                    ActivateStoredSkin();
+                }
+            }
+            if (_refreshSkinCatalog && _skinCatalogRefresh == null && _skinCatalog != null)
+            {
+                _refreshSkinCatalog = false;
+                _skinCatalogRefresh = _skinCatalog.RefreshAsync();
+            }
+        }
+
+        public void RefreshLibrary()
+        {
+            _libraryIndex.Invalidate();
+            _refreshSkinCatalog = true;
+            if (_stateManager?.CurrentScreen is SongSelectScreen selector) selector.TriggerRescan();
+        }
 
         public bool SetLegacySkinCompatibilityMode(LegacySkinCompatibilityMode compatibilityMode)
         {
@@ -145,12 +258,9 @@ namespace Nullscent
                 ShowSkinNotice);
         }
 
-        private void ShowSkinNotice(string message)
-        {
-            SkinNotice = message;
-            _skinNoticeTimer = 8.0;
-            Console.WriteLine($"[Skin] {message}");
-        }
+        private void ShowSkinNotice(string message) => Notify(message,
+            message.StartsWith("No se", StringComparison.OrdinalIgnoreCase) ? NoticeKind.Warning : NoticeKind.Info);
+
         public GraphicsDeviceManager Graphics => _graphics;
         // WindowsDX always presents borderless fullscreen at desktop resolution.
         // The optional lower-resolution target keeps resolution selection effective in that mode.
@@ -227,21 +337,37 @@ namespace Nullscent
             Window.ClientSizeChanged += OnWindowSizeChanged;
             Console.WriteLine($"[Game1] Window: {WindowWidth}x{WindowHeight} (Fullscreen: {_lastValidFullscreen})");
 
+            if (!string.IsNullOrWhiteSpace(_settings.StableLibraryPath))
+            {
+                try { _stableLibrary = StableLibrary.Open(_settings.StableLibraryPath); }
+                catch (Exception ex) { Notify("Biblioteca de osu!stable no disponible.", NoticeKind.Warning, ex); }
+            }
+
             // Crear directorios necesarios con salvaguardas para permisos de escritura
             try
             {
+                if (_stableLibrary?.Overlaps(_settings.SongsDirectory) == true)
+                    throw new IOException("SongsDirectory apunta a la biblioteca externa.");
                 Directory.CreateDirectory(_settings.SongsDirectory);
             }
             catch (Exception ex)
             {
                 Console.WriteLine($"[Game1] Warning: Failed to create Songs directory at {_settings.SongsDirectory}: {ex.Message}");
                 string appDataSongs = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Nullscent", "Songs");
+                if (_stableLibrary?.Overlaps(appDataSongs) == true) throw;
                 _settings.SongsDirectory = appDataSongs;
                 Directory.CreateDirectory(appDataSongs);
                 _settings.Save();
             }
 
             var (skinsRoot, _) = _settings.ResolveSkinPaths();
+            if (_stableLibrary?.Overlaps(skinsRoot) == true)
+            {
+                skinsRoot = Path.Combine(AppContext.BaseDirectory, "LocalSkins");
+                if (_stableLibrary.Overlaps(skinsRoot))
+                    throw new IOException("No hay un destino local seguro para importar skins.");
+                _settings.SkinsRootDirectory = skinsRoot;
+            }
             try { Directory.CreateDirectory(skinsRoot); }
             catch (Exception ex) { Console.WriteLine($"[Game1] Skins directory unavailable; using internal skin: {ex.Message}"); }
 
@@ -317,45 +443,24 @@ namespace Nullscent
             var (skinsRoot, selectedSkin) = _settings.ResolveSkinPaths();
             string builtInSkinsRoot = Path.Combine(AppContext.BaseDirectory, "Skins");
             _skinCatalog = new SkinCatalog(skinsRoot, builtInSkinsRoot, _settings.LegacySkinCompatibilityMode);
-            _skinCatalog.Refresh();
-            string? resolvedSelection = selectedSkin;
-            if (selectedSkin?.StartsWith("builtin:", StringComparison.OrdinalIgnoreCase) == true)
-            {
-                string key = selectedSkin["builtin:".Length..];
-                resolvedSelection = _skinCatalog.Entries.FirstOrDefault(entry => entry.IsNative
-                    && string.Equals(Path.GetFileName(entry.Directory), key, StringComparison.OrdinalIgnoreCase))?.Directory;
-                if (resolvedSelection == null)
-                    ShowSkinNotice($"La skin interna guardada '{key}' no está disponible; se usa la skin interna predeterminada.");
-            }
-            if (resolvedSelection != null)
-            {
-                var validation = _skinCatalog.Validate(resolvedSelection);
-                if (!_skinManager.TryActivate(validation)) ShowSkinNotice($"La skin guardada no está disponible. {validation.Summary} Se usa la skin interna.");
-                else if (validation.Status == SkinValidity.Partial) ShowSkinNotice(validation.Summary);
-            }
-            _hitSoundPlayer!.SkinDirectory = _skinManager.CurrentSkinDirectory;
-
-            // Inicializar FileDropManager para drag-and-drop de .osz y .osk
+            _skinCatalog.SetExternalRoot(_stableLibrary?.Skins);
+            _refreshSkinCatalog = true;
+            _selectStoredSkin = true;
             _fileDropManager = new FileDropManager(Window, _settings.SongsDirectory, skinsRoot, _skinCatalog);
             _fileDropManager.OnBeatmapImported += path =>
             {
-                Console.WriteLine($"[FileDropManager] Beatmap imported: {path}");
-                // Trigger rescan en SongSelect si está activo
-                if (_stateManager != null && _stateManager.CurrentState == GameState.SongSelect && _stateManager.CurrentScreen is SongSelectScreen songSelect)
-                {
+                _libraryIndex.Invalidate();
+                if (_stateManager?.CurrentScreen is SongSelectScreen songSelect)
                     songSelect.TriggerRescan(path);
-                }
+                Notify($"Mapa importado: {Path.GetFileName(path)}");
             };
             _fileDropManager.OnSkinImported += validation =>
             {
-                Console.WriteLine($"[FileDropManager] Skin imported: {validation.Directory}");
-                SelectSkin(validation.Directory);
+                _refreshSkinCatalog = true;
+                Notify($"Skin importada: {Path.GetFileName(validation.Directory)}");
             };
-            _fileDropManager.OnImportError += error =>
-            {
-                Console.WriteLine($"[FileDropManager] ERROR: {error}");
-                ShowSkinNotice(error);
-            };
+            _fileDropManager.OnImportError += error => Notify(error, NoticeKind.Error);
+            _fileDropManager.OnImportNotice += message => Notify(message);
 
             Console.WriteLine("[Game1] File drop manager initialized (drag .osz or .osk files to import!)");
 
@@ -404,12 +509,32 @@ namespace Nullscent
             Console.WriteLine("[Game1] Started Song Select screen");
         }
 
+        private void ActivateStoredSkin()
+        {
+            var (_, selected) = _settings.ResolveSkinPaths();
+            if (selected?.StartsWith("builtin:", StringComparison.OrdinalIgnoreCase) == true)
+            {
+                string key = selected["builtin:".Length..];
+                selected = _skinCatalog!.Entries.FirstOrDefault(entry => entry.IsNative &&
+                    Path.GetFileName(entry.Directory).Equals(key, StringComparison.OrdinalIgnoreCase))?.Directory;
+            }
+            if (selected == null) return;
+            var validation = _skinCatalog!.Entries.FirstOrDefault(entry =>
+                entry.Directory.Equals(selected, StringComparison.OrdinalIgnoreCase));
+            if (validation == null || !_skinManager!.TryActivate(validation))
+                Notify("No se pudo activar la skin guardada.", NoticeKind.Warning);
+            else
+                _hitSoundPlayer!.SkinDirectory = _skinManager.CurrentSkinDirectory;
+        }
+
         protected override void Update(GameTime gameTime)
         {
             try
             {
                 ApplyPendingWindowSize(gameTime.ElapsedGameTime.TotalSeconds);
                 RefreshFrameLimit();
+                UpdateLibrary();
+                _notifications.Update(gameTime.ElapsedGameTime.TotalSeconds);
 
                 // Exit con Alt+F4 (no con Escape, usado para pause)
                 var keyboardState = Keyboard.GetState();
@@ -467,8 +592,6 @@ namespace Nullscent
                 {
                     _volumeOverlayTimer = Math.Max(0.0, _volumeOverlayTimer - gameTime.ElapsedGameTime.TotalSeconds);
                 }
-                if (_skinNoticeTimer > 0)
-                    _skinNoticeTimer = Math.Max(0.0, _skinNoticeTimer - gameTime.ElapsedGameTime.TotalSeconds);
 
                 // Actualizar transición de fundido
                 if (_transitionAlpha > 0)
@@ -503,7 +626,7 @@ namespace Nullscent
             catch (Exception ex)
             {
                 Console.WriteLine($"[Game1] CRITICAL ERROR in Update: {ex.GetType().Name}: {ex.Message}");
-                Console.WriteLine($"[Game1] Stack trace: {ex.StackTrace}");
+                ClientNotifications.WriteDiagnostic(NoticeKind.Error, "Error crítico de Nullscent", ex);
                 Exit();
                 return;
             }
@@ -574,20 +697,6 @@ namespace Nullscent
                 // Dibujar settings overlay deslizable por encima
                 _settingsOverlay?.Draw(gameTime);
 
-                if (_skinNoticeTimer > 0 && SkinNotice != null && _spriteBatch != null && _fontRenderer != null)
-                {
-                    _spriteBatch.Begin();
-                    _fontRenderer.SetFontSize(14);
-                    _fontRenderer.DrawBox(new Rectangle(8, WindowHeight - 55, Math.Max(100, WindowWidth - 16), 46), new Color(25, 25, 35, 230));
-                    string visibleNotice = SkinNotice;
-                    while (visibleNotice.Length > 0 && _fontRenderer.MeasureText(visibleNotice).X > WindowWidth - 36)
-                        visibleNotice = visibleNotice[..^1];
-                    if (visibleNotice.Length < SkinNotice.Length && visibleNotice.Length > 3)
-                        visibleNotice = visibleNotice[..^3] + "...";
-                    _fontRenderer.DrawText(visibleNotice, 18, WindowHeight - 41, Color.White);
-                    _spriteBatch.End();
-                }
-
                 // Dibujar transición de fundido
                 if (_transitionAlpha > 0 && _fadeTexture != null && _spriteBatch != null)
                 {
@@ -645,6 +754,9 @@ namespace Nullscent
                     _spriteBatch.End();
                 }
 
+                if (_spriteBatch != null && _fontRenderer != null)
+                    _notifications.Draw(_spriteBatch, _fontRenderer, WindowWidth);
+
                 _menuCursor?.Draw(this, gameTime, SettingsOwnInput ||
                     _stateManager?.CurrentScreen is not ManiaGameplayScreen gameplay || gameplay.ShowsMenuCursor);
 
@@ -659,14 +771,16 @@ namespace Nullscent
             catch (Exception ex)
             {
                 Console.WriteLine($"[Game1] CRITICAL ERROR in Draw: {ex.GetType().Name}: {ex.Message}");
-                Console.WriteLine($"[Game1] Stack trace: {ex.StackTrace}");
+                ClientNotifications.WriteDiagnostic(NoticeKind.Error, "Error crítico de Nullscent", ex);
                 Exit();
                 return;
             }
 
             if (_takeScreenshotRequested)
             {
-                ScreenshotHelper.TakeScreenshot(GraphicsDevice, _settings.CompressScreenshots);
+                ScreenshotHelper.TakeScreenshot(GraphicsDevice, _settings.CompressScreenshots,
+                    path => Notify($"Captura guardada: {Path.GetFileName(path)}"),
+                    ex => Notify("No se pudo guardar la captura.", NoticeKind.Error, ex));
                 _takeScreenshotRequested = false;
             }
 
@@ -815,6 +929,7 @@ namespace Nullscent
             {
                 Console.WriteLine("[Game1] Disposing resources...");
 
+                _libraryIndex.Invalidate();
                 _stateManager?.Cleanup();
                 _audioEngine?.Dispose();
                 _hitSoundPlayer?.Dispose();

@@ -27,6 +27,7 @@ namespace Nullscent.Screens
 
         private readonly List<OverlaySettingItem> _settingItems = new();
         private OverlaySettingItem? _skinSelector;
+        private OverlaySettingItem? _librarySelector;
         private List<(string Name, string? Path)> _skins = new();
         private int _selectedIndex = 0;
         private int _scrollOffset = 0;
@@ -84,7 +85,8 @@ namespace Nullscent.Screens
             {
                 string prefix = entry.Status == SkinValidity.Invalid ? "[inválida] "
                     : entry.Status == SkinValidity.Partial ? "[parcial] " : "";
-                _skins.Add((prefix + Path.GetFileName(entry.Directory), entry.Directory));
+                bool external = _game.SkinCatalog.ExternalRoot is { } root && Nullscent.IO.StableLibrary.Contains(root, entry.Directory);
+                _skins.Add((prefix + Path.GetFileName(entry.Directory) + (external ? " · osu!" : ""), entry.Directory));
             }
             if (_skinSelector != null) _skinSelector.SelectorOptions = _skins.ConvertAll(s => s.Name).ToArray();
         }
@@ -95,6 +97,37 @@ namespace Nullscent.Screens
 
             _settingItems.Clear();
             RefreshSkinSelector();
+
+            _settingItems.Add(OverlaySettingItem.CreateHeader("BIBLIOTECA"));
+            _librarySelector = OverlaySettingItem.CreateSelector("Ruta de osu!stable",
+                new[] { "Pegar ruta del portapapeles", "Elegir carpeta…", "Actualizar biblioteca", "Desconectar" },
+                () => -1,
+                index =>
+                {
+                    if (index == 0)
+                    {
+                        try
+                        {
+                            string path = System.Windows.Forms.Clipboard.GetText().Trim();
+                            if (path.Length > 0) _game.SetStableLibrary(path);
+                            else _game.Notify("Copia primero la ruta de osu!stable.", Nullscent.Core.NoticeKind.Warning);
+                        }
+                        catch (Exception ex) { _game.Notify("No se pudo leer el portapapeles.", Nullscent.Core.NoticeKind.Warning, ex); }
+                    }
+                    else if (index == 1)
+                    {
+                        using var browser = new System.Windows.Forms.FolderBrowserDialog
+                        {
+                            Description = "Carpeta de osu!stable (solo lectura)",
+                            ShowNewFolderButton = false
+                        };
+                        if (browser.ShowDialog() == System.Windows.Forms.DialogResult.OK)
+                            _game.SetStableLibrary(browser.SelectedPath);
+                    }
+                    else if (index == 2) _game.RefreshLibrary();
+                    else if (index == 3) _game.SetStableLibrary(null);
+                });
+            _settingItems.Add(_librarySelector);
 
             // --- CATEGORÍA: GAMEPLAY ---
             _settingItems.Add(OverlaySettingItem.CreateHeader("GAMEPLAY"));
@@ -459,7 +492,7 @@ namespace Nullscent.Screens
         {
             int height = OptionHeight * Math.Min(item.SelectorOptions.Length, Math.Max(1, (_game.WindowHeight - 96) / OptionHeight));
             int y = Math.Clamp(rowY + 23, 65, Math.Max(65, _game.WindowHeight - height - 12));
-            return item == _skinSelector
+            return item == _skinSelector || item == _librarySelector
                 ? new Rectangle(listX, y, listWidth, height)
                 : new Rectangle(listX + listWidth - 180, y, 165, height);
         }
@@ -788,6 +821,11 @@ namespace Nullscent.Screens
             // Título de Configuración (desliza con el panel estándar)
             _fontRenderer.SetFontSize(32);
             if (!_showKeybinds) _fontRenderer.DrawText("SETTINGS", new Vector2(lx + 10, 25), Color.HotPink, 1.0f);
+            if (!_showKeybinds && _game.StableLibraryPath is { } libraryPath && _scrollOffset < 2)
+            {
+                _fontRenderer.SetFontSize(12);
+                _fontRenderer.DrawText(FitSelectorText(libraryPath, lw - 20), lx + 10, 65, Color.LightGray);
+            }
 
             // --- 2. RENDERIZAR AJUSTES ESTÁNDAR ---
             int startIndex = _scrollOffset;
@@ -849,7 +887,8 @@ namespace Nullscent.Screens
                     _fontRenderer.DrawBoxBorder(selectorRect, progress > 0.5f || item.IsSelectorOpen ? Color.HotPink : Color.White * 0.3f, 1);
 
                     _fontRenderer.SetFontSize(12);
-                    _fontRenderer.DrawTextCentered(FitSelectorText(item.Name == "Resolution" ? $"{_game.WindowWidth}×{_game.WindowHeight}" : item.GetValue(), selectorRect.Width - 24), selectorRect.X + (selectorRect.Width - 16) / 2, selectorRect.Y + selectorRect.Height / 2, Color.White);
+                    _fontRenderer.DrawTextCentered(FitSelectorText(item == _librarySelector ? (_game.StableLibraryPath == null ? "Desconectada" : "Solo lectura")
+                        : item.Name == "Resolution" ? $"{_game.WindowWidth}×{_game.WindowHeight}" : item.GetValue(), selectorRect.Width - 24), selectorRect.X + (selectorRect.Width - 16) / 2, selectorRect.Y + selectorRect.Height / 2, Color.White);
 
                     int arrowX = selectorRect.X + selectorRect.Width - 14;
                     int arrowY = selectorRect.Y + (selectorRect.Height - 10) / 2;

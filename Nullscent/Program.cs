@@ -54,6 +54,7 @@ namespace Nullscent
                     Rulesets.Mania.Difficulty.ManiaStarSelfTests.RunAll();
                     Beatmap.ManiaScrollSelfTests.RunAll();
                     Core.MenuFlowSelfTests.RunAll();
+                    Core.LibrarySelfTests.RunAll();
                     return;
                 }
                 if (args.Length == 9 && args[0] == "--skin-visual-resize-smoke" && int.TryParse(args[2], out int resizeKeyCount)
@@ -213,6 +214,7 @@ namespace Nullscent
             {
                 Console.WriteLine($"[FATAL] Unhandled Crash: {ex.GetType().Name} - {ex.Message}");
                 Console.WriteLine(ex.StackTrace);
+                Core.ClientNotifications.WriteDiagnostic(Core.NoticeKind.Error, "Cierre inesperado de Nullscent", ex);
 #if DEBUG
                 if (args.Length > 0 && (args[0] == "--skin-tests" || args[0] == "--skin-visual-smoke" || args[0] == "--skin-visual-switch-smoke"
                     || args[0] == "--skin-visual-profile-smoke" || args[0] == "--skin-visual-resize-smoke"

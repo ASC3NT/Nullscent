@@ -127,6 +127,7 @@ namespace Nullscent.Core
             TestGameplaySkipRules();
             TestGameplayClockInterpolation();
             TestRawKeyboardInputAndFrameStall();
+            TestPerformanceMonitor();
             TestScoreStorage();
             Console.WriteLine("[MenuFlowTests] Volume, pointer, song navigation, prelude, Auto and score storage checks passed.");
         }
@@ -418,6 +419,48 @@ namespace Nullscent.Core
                       Skin.SkinAssetResolver.DefaultMaxVramBytes - 1024, 1024, 1024,
                       Skin.SkinAssetResolver.DefaultMaxVramBytes, out _),
                 "skin texture upload exceeding global VRAM budget is rejected cleanly");
+        }
+
+        private static void TestPerformanceMonitor()
+        {
+            var mon = new PerformanceMonitor(windowSize: 100);
+
+            // 99 steady 4.0 ms frames (250 FPS): Update=0.8ms, Draw=2.2ms, Present=1.0ms
+            for (int i = 0; i < 99; i++)
+                mon.CommitFrame(4.0, 0.8, 2.2, 1.0, 0, 0, 0, 240.0);
+
+            var steady = mon.ComputeSnapshot(240.0);
+            Check(steady.SampleCount == 99 && Math.Abs(steady.AverageFrameTimeMs - 4.0) < 0.001 &&
+                  Math.Abs(steady.OnePercentLowFps - 250.0) < 0.01 &&
+                  steady.JitterStdDevMs < 0.0001 && steady.SpikeCount == 0,
+                "steady frames report exact 4ms avg, 250 1% low, zero jitter and zero spikes");
+            Check(Math.Abs(steady.AvgUpdateMs - 0.8) < 0.001 &&
+                  Math.Abs(steady.AvgDrawMs - 2.2) < 0.001 &&
+                  Math.Abs(steady.AvgPresentMs - 1.0) < 0.001,
+                "Update/Draw/Present stage timings are tracked independently");
+
+            // Inject a 35 ms stutter spike accompanied by a Gen2 GC pause
+            mon.CommitFrame(35.0, 1.0, 3.0, 31.0, 1, 0, 1, 240.0);
+            var spiked = mon.ComputeSnapshot(240.0);
+            Check(Math.Abs(spiked.DisplayedFrameTimeMs - 35.0) < 0.01 &&
+                  Math.Abs(spiked.DisplayedFps - (1000.0 / 35.0)) < 0.1,
+                "stutter spike bypasses damping immediately (osu!lazer spike behavior)");
+            Check(spiked.SpikeCount == 1 && spiked.LastSpikeHadGc && spiked.WindowGcGen2 == 1 && spiked.HighlightActive,
+                "spike count, GC correlation, and highlight flag detect the 35ms GC stutter");
+            Check(Math.Abs(spiked.MaxFrameTimeMs - 35.0) < 0.001 && spiked.JitterStdDevMs > 2.5,
+                "max frametime and jitter StdDev reflect the stutter spike");
+
+            // Suspended/debugger pause (> 10s) must be ignored
+            mon.CommitFrame(15000.0, 0, 0, 0, 0, 0, 0, 240.0);
+            var afterSuspend = mon.ComputeSnapshot(240.0);
+            Check(Math.Abs(afterSuspend.MaxFrameTimeMs - 35.0) < 0.001,
+                "suspended pauses > 10s are ignored without corrupting metrics");
+
+            // Ring wrap-around preserves chronological order
+            mon.CommitFrame(5.0, 1.0, 2.0, 2.0, 0, 0, 0, 240.0);
+            Check(Math.Abs(mon.GetChronologicalSample(mon.SampleCount - 1).FrameMs - 5.0) < 0.001 &&
+                  Math.Abs(mon.GetChronologicalSample(mon.SampleCount - 2).FrameMs - 35.0) < 0.001,
+                "ring buffer wrap-around preserves chronological sample ordering");
         }
 
         private static void TestScoreStorage()

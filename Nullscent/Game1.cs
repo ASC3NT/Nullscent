@@ -76,10 +76,9 @@ namespace Nullscent
         private MenuCursor? _menuCursor;
         private RenderTarget2D? _fullscreenRenderTarget;
 
-        // Variables para contador global de FPS (ShowFPS)
-        private int _fpsCounter = 0;
-        private int _currentFps = 0;
-        private readonly Stopwatch _fpsClock = Stopwatch.StartNew();
+        // Monitor de rendimiento real (Update / Draw / Present / Percentiles / GC)
+        private readonly PerformanceMonitor _performanceMonitor = new();
+        private PerformanceOverlay? _performanceOverlay;
         private readonly FramePacing _pacing = new();
         private long _nextRefreshRateCheck;
         private int _monitorRefreshRate = 60;
@@ -425,6 +424,7 @@ namespace Nullscent
             _fadeTexture = new Texture2D(GraphicsDevice, 1, 1);
             _fadeTexture.SetData(new[] { Color.Black });
             _menuCursor = new MenuCursor(GraphicsDevice);
+            _performanceOverlay = new PerformanceOverlay(GraphicsDevice);
             _stateManager!.OnStateChanged += (prev, next) =>
             {
                 _transitionAlpha = 1.0;
@@ -531,6 +531,7 @@ namespace Nullscent
 
         protected override void Update(GameTime gameTime)
         {
+            long updateStartTicks = Stopwatch.GetTimestamp();
             try
             {
                 ApplyPendingWindowSize(gameTime.ElapsedGameTime.TotalSeconds);
@@ -578,6 +579,13 @@ namespace Nullscent
                     keyboardState.IsKeyDown(Keys.O) && _previousKeyboardState.IsKeyUp(Keys.O))
                 {
                     _settingsOverlay?.Toggle();
+                }
+
+                // Toggle telemetría detallada de rendimiento con F11
+                if (IsActive && keyboardState.IsKeyDown(Keys.F11) && _previousKeyboardState.IsKeyUp(Keys.F11))
+                {
+                    if (_settings.ShowFPS)
+                        _performanceOverlay?.ToggleExpanded();
                 }
 
                 // Captura de pantalla con F12
@@ -632,6 +640,10 @@ namespace Nullscent
                 Exit();
                 return;
             }
+            finally
+            {
+                _performanceMonitor.RecordUpdateTicks(Stopwatch.GetTimestamp() - updateStartTicks);
+            }
 
             base.Update(gameTime);
         }
@@ -679,13 +691,7 @@ namespace Nullscent
 
         protected override void Draw(GameTime gameTime)
         {
-            _fpsCounter++;
-            if (_fpsClock.Elapsed.TotalSeconds >= 1)
-            {
-                _currentFps = (int)Math.Round(_fpsCounter / _fpsClock.Elapsed.TotalSeconds);
-                _fpsCounter = 0;
-                _fpsClock.Restart();
-            }
+            long drawStartTicks = Stopwatch.GetTimestamp();
 
             try
             {
@@ -707,15 +713,13 @@ namespace Nullscent
                     _spriteBatch.End();
                 }
 
-                // Dibujar FPS si está activo
-                if (_settings.ShowFPS && _fontRenderer != null && _spriteBatch != null)
+                // Dibujar telemetría de rendimiento (FPS/frametime compacto + panel F11)
+                if (_settings.ShowFPS && _fontRenderer != null && _spriteBatch != null && _performanceOverlay != null)
                 {
-                    _spriteBatch.Begin();
-                    _fontRenderer.SetFontSize(14);
-                    string fpsText = $"{_currentFps} FPS";
-                    var textSize = _fontRenderer.MeasureText(fpsText, 1.0f);
-                    _fontRenderer.DrawText(fpsText, new Vector2(WindowWidth - textSize.X - 10, WindowHeight - textSize.Y - 10), Color.LimeGreen, 1.0f);
-                    _spriteBatch.End();
+                    double targetFps = _frameLimit > 0 ? _frameLimit : Math.Max(60, _monitorRefreshRate);
+                    bool allowHover = _stateManager?.CurrentScreen is not ManiaGameplayScreen || SettingsOwnInput;
+                    _performanceOverlay.Draw(_spriteBatch, _fontRenderer, _performanceMonitor, targetFps,
+                        WindowWidth, WindowHeight, GetUiMouseState().Position, allowHover);
                 }
 
                 // Dibujar volumen si está activo el overlay
@@ -778,6 +782,11 @@ namespace Nullscent
                 return;
             }
 
+            finally
+            {
+                _performanceMonitor.RecordDrawTicks(Stopwatch.GetTimestamp() - drawStartTicks);
+            }
+
             if (_takeScreenshotRequested)
             {
                 ScreenshotHelper.TakeScreenshot(GraphicsDevice, _settings.CompressScreenshots,
@@ -787,6 +796,14 @@ namespace Nullscent
             }
 
             base.Draw(gameTime);
+        }
+
+        protected override void EndDraw()
+        {
+            long presentStartTicks = Stopwatch.GetTimestamp();
+            base.EndDraw();
+            double targetFps = _frameLimit > 0 ? _frameLimit : Math.Max(60, _monitorRefreshRate);
+            _performanceMonitor.RecordPresentTicks(Stopwatch.GetTimestamp() - presentStartTicks, targetFps);
         }
 
         private RenderTarget2D? GetFullscreenRenderTarget()
@@ -937,6 +954,7 @@ namespace Nullscent
                 _hitSoundPlayer?.Dispose();
                 _fullscreenRenderTarget?.Dispose();
                 _menuCursor?.Dispose();
+                _performanceOverlay?.Dispose();
                 _fadeTexture?.Dispose();
                 _skinManager?.Dispose();
                 _spriteBatch?.Dispose();

@@ -1,42 +1,44 @@
 #nullable enable
 
-using System;
+using Nullscent.Config;
 
 namespace Nullscent.Rulesets.Mania.Judgements
 {
     /// <summary>
-    /// Tail hit windows for Long Notes in ScoreV2 mode.
-    /// 
-    /// ScoreV2 uses 1.5x longer windows for LN tails to allow more leniency
-    /// when releasing hold keys. This is to balance the difficulty of holding.
-    /// 
-    /// Formula: tail_window = base_window × 1.5
+    /// Tail hit windows for Long Notes (1.5x release lenience, matching osu!stable and osu!lazer TailNote).
+    /// Inherits the active ruleset (Stable/Lazer), OD, speed multiplier (DT/HT), and difficulty multiplier (HR/EZ).
     /// </summary>
     public class TailHitWindows : ManiaHitWindows
     {
-        private const double TAIL_MULTIPLIER = 1.5;
+        public const double TAIL_MULTIPLIER = 1.5;
 
-        public TailHitWindows(double overallDifficulty, bool isForCurrentRuleset = true)
-            : base(overallDifficulty, isForCurrentRuleset)
+        public TailHitWindows(double overallDifficulty, bool isForCurrentRuleset = true,
+            ManiaGameplayRuleset ruleset = ManiaGameplayRuleset.Stable,
+            double speedMultiplier = 1.0, double difficultyMultiplier = 1.0)
+            : base(overallDifficulty, isForCurrentRuleset, ruleset, speedMultiplier, difficultyMultiplier)
         {
-            // Multiply all windows in the protected dictionary by 1.5
+            ApplyTailMultiplier();
+        }
+
+        public TailHitWindows(ManiaHitWindows baseWindows)
+            : base(baseWindows.OverallDifficulty, baseWindows.IsForCurrentRuleset, baseWindows.Ruleset,
+                baseWindows.SpeedMultiplier, baseWindows.DifficultyMultiplier)
+        {
+            ApplyTailMultiplier();
+        }
+
+        private void ApplyTailMultiplier()
+        {
             var keys = new[] { HitResult.Perfect, HitResult.Great, HitResult.Good, HitResult.Ok, HitResult.Meh, HitResult.Miss };
             foreach (var key in keys)
             {
                 if (_windows.ContainsKey(key))
-                {
-                    _windows[key] = _windows[key] * TAIL_MULTIPLIER;
-                }
+                    _windows[key] *= TAIL_MULTIPLIER;
             }
         }
 
-        /// <summary>
-        /// Judge tail hit with 1.5× multiplied windows.
-        /// Uses truncated integer timing for osu!mania compatibility.
-        /// </summary>
-        public HitResult JudgeTail(int timeOffsetMs)
-        {
-            return JudgeHit(timeOffsetMs);
-        }
+        public HitResult JudgeTail(double timeOffsetMs) => JudgeHit(timeOffsetMs);
+
+        public HitResult JudgeTail(int timeOffsetMs) => JudgeHit(timeOffsetMs);
     }
 }

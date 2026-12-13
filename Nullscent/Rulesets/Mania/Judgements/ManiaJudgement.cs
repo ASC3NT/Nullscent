@@ -2,6 +2,7 @@
 
 using System;
 using System.Collections.Generic;
+using Nullscent.Config;
 
 namespace Nullscent.Rulesets.Mania.Judgements
 {
@@ -62,14 +63,31 @@ namespace Nullscent.Rulesets.Mania.Judgements
         /// Returns the accuracy weight for each judgement.
         /// Used in accuracy calculation: sum(judgement_weights) / (total_objects * 100%)
         /// </summary>
-        public virtual double AccuracyWeightFor(HitResult result)
+        public virtual double AccuracyWeightFor(HitResult result) =>
+            AccuracyWeightFor(result, ManiaGameplayRuleset.Lazer);
+
+        public virtual double AccuracyWeightFor(HitResult result, ManiaGameplayRuleset ruleset)
         {
+            if (ruleset == ManiaGameplayRuleset.Stable)
+            {
+                return result switch
+                {
+                    HitResult.Perfect => 300.0 / 300.0, // 100.0%
+                    HitResult.Great => 300.0 / 300.0,   // 100.0%
+                    HitResult.Good => 200.0 / 300.0,    // ~66.67%
+                    HitResult.Ok => 100.0 / 300.0,      // ~33.33%
+                    HitResult.Meh => 50.0 / 300.0,      // ~16.67%
+                    HitResult.Miss => 0.0,
+                    _ => 0.0
+                };
+            }
+
             return result switch
             {
                 HitResult.Perfect => 305.0 / 305.0, // 100.0%
                 HitResult.Great => 300.0 / 305.0,   // ~98.36%
                 HitResult.Good => 200.0 / 305.0,    // ~65.57%
-                HitResult.Ok => 100.0 / 305.0,     // ~32.79%
+                HitResult.Ok => 100.0 / 305.0,      // ~32.79%
                 HitResult.Meh => 50.0 / 305.0,      // ~16.39%
                 HitResult.Miss => 0.0,
                 _ => 0.0
@@ -143,38 +161,63 @@ namespace Nullscent.Rulesets.Mania.Judgements
         private readonly double _overallDifficulty;
         private readonly bool _isForCurrentRuleset;
 
-        /// <summary>
-        /// Creates hit windows for osu!mania.
-        /// </summary>
-        /// <param name="overallDifficulty">OD value (0-10)</param>
-        /// <param name="isForCurrentRuleset">True for mania-specific, false for converts</param>
-        public ManiaHitWindows(double overallDifficulty, bool isForCurrentRuleset = true)
-        {
-            _overallDifficulty = overallDifficulty;
-            _isForCurrentRuleset = isForCurrentRuleset;
+        public ManiaGameplayRuleset Ruleset { get; }
+        public double OverallDifficulty => _overallDifficulty;
+        public bool IsForCurrentRuleset => _isForCurrentRuleset;
+        public double SpeedMultiplier { get; }
+        public double DifficultyMultiplier { get; }
 
-            if (isForCurrentRuleset)
+        /// <summary>
+        /// Creates hit windows for osu!mania matching osu!stable (Classic) or osu!lazer.
+        /// Mirrors osu!lazer's ManiaHitWindows (Floor(range * speed / difficulty) + 0.5).
+        /// </summary>
+        public ManiaHitWindows(double overallDifficulty, bool isForCurrentRuleset = true,
+            ManiaGameplayRuleset ruleset = ManiaGameplayRuleset.Stable,
+            double speedMultiplier = 1.0, double difficultyMultiplier = 1.0)
+        {
+            _overallDifficulty = Math.Clamp(double.IsFinite(overallDifficulty) ? overallDifficulty : 5.0, 0.0, 10.0);
+            _isForCurrentRuleset = isForCurrentRuleset;
+            Ruleset = ruleset;
+            SpeedMultiplier = double.IsFinite(speedMultiplier) && speedMultiplier > 0 ? speedMultiplier : 1.0;
+            DifficultyMultiplier = double.IsFinite(difficultyMultiplier) && difficultyMultiplier > 0 ? difficultyMultiplier : 1.0;
+
+            double totalMultiplier = SpeedMultiplier / DifficultyMultiplier;
+
+            if (ruleset == ManiaGameplayRuleset.Stable)
             {
-                // Standard mania hit windows
-                _windows[HitResult.Perfect] = 16.0;
-                _windows[HitResult.Great] = Math.Max(0, 64.0 - 3.0 * overallDifficulty);
-                _windows[HitResult.Good] = Math.Max(0, 97.0 - 3.0 * overallDifficulty);
-                _windows[HitResult.Ok] = Math.Max(0, 127.0 - 3.0 * overallDifficulty);
-                _windows[HitResult.Meh] = Math.Max(0, 151.0 - 3.0 * overallDifficulty);
-                _windows[HitResult.Miss] = Math.Max(0, 188.0 - 3.0 * overallDifficulty);
+                if (isForCurrentRuleset)
+                {
+                    _windows[HitResult.Perfect] = Math.Floor(16.0 * totalMultiplier) + 0.5;
+                    _windows[HitResult.Great] = Math.Floor((64.0 - 3.0 * _overallDifficulty) * totalMultiplier) + 0.5;
+                    _windows[HitResult.Good] = Math.Floor((97.0 - 3.0 * _overallDifficulty) * totalMultiplier) + 0.5;
+                    _windows[HitResult.Ok] = Math.Floor((127.0 - 3.0 * _overallDifficulty) * totalMultiplier) + 0.5;
+                    _windows[HitResult.Meh] = Math.Floor((151.0 - 3.0 * _overallDifficulty) * totalMultiplier) + 0.5;
+                    _windows[HitResult.Miss] = Math.Floor((188.0 - 3.0 * _overallDifficulty) * totalMultiplier) + 0.5;
+                }
+                else
+                {
+                    _windows[HitResult.Perfect] = Math.Floor(16.0 * totalMultiplier) + 0.5;
+                    _windows[HitResult.Great] = Math.Floor((Math.Round(_overallDifficulty) > 4 ? 34.0 : 47.0) * totalMultiplier) + 0.5;
+                    _windows[HitResult.Good] = Math.Floor((Math.Round(_overallDifficulty) > 4 ? 67.0 : 77.0) * totalMultiplier) + 0.5;
+                    _windows[HitResult.Ok] = Math.Floor(97.0 * totalMultiplier) + 0.5;
+                    _windows[HitResult.Meh] = Math.Floor(121.0 * totalMultiplier) + 0.5;
+                    _windows[HitResult.Miss] = Math.Floor(158.0 * totalMultiplier) + 0.5;
+                }
             }
             else
             {
-                // Convert hit windows (osu!standard → mania)
-                _windows[HitResult.Perfect] = 16.0;
-                _windows[HitResult.Great] = overallDifficulty > 4 ? 34.0 : 47.0;
-                _windows[HitResult.Good] = overallDifficulty > 4 ? 67.0 : 77.0;
-                _windows[HitResult.Ok] = 97.0;
-                _windows[HitResult.Meh] = 121.0;
-                _windows[HitResult.Miss] = 158.0;
+                double perfectBase = _overallDifficulty <= 5.0
+                    ? 22.4 - 0.6 * _overallDifficulty
+                    : 24.9 - 1.1 * _overallDifficulty;
+                _windows[HitResult.Perfect] = Math.Floor(perfectBase * totalMultiplier) + 0.5;
+                _windows[HitResult.Great] = Math.Floor((64.0 - 3.0 * _overallDifficulty) * totalMultiplier) + 0.5;
+                _windows[HitResult.Good] = Math.Floor((97.0 - 3.0 * _overallDifficulty) * totalMultiplier) + 0.5;
+                _windows[HitResult.Ok] = Math.Floor((127.0 - 3.0 * _overallDifficulty) * totalMultiplier) + 0.5;
+                _windows[HitResult.Meh] = Math.Floor((151.0 - 3.0 * _overallDifficulty) * totalMultiplier) + 0.5;
+                _windows[HitResult.Miss] = Math.Floor((188.0 - 3.0 * _overallDifficulty) * totalMultiplier) + 0.5;
             }
 
-            Console.WriteLine($"[ManiaHitWindows] OD={overallDifficulty:F1}, IsManiaSpecific={isForCurrentRuleset}");
+            Console.WriteLine($"[ManiaHitWindows] Ruleset={ruleset}, OD={_overallDifficulty:F1}, Speed={SpeedMultiplier:F2}x, DiffMult={DifficultyMultiplier:F2}x");
             Console.WriteLine($"  PERFECT: ±{_windows[HitResult.Perfect]:F1}ms");
             Console.WriteLine($"  GREAT:   ±{_windows[HitResult.Great]:F1}ms");
             Console.WriteLine($"  GOOD:    ±{_windows[HitResult.Good]:F1}ms");
@@ -351,22 +394,10 @@ namespace Nullscent.Rulesets.Mania.Judgements
     /// </summary>
     public class ScoreV2HitWindows : ManiaHitWindows
     {
-        public ScoreV2HitWindows(double overallDifficulty, bool isForCurrentRuleset = true)
-            : base(overallDifficulty, isForCurrentRuleset)
+        public ScoreV2HitWindows(double overallDifficulty, bool isForCurrentRuleset = true,
+            double speedMultiplier = 1.0, double difficultyMultiplier = 1.0)
+            : base(overallDifficulty, isForCurrentRuleset, ManiaGameplayRuleset.Lazer, speedMultiplier, difficultyMultiplier)
         {
-            // Override PERFECT window with ScoreV2 formula
-            double perfectWindow;
-            if (overallDifficulty <= 5.0)
-            {
-                perfectWindow = 22.4 - 0.6 * overallDifficulty;
-            }
-            else
-            {
-                perfectWindow = 24.9 - 1.1 * overallDifficulty;
-            }
-
-            _windows[HitResult.Perfect] = perfectWindow;
-            Console.WriteLine($"[ScoreV2] PERFECT window adjusted to: ±{perfectWindow:F1}ms");
         }
     }
 }

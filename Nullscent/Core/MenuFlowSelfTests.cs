@@ -123,6 +123,7 @@ namespace Nullscent.Core
                 "judgement sprite keeps the native burst transform and fade");
 
             TestSkinPathResolution();
+            TestGameplayRulesets();
             TestScoreStorage();
             Console.WriteLine("[MenuFlowTests] Volume, pointer, song navigation, prelude, Auto and score storage checks passed.");
         }
@@ -151,6 +152,70 @@ namespace Nullscent.Core
             {
                 Directory.Delete(root, recursive: true);
             }
+        }
+
+        private static void TestGameplayRulesets()
+        {
+            Check(new GameSettings().GameplayRuleset == ManiaGameplayRuleset.Stable,
+                "osu!stable must be the default gameplay ruleset");
+
+            // OD hit windows: Stable uses fixed 16.5ms MAX; Lazer uses OD-scaled MAX (Floor(range) + 0.5)
+            var stableOd5 = new Rulesets.Mania.Judgements.ManiaHitWindows(5, true, ManiaGameplayRuleset.Stable);
+            var lazerOd5 = new Rulesets.Mania.Judgements.ManiaHitWindows(5, true, ManiaGameplayRuleset.Lazer);
+            Check(Math.Abs(stableOd5.WindowFor(Rulesets.Mania.Judgements.HitResult.Perfect) - 16.5) < 0.001,
+                "Stable OD5 MAX window is 16.5ms");
+            Check(Math.Abs(lazerOd5.WindowFor(Rulesets.Mania.Judgements.HitResult.Perfect) - 19.5) < 0.001,
+                "Lazer OD5 MAX window is 19.5ms");
+            Check(Math.Abs(stableOd5.WindowFor(Rulesets.Mania.Judgements.HitResult.Great) - 49.5) < 0.001,
+                "Stable OD5 Great window is 49.5ms");
+
+            // DT (1.5x) scales song-time windows so real-time windows stay constant; HR (1.4x) tightens even at OD10
+            var stableDt = new Rulesets.Mania.Judgements.ManiaHitWindows(8, true, ManiaGameplayRuleset.Stable, speedMultiplier: 1.5);
+            Check(Math.Abs(stableDt.WindowFor(Rulesets.Mania.Judgements.HitResult.Perfect) - 24.5) < 0.001,
+                "DT multiplies MAX window by 1.5x in chart time");
+            var lazerOd10 = new Rulesets.Mania.Judgements.ManiaHitWindows(10, true, ManiaGameplayRuleset.Lazer);
+            var lazerOd10Hr = new Rulesets.Mania.Judgements.ManiaHitWindows(10, true, ManiaGameplayRuleset.Lazer, difficultyMultiplier: 1.4);
+            Check(lazerOd10Hr.WindowFor(Rulesets.Mania.Judgements.HitResult.Perfect) < lazerOd10.WindowFor(Rulesets.Mania.Judgements.HitResult.Perfect),
+                "HR tightens windows even on OD10 charts");
+
+            // LN behavior: Stable drops immediately on early release; Lazer caps recovered tail to Meh
+            var stableLn = new LongNote(1000, 1500, 0, 8);
+            var stableWin = new Rulesets.Mania.Judgements.ManiaHitWindows(8, true, ManiaGameplayRuleset.Stable);
+            Check(stableLn.TryJudgeHead(1000, stableWin), "Stable LN head hit");
+            stableLn.UpdateHold(1200, isKeyHeld: false, ManiaGameplayRuleset.Stable);
+            Check(stableLn.TailJudged && stableLn.TailResult == Rulesets.Mania.Judgements.HitResult.Miss,
+                "Stable early LN release immediately misses tail");
+
+            var lazerLn = new LongNote(1000, 1500, 0, 8);
+            var lazerWin = new Rulesets.Mania.Judgements.ManiaHitWindows(8, true, ManiaGameplayRuleset.Lazer);
+            Check(lazerLn.TryJudgeHead(1000, lazerWin), "Lazer LN head hit");
+            lazerLn.UpdateHold(1200, isKeyHeld: false, ManiaGameplayRuleset.Lazer);
+            Check(!lazerLn.TailJudged && lazerLn.IsBroken, "Lazer early LN release breaks hold without immediate tail miss");
+            lazerLn.TryJudgeTail(1500, lazerWin);
+            Check(lazerLn.TailJudged && lazerLn.TailResult == Rulesets.Mania.Judgements.HitResult.Meh,
+                "Lazer broken LN tail is capped to Meh (50)");
+
+            // HP drain scales with HPDrainRate (matching osu!lazer ManiaHealthProcessor)
+            var hp0 = new Rulesets.Mania.Scoring.ManiaScoreProcessor(10, 0, 0, true, new(), true, ManiaGameplayRuleset.Stable);
+            var hp8 = new Rulesets.Mania.Scoring.ManiaScoreProcessor(10, 0, 8, true, new(), true, ManiaGameplayRuleset.Stable);
+            hp0.ApplyResult(Rulesets.Mania.Judgements.HitResult.Miss);
+            hp8.ApplyResult(Rulesets.Mania.Judgements.HitResult.Miss);
+            Check(hp8.Health < hp0.Health && Math.Abs((1.0 - hp8.Health) - 0.0675) < 0.0001,
+                "HP8 note miss drains 6.75%, more than HP0 (0.75%)");
+
+            // Accuracy & Rank: all Great gives 100% in Stable and 98.36% + SS in Lazer; Ok/Meh keep combo
+            var stableScore = new Rulesets.Mania.Scoring.ManiaScoreProcessor(2, 0, 5, false, new(), true, ManiaGameplayRuleset.Stable);
+            var lazerScore = new Rulesets.Mania.Scoring.ManiaScoreProcessor(2, 0, 5, false, new(), true, ManiaGameplayRuleset.Lazer);
+            stableScore.ApplyResult(Rulesets.Mania.Judgements.HitResult.Great);
+            lazerScore.ApplyResult(Rulesets.Mania.Judgements.HitResult.Great);
+            Check(Math.Abs(stableScore.AccuracyPercent - 100.0) < 0.001 && stableScore.Rank == Rulesets.Mania.Scoring.ScoreRank.X,
+                "Stable Great counts as 100% accuracy and SS");
+            Check(Math.Abs(lazerScore.AccuracyPercent - (300.0 / 305.0 * 100.0)) < 0.01 && lazerScore.Rank == Rulesets.Mania.Scoring.ScoreRank.X,
+                "Lazer Great counts as 300/305 accuracy and still awards SS");
+            stableScore.ApplyResult(Rulesets.Mania.Judgements.HitResult.Meh);
+            Check(stableScore.Combo == 2, "Meh preserves combo in osu!mania");
+            stableScore.ApplyResult(Rulesets.Mania.Judgements.HitResult.Miss);
+            Check(stableScore.Combo == 0 && !stableScore.HasFailed, "Miss breaks combo and Practice mode does not fail");
         }
 
         private static void TestScoreStorage()

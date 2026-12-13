@@ -19,6 +19,12 @@ namespace Nullscent.Config
         Legacy
     }
 
+    public enum ManiaGameplayRuleset
+    {
+        Stable,
+        Lazer
+    }
+
     /// <summary>
     /// Configuración global del juego.
     /// Almacena preferencias del usuario, rutas, ajustes de audio/video/gameplay.
@@ -131,6 +137,12 @@ namespace Nullscent.Config
         /// False = modo práctica (no puedes morir).
         /// </summary>
         public bool HealthDrainEnabled { get; set; } = false;
+
+        /// <summary>
+        /// Reglas de gameplay de osu!mania (ventanas de OD, HP, precisión, LN y combo).
+        /// Default: Stable (osu!stable Classic).
+        /// </summary>
+        public ManiaGameplayRuleset GameplayRuleset { get; set; } = ManiaGameplayRuleset.Stable;
 
         // === VIDEO ===
 
@@ -409,6 +421,8 @@ namespace Nullscent.Config
                 LegacySkinCompatibilityMode = Nullscent.Skin.LegacySkinCompatibilityMode.Stable;
             if (!Enum.IsDefined(HitErrorBarStyle))
                 HitErrorBarStyle = HitErrorBarStyle.Lazer;
+            if (!Enum.IsDefined(GameplayRuleset))
+                GameplayRuleset = ManiaGameplayRuleset.Stable;
             ScoreMeterScale = float.IsFinite(ScoreMeterScale) ? Math.Clamp(ScoreMeterScale, 0.5f, 2f) : 1f;
         }
 
@@ -431,6 +445,7 @@ namespace Nullscent.Config
             LegacySkinCompatibilityMode = defaults.LegacySkinCompatibilityMode;
             DownScroll = defaults.DownScroll;
             HealthDrainEnabled = defaults.HealthDrainEnabled;
+            GameplayRuleset = defaults.GameplayRuleset;
             WindowWidth = defaults.WindowWidth;
             WindowHeight = defaults.WindowHeight;
             Fullscreen = defaults.Fullscreen;

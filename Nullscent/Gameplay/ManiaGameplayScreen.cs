@@ -60,6 +60,7 @@ namespace Nullscent.Gameplay
         private bool _isPaused;
         private bool _settingsSuspended;
         private double _firstNoteTime;
+        private double _lastObjectEndTime;
         private double[] _noteStartTimes = Array.Empty<double>();
         private SkipWindow? _activeSkipWindow;
         private double _skipFade;
@@ -73,7 +74,8 @@ namespace Nullscent.Gameplay
         private bool _wasEscapePressed;
         private KeyboardState _previousLaneKeyboard;
         private double _currentTime;
-        private double? _endDelayTimer;
+        private double? _outroElapsedMs;
+        private float _outroInitialMusicVolume = 1f;
         private string? _scrollNotificationText;
         private double _scrollNotificationTimer;
         private bool _isCleanedUp;
@@ -180,6 +182,9 @@ namespace Nullscent.Gameplay
 
             // Poblar las columnas con las notas del mapa
             _noteStartTimes = _maniaBeatmap.HitObjects.Select(h => h.StartTime).OrderBy(t => t).ToArray();
+            _lastObjectEndTime = _maniaBeatmap.HitObjects.Count > 0
+                ? _maniaBeatmap.HitObjects.Max(h => h is Rulesets.Mania.Objects.HoldNote hold ? Math.Max(hold.StartTime, hold.EndTime) : h.StartTime)
+                : 0.0;
             foreach (var hitObject in _maniaBeatmap.HitObjects)
             {
                 _playfield.AddHitObject(hitObject);
@@ -483,22 +488,40 @@ namespace Nullscent.Gameplay
                 HandleFail();
             }
 
-            // Evaluar condición de fin de nivel: audio terminado y todas las notas juzgadas
-            bool allObjectsJudged = _scoreProcessor.TotalJudgements >= _scoreProcessor.TotalHitObjects;
+            // Evaluar condición de fin de nivel basada en el mapeo (como osu!stable y osu!lazer),
+            // sin esperar audio restante sin notas después de la última nota/cola.
             bool audioFinished = !_audioEngine.IsPlaying && _currentTime >= _audioEngine.LengthMs - 300;
+            bool mapCompleted = GameplayCompletionRules.ShouldComplete(
+                _scoreProcessor.TotalJudgements, _scoreProcessor.TotalHitObjects,
+                _currentTime, _lastObjectEndTime, audioFinished);
 
-            if (audioFinished && allObjectsJudged && !_isPaused && _scoreProcessor.TotalHitObjects > 0)
+            if (mapCompleted && !_isPaused && !_isFailed)
             {
-                if (_endDelayTimer == null)
+                if (_outroElapsedMs == null)
                 {
-                    _endDelayTimer = 1500.0; // 1.5 segundos de retraso tras la última nota
+                    _outroElapsedMs = 0.0;
+                    _outroInitialMusicVolume = _audioEngine.StreamVolume;
                 }
                 else
                 {
-                    _endDelayTimer -= gameTime.ElapsedGameTime.TotalMilliseconds;
-                    if (_endDelayTimer <= 0)
+                    // Permitir saltar el tiempo de gracia con Space tras 250ms para pasar directo al fade-out
+                    if (_outroElapsedMs.Value >= 250.0 && _outroElapsedMs.Value < GameplayCompletionRules.GraceDelayMs &&
+                        keyboardState.IsKeyDown(Keys.Space) && !_previousKeyboardState.IsKeyDown(Keys.Space))
+                    {
+                        _outroElapsedMs = GameplayCompletionRules.GraceDelayMs;
+                    }
+
+                    _outroElapsedMs += gameTime.ElapsedGameTime.TotalMilliseconds;
+                    double fade = GameplayCompletionRules.ComputeOutroFade(_outroElapsedMs.Value);
+                    if (fade > 0.0)
+                    {
+                        _audioEngine.StreamVolume = Math.Max(0f, _outroInitialMusicVolume * (1f - (float)fade));
+                    }
+
+                    if (_outroElapsedMs.Value >= GameplayCompletionRules.TotalOutroMs)
                     {
                         TransitionToResults();
+                        return;
                     }
                 }
             }
@@ -644,6 +667,19 @@ namespace Nullscent.Gameplay
             if (_isFailed && _failOverlay != null)
             {
                 _failOverlay.Draw(gameTime);
+            }
+
+            if (_outroElapsedMs is { } outroMs && _whitePixel != null)
+            {
+                double fade = GameplayCompletionRules.ComputeOutroFade(outroMs);
+                if (fade > 0.001)
+                {
+                    byte a = (byte)Math.Clamp((int)Math.Round(fade * 255.0), 0, 255);
+                    _spriteBatch.Begin(SpriteSortMode.Deferred, BlendState.NonPremultiplied);
+                    _spriteBatch.Draw(_whitePixel, new Rectangle(0, 0, _game.WindowWidth, _game.WindowHeight),
+                        new Color((byte)12, (byte)12, (byte)18, a));
+                    _spriteBatch.End();
+                }
             }
         }
 

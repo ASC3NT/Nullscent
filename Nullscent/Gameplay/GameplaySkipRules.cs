@@ -87,4 +87,34 @@ namespace Nullscent.Gameplay
             return low < sortedStarts.Count ? sortedStarts[low] : double.PositiveInfinity;
         }
     }
+
+    /// <summary>
+    /// Determines beatmap completion timing based on mapped hit objects (not trailing audio length),
+    /// matching osu!lazer's ScoreProcessor.HasCompleted + RESULTS_DISPLAY_DELAY (1000 ms) plus a smooth fade-out.
+    /// </summary>
+    internal static class GameplayCompletionRules
+    {
+        public const double GraceDelayMs = 1000.0;
+        public const double FadeOutDurationMs = 550.0;
+        public const double TotalOutroMs = GraceDelayMs + FadeOutDurationMs;
+
+        public static bool ShouldComplete(
+            int totalJudgements,
+            int totalHitObjects,
+            double currentTime,
+            double lastObjectEndTime,
+            bool audioFinished)
+        {
+            if (totalHitObjects <= 0) return false;
+            if (totalJudgements < totalHitObjects) return false;
+            return currentTime >= lastObjectEndTime || audioFinished;
+        }
+
+        public static double ComputeOutroFade(double elapsedSinceCompletionMs)
+        {
+            if (elapsedSinceCompletionMs <= GraceDelayMs) return 0.0;
+            double t = Math.Clamp((elapsedSinceCompletionMs - GraceDelayMs) / FadeOutDurationMs, 0.0, 1.0);
+            return t * t * (3.0 - 2.0 * t); // smoothstep
+        }
+    }
 }

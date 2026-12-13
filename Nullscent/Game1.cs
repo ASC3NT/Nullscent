@@ -64,6 +64,7 @@ namespace Nullscent
         private int _lastValidWidth;
         private int _lastValidHeight;
         private bool _lastValidFullscreen;
+        private WindowDisplayMode _lastValidDisplayMode;
         private System.Drawing.Size _windowChrome;
         private bool _applyingDisplayMode;
         private Point? _pendingWindowSize;
@@ -273,7 +274,7 @@ namespace Nullscent
             get
             {
                 var presentation = GraphicsDevice.PresentationParameters;
-                return _graphics.IsFullScreen && _lastValidWidth > 0 && _lastValidHeight > 0
+                return _graphics.IsFullScreen && !_graphics.HardwareModeSwitch && _lastValidWidth > 0 && _lastValidHeight > 0
                     ? new Point(Math.Min(presentation.BackBufferWidth, _lastValidWidth),
                         Math.Min(presentation.BackBufferHeight, _lastValidHeight))
                     : new Point(presentation.BackBufferWidth, presentation.BackBufferHeight);
@@ -312,11 +313,12 @@ namespace Nullscent
             _settings.Validate();
             if (System.Windows.Forms.Control.FromHandle(Window.Handle) is System.Windows.Forms.Form form)
                 _windowChrome = form.Size - form.ClientSize;
-            SetDisplayParameters(_settings.WindowWidth, _settings.WindowHeight, _settings.Fullscreen);
+            var initialMode = _settings.EffectiveDisplayMode;
+            SetDisplayParameters(_settings.WindowWidth, _settings.WindowHeight, initialMode);
             _lastValidWidth = _settings.WindowWidth;
             _lastValidHeight = _settings.WindowHeight;
-            _lastValidFullscreen = _settings.Fullscreen;
-            _graphics.HardwareModeSwitch = false;
+            _lastValidDisplayMode = initialMode;
+            _lastValidFullscreen = initialMode != WindowDisplayMode.Windowed;
             _graphics.SynchronizeWithVerticalRetrace = FramePacing.UsesVSync(_settings.EffectiveFrameLimiter);
 
             IsFixedTimeStep = false;
@@ -825,11 +827,20 @@ namespace Nullscent
             return _fullscreenRenderTarget;
         }
 
-        public void ApplyResolution(int width, int height, bool fullscreen) =>
-            ApplyResolutionCore(width, height, fullscreen);
-
-        private void SetDisplayParameters(int width, int height, bool fullscreen)
+        public void ApplyResolution(int width, int height, bool fullscreen)
         {
+            WindowDisplayMode mode = fullscreen
+                ? (_settings.DisplayMode == WindowDisplayMode.Borderless ? WindowDisplayMode.Borderless : WindowDisplayMode.ExclusiveFullscreen)
+                : WindowDisplayMode.Windowed;
+            ApplyDisplayMode(width, height, mode);
+        }
+
+        public void ApplyDisplayMode(int width, int height, WindowDisplayMode mode) =>
+            ApplyResolutionCore(width, height, mode);
+
+        private void SetDisplayParameters(int width, int height, WindowDisplayMode mode)
+        {
+            bool fullscreen = mode != WindowDisplayMode.Windowed;
             if (!fullscreen && System.Windows.Forms.Control.FromHandle(Window.Handle) is System.Windows.Forms.Form form)
             {
                 // A decorated window cannot use the whole desktop as its client area.
@@ -840,56 +851,77 @@ namespace Nullscent
                 height = Math.Min(height, Math.Max(1, work.Height - chrome.Height));
             }
 
+            _graphics.HardwareModeSwitch = mode == WindowDisplayMode.ExclusiveFullscreen;
             _graphics.PreferredBackBufferWidth = width;
             _graphics.PreferredBackBufferHeight = height;
             _graphics.IsFullScreen = fullscreen;
         }
 
-        private void ApplyResolutionCore(int width, int height, bool fullscreen)
+        private void ApplyResolutionCore(int width, int height, WindowDisplayMode mode)
         {
             _pendingWindowSize = null;
-            if (width == _lastValidWidth && height == _lastValidHeight && fullscreen == _lastValidFullscreen)
+            if (width == _lastValidWidth && height == _lastValidHeight && mode == _lastValidDisplayMode)
                 return;
 
             try
             {
                 // 1. Intentar aplicar el cambio a nivel de hardware gráfico
-                SetDisplayParameters(width, height, fullscreen);
+                SetDisplayParameters(width, height, mode);
                 ApplyGraphicsChanges();
 
                 // 2. Si tiene éxito, registrar nuevo estado de rollback y guardar de forma persistente
                 _lastValidWidth = width;
                 _lastValidHeight = height;
-                _lastValidFullscreen = fullscreen;
+                _lastValidDisplayMode = mode;
+                _lastValidFullscreen = mode != WindowDisplayMode.Windowed;
                 _nextRefreshRateCheck = 0;
 
                 _settings.WindowWidth = width;
                 _settings.WindowHeight = height;
-                _settings.Fullscreen = fullscreen;
+                _settings.DisplayMode = mode;
+                _settings.Fullscreen = _lastValidFullscreen;
                 _settings.Save();
 
-                Console.WriteLine($"[Game1] Resolution applied: {WindowWidth}x{WindowHeight} (requested {width}x{height}, fullscreen: {fullscreen})");
+                Console.WriteLine($"[Game1] Display applied: {WindowWidth}x{WindowHeight} (requested {width}x{height}, mode: {mode}, hardwareModeSwitch: {_graphics.HardwareModeSwitch})");
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[Game1] ERROR Gráfico al aplicar resolución ({width}x{height} Fullscreen={fullscreen}): {ex.Message}. Aplicando rollback...");
+                Console.WriteLine($"[Game1] ERROR Gráfico al aplicar resolución ({width}x{height} Mode={mode}): {ex.Message}.");
 
-                // 3. Rollback de hardware al último modo seguro (No sobrescribe settings.json en disco para preservar el deseo del usuario)
+                // Si ExclusiveFullscreen fue rechazado por el monitor/driver, degradar suavemente a Borderless antes de rollback
+                if (mode == WindowDisplayMode.ExclusiveFullscreen)
+                {
+                    try
+                    {
+                        SetDisplayParameters(width, height, WindowDisplayMode.Borderless);
+                        ApplyGraphicsChanges();
+                        _lastValidWidth = width;
+                        _lastValidHeight = height;
+                        _lastValidDisplayMode = WindowDisplayMode.Borderless;
+                        _lastValidFullscreen = true;
+                        _settings.WindowWidth = width;
+                        _settings.WindowHeight = height;
+                        _settings.DisplayMode = WindowDisplayMode.Borderless;
+                        _settings.Fullscreen = true;
+                        _settings.Save();
+                        Notify("Fullscreen exclusivo no soportado en esta resolución; usando Borderless.", NoticeKind.Warning);
+                        return;
+                    }
+                    catch { }
+                }
+
+                // 3. Rollback de hardware al último modo seguro
                 try
                 {
-                    SetDisplayParameters(_lastValidWidth, _lastValidHeight, _lastValidFullscreen);
+                    SetDisplayParameters(_lastValidWidth, _lastValidHeight, _lastValidDisplayMode);
                     ApplyGraphicsChanges();
                 }
                 catch (Exception rollbackEx)
                 {
                     Console.WriteLine($"[Game1] Fallback crítico de hardware fallido: {rollbackEx.Message}. Forzando modo ventana.");
-                    
-                    // Fallback final a ventana segura de emergencia
                     try
                     {
-                        _graphics.IsFullScreen = false;
-                        _graphics.PreferredBackBufferWidth = 1280;
-                        _graphics.PreferredBackBufferHeight = 720;
+                        SetDisplayParameters(1280, 720, WindowDisplayMode.Windowed);
                         ApplyGraphicsChanges();
                     }
                     catch { }
@@ -899,7 +931,10 @@ namespace Nullscent
 
         public void ToggleFullscreen()
         {
-            ApplyResolution(_settings.WindowWidth, _settings.WindowHeight, !_settings.Fullscreen);
+            WindowDisplayMode next = _settings.EffectiveDisplayMode == WindowDisplayMode.Windowed
+                ? WindowDisplayMode.ExclusiveFullscreen
+                : WindowDisplayMode.Windowed;
+            ApplyDisplayMode(_settings.WindowWidth, _settings.WindowHeight, next);
         }
 
         private void ApplyGraphicsChanges()

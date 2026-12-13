@@ -688,7 +688,7 @@ namespace Nullscent.Gameplay
                 DrawSkipOverlay(activeSkip, (float)_skipFade);
             }
 
-            _hud.Draw(_scoreProcessor, _originalBeatmap!, _currentTime, _activeMods, _game.SkinManager,
+            _hud.Draw(_scoreProcessor, _playfield.ComboCounter, _currentTime, _game.SkinManager,
                 _playfield.StageBounds, EffectiveDownScroll);
 
             // Draw hit error bar if enabled (only when loading screen is not active)

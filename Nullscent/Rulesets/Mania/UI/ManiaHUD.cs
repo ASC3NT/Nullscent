@@ -3,12 +3,10 @@
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using Nullscent.Rulesets.Mania.Configuration;
-using Nullscent.Rulesets.Mania.Mods;
 using Nullscent.Rulesets.Mania.Scoring;
 using Nullscent.UI;
 using Nullscent.Skin;
 using System;
-using System.Collections.Generic;
 using System.Globalization;
 
 namespace Nullscent.Rulesets.Mania.UI
@@ -32,7 +30,7 @@ namespace Nullscent.Rulesets.Mania.UI
             _pixel.SetData(new[] { Color.White });
         }
 
-        public void Draw(ManiaScoreProcessor scoreProcessor, Beatmap.Beatmap beatmap, double currentTime, List<ManiaMod> activeMods,
+        internal void Draw(ManiaScoreProcessor scoreProcessor, ComboCounterPresentation combo, double currentTime,
             SkinManager? skinManager, Rectangle? stage = null, bool downScroll = true)
         {
             int screenWidth = _graphicsDevice.Viewport.Width;
@@ -78,12 +76,14 @@ namespace Nullscent.Rulesets.Mania.UI
             if (_config.ShowCombo && !legacyHud)
             {
                 _fontRenderer.SetFontSize(24);
-                string comboStr = $"{scoreProcessor.Combo}x";
-                bool drawn = skinManager != null && skinManager.DrawNumber(_spriteBatch, comboStr, new Vector2(rightEdge, 90),
-                    scorePrefix, 0.6f, 1f, spacing: -scoreOverlap * 0.6f, rightAligned: true);
+                bool drawn = skinManager != null && skinManager.DrawNumber(_spriteBatch, combo.TextWithSuffix, new Vector2(rightEdge, 90),
+                    scorePrefix, 0.6f, 1f, spacing: -scoreOverlap * 0.6f, rightAligned: true, verticalStretch: combo.Stretch);
                 if (!drawn)
                 {
-                    _fontRenderer.DrawTextRight($"Combo: {scoreProcessor.Combo}x", screenWidth - 20, 80, Color.Yellow, 1.0f);
+                    string text = "Combo: " + combo.TextWithSuffix;
+                    Vector2 size = _fontRenderer.MeasureText(text);
+                    _fontRenderer.DrawTextCentered(text, new Vector2(rightEdge - size.X / 2f, 80 + size.Y / 2f),
+                        Color.Yellow, new Vector2(1f, combo.Stretch));
                 }
             }
 

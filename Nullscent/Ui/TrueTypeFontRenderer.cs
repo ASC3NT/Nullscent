@@ -112,13 +112,15 @@ namespace Nullscent.UI
         /// Dibuja texto centrado en una posición.
         /// </summary>
         public void DrawTextCentered(string text, Vector2 position, Color color, float scale = 1.0f)
+            => DrawTextCentered(text, position, color, new Vector2(scale));
+
+        internal void DrawTextCentered(string text, Vector2 position, Color color, Vector2 scale)
         {
             if (string.IsNullOrEmpty(text) || _font == null)
                 return;
 
             var size = _font.MeasureString(text);
-            var centeredPos = new Vector2(position.X - (size.X * scale) / 2f, position.Y - (size.Y * scale) / 2f);
-            _font.DrawText(_spriteBatch, text, centeredPos, color, scale: new Vector2(scale, scale));
+            _font.DrawText(_spriteBatch, text, position - size * scale / 2f, color, scale: scale);
         }
 
         /// <summary>

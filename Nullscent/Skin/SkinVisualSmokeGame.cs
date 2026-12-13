@@ -262,7 +262,7 @@ internal sealed class SkinVisualSmokeGame : Game
             {
                 if (keyCount > 1) playfield.HandleKeyPress(keyCount - 1, 1000, score);
                 playfield.HandleKeyPress(0, 1000, score);
-                playfield.JudgementDisplayManager?.EnqueueJudgement(HitResult.Perfect, 0, 0, 12, 1000);
+                playfield.JudgementDisplayManager?.EnqueueJudgement(HitResult.Perfect, 0, 1000);
                 playfield.Update(1040, score, 8, null, downScroll);
             }
             else

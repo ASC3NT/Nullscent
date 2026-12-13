@@ -122,8 +122,35 @@ namespace Nullscent.Core
             Check(Math.Abs(hit.Scale - .7f) < .001f && fade.Scale < hit.Scale && fade.Alpha < hit.Alpha,
                 "judgement sprite keeps the native burst transform and fade");
 
+            TestSkinPathResolution();
             TestScoreStorage();
             Console.WriteLine("[MenuFlowTests] Volume, pointer, song navigation, prelude, Auto and score storage checks passed.");
+        }
+
+        private static void TestSkinPathResolution()
+        {
+            string root = Path.Combine(Path.GetTempPath(), $"nullscent-skinroot-{Guid.NewGuid():N}");
+            string skinsDir = Path.Combine(root, "Skins");
+            string legacySkinDir = Path.Combine(root, "Skin");
+            Directory.CreateDirectory(skinsDir);
+            try
+            {
+                var fresh = new GameSettings();
+                Check(string.Equals(fresh.ResolveSkinPaths(root).Root.TrimEnd(Path.DirectorySeparatorChar), skinsDir, StringComparison.OrdinalIgnoreCase),
+                    "fresh settings use Skins instead of creating duplicate Skin folder");
+
+                var legacyMigrated = new GameSettings { SkinDirectory = "./Skin/" };
+                Check(string.Equals(legacyMigrated.ResolveSkinPaths(root).Root.TrimEnd(Path.DirectorySeparatorChar), skinsDir, StringComparison.OrdinalIgnoreCase),
+                    "legacy SkinDirectory prefers existing Skins when Skin does not exist");
+
+                Directory.CreateDirectory(Path.Combine(legacySkinDir, "UserSkin"));
+                Check(string.Equals(legacyMigrated.ResolveSkinPaths(root).Root.TrimEnd(Path.DirectorySeparatorChar), legacySkinDir, StringComparison.OrdinalIgnoreCase),
+                    "non-empty legacy Skin folder is preserved");
+            }
+            finally
+            {
+                Directory.Delete(root, recursive: true);
+            }
         }
 
         private static void TestScoreStorage()

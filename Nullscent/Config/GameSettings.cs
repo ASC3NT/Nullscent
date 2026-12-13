@@ -2,6 +2,7 @@
 
 using System;
 using System.IO;
+using System.Linq;
 using System.Text.Json;
 using Nullscent.Skin;
 
@@ -37,26 +38,39 @@ namespace Nullscent.Config
         /// <summary>
         /// Ruta heredada de instalaciones anteriores. Se conserva para migración.
         /// </summary>
-        public string SkinDirectory { get; set; } = "./Skin/";
+        public string SkinDirectory { get; set; } = "./Skins/";
 
         public string? SkinsRootDirectory { get; set; }
         public string? SelectedSkinDirectory { get; set; }
 
-        public (string Root, string? Selected) ResolveSkinPaths()
+        public (string Root, string? Selected) ResolveSkinPaths(string? baseDirectory = null)
         {
+            string anchor = string.IsNullOrWhiteSpace(baseDirectory) ? Environment.CurrentDirectory : baseDirectory;
             if (!string.IsNullOrWhiteSpace(SkinsRootDirectory))
             {
                 string? selected = string.IsNullOrWhiteSpace(SelectedSkinDirectory) ? null
                     : SelectedSkinDirectory.StartsWith("builtin:", StringComparison.OrdinalIgnoreCase)
-                        ? SelectedSkinDirectory : Path.GetFullPath(SelectedSkinDirectory);
-                return (Path.GetFullPath(SkinsRootDirectory), selected);
+                        ? SelectedSkinDirectory : Path.GetFullPath(SelectedSkinDirectory, anchor);
+                return (Path.GetFullPath(SkinsRootDirectory, anchor), selected);
             }
 
-            string legacy = Path.GetFullPath(string.IsNullOrWhiteSpace(SkinDirectory) ? "./Skin/" : SkinDirectory);
-            string name = Path.GetFileName(legacy.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
-            if (name.Equals("Skin", StringComparison.OrdinalIgnoreCase) || name.Equals("Skins", StringComparison.OrdinalIgnoreCase))
-                return (legacy, null);
-            return (Path.GetDirectoryName(legacy) ?? Path.GetFullPath("./Skin/"), legacy);
+            string raw = string.IsNullOrWhiteSpace(SkinDirectory) ? "./Skins/" : SkinDirectory;
+            string legacy = Path.GetFullPath(raw, anchor);
+            string trimmedLegacy = legacy.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            string name = Path.GetFileName(trimmedLegacy);
+            if (name.Equals("Skin", StringComparison.OrdinalIgnoreCase))
+            {
+                // Avoid creating a duplicate "Skin" directory alongside the standard "Skins" folder
+                // unless the legacy "Skin" folder already exists with user content.
+                string siblingSkins = Path.Combine(Path.GetDirectoryName(trimmedLegacy) ?? anchor, "Skins");
+                bool legacyHasContent = Directory.Exists(trimmedLegacy) && Directory.EnumerateFileSystemEntries(trimmedLegacy).Any();
+                if (!legacyHasContent && Directory.Exists(siblingSkins))
+                    return (Path.GetFullPath(siblingSkins), null);
+                return (trimmedLegacy, null);
+            }
+            if (name.Equals("Skins", StringComparison.OrdinalIgnoreCase))
+                return (trimmedLegacy, null);
+            return (Path.GetDirectoryName(trimmedLegacy) ?? Path.GetFullPath("./Skins/", anchor), trimmedLegacy);
         }
 
         // === AUDIO ===

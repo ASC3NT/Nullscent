@@ -261,6 +261,18 @@ namespace Nullscent.Core
                 // 6. Break after last note is not skippable (never skip past end of map)
                 var endBreak = GameplaySkipRules.FindActiveSkip(31000, 8000, map.Breaks, starts, 500, 1.0);
                 Check(!endBreak.HasValue, "break after last note cannot be skipped");
+
+                // 7. End-of-map completion triggers by mapped duration, not trailing audio length
+                Check(!GameplayCompletionRules.ShouldComplete(3, 4, 60000, 60000, false),
+                    "does not complete while unjudged objects remain");
+                Check(!GameplayCompletionRules.ShouldComplete(4, 4, 59500, 60000, false),
+                    "waits until last object end time even if judged early");
+                Check(GameplayCompletionRules.ShouldComplete(4, 4, 60000, 60000, false),
+                    "completes immediately at last object end time without waiting for trailing audio");
+                Check(GameplayCompletionRules.ComputeOutroFade(500) == 0.0 &&
+                      Math.Abs(GameplayCompletionRules.ComputeOutroFade(GameplayCompletionRules.GraceDelayMs + GameplayCompletionRules.FadeOutDurationMs * 0.5) - 0.5) < 0.001 &&
+                      GameplayCompletionRules.ComputeOutroFade(GameplayCompletionRules.TotalOutroMs) == 1.0,
+                    "outro keeps grace period then smoothsteps to full fade");
             }
             finally
             {

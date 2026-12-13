@@ -8,11 +8,14 @@ using Nullscent.Config;
 using Nullscent.Core;
 using Nullscent.Gameplay;
 using Nullscent.Rulesets.Mania.Beatmaps;
+using Nullscent.Rulesets.Mania.Judgements;
 using Nullscent.Rulesets.Mania.Mods;
 using Nullscent.Rulesets.Mania.Scoring;
 using Nullscent.Screens;
 using Nullscent.UI;
+using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 
@@ -36,6 +39,9 @@ namespace Nullscent.Rulesets.Mania.UI
 
         private TrueTypeFontRenderer? _fontRenderer;
         private KeyboardState _previousKeyboardState;
+        private Texture2D? _bgTexture;
+        private Texture2D? _pixel;
+        private double _animTime;
 
         public ManiaResultsScreen(
             Game1 game,
@@ -67,6 +73,12 @@ namespace Nullscent.Rulesets.Mania.UI
         {
             _fontRenderer = _game.FontRenderer;
             _previousKeyboardState = Keyboard.GetState();
+            _game.IsMouseVisible = true;
+            _animTime = 0.0;
+
+            _pixel = new Texture2D(_graphicsDevice, 1, 1);
+            _pixel.SetData(new[] { Color.White });
+            LoadBackground();
 
             if (_activeMods.Any(mod => mod is ManiaModAutoplay))
             {
@@ -99,6 +111,8 @@ namespace Nullscent.Rulesets.Mania.UI
         private Task<PreparedManiaMap>? _retry;
         public void Update(GameTime gameTime)
         {
+            _animTime += Math.Max(0.0, gameTime.ElapsedGameTime.TotalSeconds);
+
             if (_retry != null)
             {
                 if (_retry.IsCompleted) CompleteRetry();
@@ -124,50 +138,230 @@ namespace Nullscent.Rulesets.Mania.UI
         {
             if (_fontRenderer == null) return;
 
-            _graphicsDevice.Clear(new Color(15, 15, 20));
-
-            _spriteBatch.Begin();
-
             int screenWidth = _graphicsDevice.Viewport.Width;
             int screenHeight = _graphicsDevice.Viewport.Height;
+            float uiScale = Math.Clamp(screenHeight / 768f, 0.7f, 1.8f);
 
-            //TITULO
-            _fontRenderer.SetFontSize(48);
-            _fontRenderer.DrawTextCentered("RESULTS", screenWidth / 2, 40, new Color(255, 102, 171), 1.0f);
+            _graphicsDevice.Clear(new Color(12, 12, 18));
 
-            //PUNTAJE
-            _fontRenderer.SetFontSize(64);
-            _fontRenderer.DrawTextCentered($"{_scoreProcessor.Score:N0}", screenWidth / 2, screenHeight / 2 - 80, Color.White, 1.0f);
+            // Smooth osu!-style staggered entrance curves
+            float screenFade = EaseOutCubic(Progress(0.00, 0.35));
+            float headerP = EaseOutCubic(Progress(0.02, 0.42));
+            float scoreRoll = EaseOutExpo(Progress(0.08, 0.72));
+            float scoreAlpha = EaseOutCubic(Progress(0.08, 0.40));
+            float accRoll = EaseOutExpo(Progress(0.14, 0.72));
+            float statsP = EaseOutCubic(Progress(0.20, 0.62));
+            float rankAlpha = EaseOutCubic(Progress(0.28, 0.56));
+            float rankScaleP = EaseOutBack(Progress(0.28, 0.68));
+            float footerAlpha = EaseOutCubic(Progress(0.45, 0.80));
 
-            //ACCURACY
-            _fontRenderer.SetFontSize(36);
-            _fontRenderer.DrawTextCentered($"{_scoreProcessor.AccuracyPercent:F2}%", screenWidth / 2, screenHeight / 2, new Color(255, 102, 171), 1.0f);
+            _spriteBatch.Begin(SpriteSortMode.Deferred, BlendState.NonPremultiplied);
 
-            //MAX COMBO
-            _fontRenderer.SetFontSize(24);
-            _fontRenderer.DrawTextCentered($"Max Combo: {_scoreProcessor.MaxCombo}x", screenWidth / 2, screenHeight / 2 + 60, Color.Cyan, 1.0f);
+            // Dimmed beatmap background with subtle zoom settle
+            if (_bgTexture != null)
+            {
+                float bgZoom = 1.0f + 0.03f * (1f - screenFade);
+                int bgW = (int)MathF.Round(screenWidth * bgZoom);
+                int bgH = (int)MathF.Round(screenHeight * bgZoom);
+                var bgRect = new Rectangle((screenWidth - bgW) / 2, (screenHeight - bgH) / 2, bgW, bgH);
+                byte bgBright = (byte)Math.Clamp((int)MathF.Round(68f * screenFade), 0, 255);
+                _spriteBatch.Draw(_bgTexture, bgRect, new Color(bgBright, bgBright, bgBright, (byte)255));
+            }
 
-            //RANK
-            _fontRenderer.SetFontSize(128);
-            _fontRenderer.DrawText(_scoreProcessor.Rank.ToString(), screenWidth - 200, screenHeight / 2 - 64, Color.Gold, 1.0f);
+            // Soft dark panel backdrop
+            if (_pixel != null)
+            {
+                int panelW = Math.Min(screenWidth - 80, (int)MathF.Round(860f * uiScale));
+                int panelH = Math.Min(screenHeight - 120, (int)MathF.Round(500f * uiScale));
+                int panelX = (screenWidth - panelW) / 2;
+                int panelY = (screenHeight - panelH) / 2 + (int)MathF.Round((1f - headerP) * 18f);
+                byte panelA = (byte)Math.Clamp((int)MathF.Round(185f * screenFade), 0, 255);
+                byte borderA = (byte)Math.Clamp((int)MathF.Round(140f * screenFade), 0, 255);
+                var panelRect = new Rectangle(panelX, panelY, panelW, panelH);
+                _spriteBatch.Draw(_pixel, panelRect, new Color((byte)16, (byte)16, (byte)26, panelA));
+                _fontRenderer.DrawBoxBorder(panelRect, new Color((byte)255, (byte)102, (byte)171, borderA), 2);
+            }
 
-            //BEATMAP INFO
-            _fontRenderer.SetFontSize(18);
-            _fontRenderer.DrawTextCentered($"{_beatmap.Metadata.Title} - {_beatmap.Metadata.Artist}", screenWidth / 2, screenHeight - 100, Color.White, 1.0f);
-            _fontRenderer.DrawTextCentered($"[{_beatmap.Metadata.Version}] {_maniaBeatmap.KeyCount}K", screenWidth / 2, screenHeight - 75, new Color(180, 180, 200), 1.0f);
+            // Header: Title & beatmap metadata
+            int headerOffsetY = (int)MathF.Round((1f - headerP) * -22f);
+            _fontRenderer.SetFontSize(Math.Max(26, (int)MathF.Round(40f * uiScale)));
+            _fontRenderer.DrawTextCentered("RESULTS", screenWidth / 2, (int)MathF.Round(44f * uiScale) + headerOffsetY,
+                WithAlpha(new Color(255, 102, 171), headerP), 1.0f);
 
-            //INSTRUCCIONES
-            _fontRenderer.SetFontSize(16);
-            _fontRenderer.DrawTextCentered("Enter/Esc: Return to Song Select  |  R: Retry", screenWidth / 2, screenHeight - 30, new Color(180, 180, 200), 1.0f);
+            _fontRenderer.SetFontSize(Math.Max(14, (int)MathF.Round(18f * uiScale)));
+            string modsLabel = _activeMods.Count > 0 ? $"  +{string.Join("", _activeMods.Select(m => m.Acronym))}" : "";
+            _fontRenderer.DrawTextCentered($"{_beatmap.Metadata.Title} - {_beatmap.Metadata.Artist}",
+                screenWidth / 2, (int)MathF.Round(84f * uiScale) + headerOffsetY, WithAlpha(Color.White, headerP), 1.0f);
+            _fontRenderer.SetFontSize(Math.Max(13, (int)MathF.Round(15f * uiScale)));
+            _fontRenderer.DrawTextCentered($"[{_beatmap.Metadata.Version}]  {_maniaBeatmap.KeyCount}K{modsLabel}",
+                screenWidth / 2, (int)MathF.Round(108f * uiScale) + headerOffsetY, WithAlpha(new Color(185, 185, 210), headerP), 1.0f);
 
+            // Left/center block: Animated score, accuracy, max combo, and judgement counts
+            int leftCenterX = (int)MathF.Round(screenWidth * 0.38f);
+            int centerY = screenHeight / 2;
+
+            long displayScore = (long)Math.Round(_scoreProcessor.Score * scoreRoll);
+            double displayAcc = _scoreProcessor.AccuracyPercent * accRoll;
+
+            _fontRenderer.SetFontSize(Math.Max(34, (int)MathF.Round(56f * uiScale)));
+            _fontRenderer.DrawTextCentered($"{displayScore:N0}", leftCenterX, centerY - (int)MathF.Round(110f * uiScale),
+                WithAlpha(Color.White, scoreAlpha), 1.0f);
+
+            _fontRenderer.SetFontSize(Math.Max(22, (int)MathF.Round(34f * uiScale)));
+            _fontRenderer.DrawTextCentered($"{displayAcc:F2}%", leftCenterX, centerY - (int)MathF.Round(48f * uiScale),
+                WithAlpha(new Color(255, 102, 171), scoreAlpha), 1.0f);
+
+            _fontRenderer.SetFontSize(Math.Max(16, (int)MathF.Round(22f * uiScale)));
+            _fontRenderer.DrawTextCentered($"Max Combo: {_scoreProcessor.MaxCombo}x",
+                leftCenterX, centerY - (int)MathF.Round(8f * uiScale), WithAlpha(Color.Cyan, statsP), 1.0f);
+
+            // Judgement breakdown (2 columns x 3 rows)
+            var breakdown = new (string Label, int Count, Color Colour)[]
+            {
+                ("MAX", _scoreProcessor.Statistics.GetValueOrDefault(HitResult.Perfect), new Color(160, 235, 255)),
+                ("300", _scoreProcessor.Statistics.GetValueOrDefault(HitResult.Great), new Color(255, 225, 90)),
+                ("200", _scoreProcessor.Statistics.GetValueOrDefault(HitResult.Good), new Color(110, 235, 140)),
+                ("100", _scoreProcessor.Statistics.GetValueOrDefault(HitResult.Ok), new Color(100, 175, 255)),
+                ("50",  _scoreProcessor.Statistics.GetValueOrDefault(HitResult.Meh), new Color(210, 150, 255)),
+                ("MISS", _scoreProcessor.Statistics.GetValueOrDefault(HitResult.Miss), new Color(255, 95, 95)),
+            };
+
+            int gridStartY = centerY + (int)MathF.Round(38f * uiScale);
+            int rowStep = (int)MathF.Round(34f * uiScale);
+            int colOffset = (int)MathF.Round(115f * uiScale);
+            _fontRenderer.SetFontSize(Math.Max(15, (int)MathF.Round(20f * uiScale)));
+            for (int i = 0; i < breakdown.Length; i++)
+            {
+                float itemP = EaseOutCubic(Progress(0.22 + i * 0.04, 0.56 + i * 0.04));
+                int col = i % 2;
+                int row = i / 2;
+                int itemX = leftCenterX + (col == 0 ? -colOffset : colOffset);
+                int itemY = gridStartY + row * rowStep + (int)MathF.Round((1f - itemP) * 12f);
+                var entry = breakdown[i];
+                _fontRenderer.DrawTextCentered($"{entry.Label}: {entry.Count}", itemX, itemY,
+                    WithAlpha(entry.Colour, itemP), 1.0f);
+            }
+
+            // Right block: Rank stamp with osu!-style scale-down impact
+            int rankCenterX = (int)MathF.Round(screenWidth * 0.72f);
+            int rankCenterY = centerY - (int)MathF.Round(10f * uiScale);
+            float stampScale = Math.Max(0.2f, 1.85f - 0.85f * rankScaleP);
+
+            string rankTexName = RankTextureName(_scoreProcessor.Rank);
+            Texture2D? rankTex = _game.SkinManager.GetTexture(rankTexName);
+            if (rankTex != null && !_game.SkinManager.IsIntentionalBlank(rankTex))
+            {
+                Vector2 logical = _game.SkinManager.GetLogicalSize(rankTex);
+                float maxRankDim = 220f * uiScale;
+                float baseFit = Math.Min(1f, maxRankDim / Math.Max(1f, Math.Max(logical.X, logical.Y)));
+                float drawW = logical.X * baseFit * stampScale;
+                float drawH = logical.Y * baseFit * stampScale;
+                var dest = new Rectangle(
+                    (int)MathF.Round(rankCenterX - drawW * 0.5f),
+                    (int)MathF.Round(rankCenterY - drawH * 0.5f),
+                    Math.Max(1, (int)MathF.Round(drawW)),
+                    Math.Max(1, (int)MathF.Round(drawH)));
+                byte a = (byte)Math.Clamp((int)MathF.Round(rankAlpha * 255f), 0, 255);
+                _spriteBatch.Draw(rankTex, dest, new Color((byte)255, (byte)255, (byte)255, a));
+            }
+            else
+            {
+                string rankText = _scoreProcessor.Rank == ScoreRank.X ? "SS" : _scoreProcessor.Rank.ToString();
+                _fontRenderer.SetFontSize(Math.Max(48, (int)MathF.Round(124f * uiScale * stampScale)));
+                _fontRenderer.DrawTextCentered(rankText, rankCenterX, rankCenterY,
+                    WithAlpha(RankColour(_scoreProcessor.Rank), rankAlpha), 1.0f);
+            }
+
+            // Footer notice & instructions
             if (_scoreSaveNotice != null)
             {
-                _fontRenderer.SetFontSize(16);
-                _fontRenderer.DrawTextCentered(_scoreSaveNotice, _graphicsDevice.Viewport.Width / 2,
-                    _graphicsDevice.Viewport.Height - 65, Color.White);
+                _fontRenderer.SetFontSize(Math.Max(13, (int)MathF.Round(15f * uiScale)));
+                _fontRenderer.DrawTextCentered(_scoreSaveNotice, screenWidth / 2,
+                    screenHeight - (int)MathF.Round(64f * uiScale), WithAlpha(new Color(220, 220, 235), footerAlpha), 1.0f);
+            }
+
+            _fontRenderer.SetFontSize(Math.Max(13, (int)MathF.Round(16f * uiScale)));
+            _fontRenderer.DrawTextCentered("Enter/Esc: Return to Song Select  |  R: Retry",
+                screenWidth / 2, screenHeight - (int)MathF.Round(32f * uiScale),
+                WithAlpha(new Color(180, 180, 200), footerAlpha), 1.0f);
+
+            // Smooth fade-in curtain from the gameplay outro dark veil
+            if (_pixel != null && screenFade < 0.999f)
+            {
+                byte curtainA = (byte)Math.Clamp((int)MathF.Round((1f - screenFade) * 255f), 0, 255);
+                _spriteBatch.Draw(_pixel, new Rectangle(0, 0, screenWidth, screenHeight),
+                    new Color((byte)12, (byte)12, (byte)18, curtainA));
             }
 
             _spriteBatch.End();
+        }
+
+        private float Progress(double startSec, double endSec) =>
+            (float)Math.Clamp((_animTime - startSec) / Math.Max(0.001, endSec - startSec), 0.0, 1.0);
+
+        private static float EaseOutCubic(float t)
+        {
+            float inv = 1f - t;
+            return 1f - inv * inv * inv;
+        }
+
+        private static float EaseOutExpo(float t) => t >= 1f ? 1f : 1f - MathF.Pow(2f, -10f * t);
+
+        private static float EaseOutBack(float t)
+        {
+            const float c1 = 1.70158f;
+            const float c3 = c1 + 1f;
+            float inv = t - 1f;
+            return 1f + c3 * inv * inv * inv + c1 * inv * inv;
+        }
+
+        private static Color WithAlpha(Color color, float alpha) =>
+            new(color.R, color.G, color.B, (byte)Math.Clamp((int)MathF.Round(alpha * 255f), 0, 255));
+
+        private static string RankTextureName(ScoreRank rank) => rank switch
+        {
+            ScoreRank.X => "ranking-X",
+            ScoreRank.S => "ranking-S",
+            ScoreRank.A => "ranking-A",
+            ScoreRank.B => "ranking-B",
+            ScoreRank.C => "ranking-C",
+            _ => "ranking-D"
+        };
+
+        private static Color RankColour(ScoreRank rank) => rank switch
+        {
+            ScoreRank.X => new Color(255, 225, 100),
+            ScoreRank.S => new Color(255, 210, 75),
+            ScoreRank.A => new Color(100, 235, 130),
+            ScoreRank.B => new Color(100, 185, 255),
+            ScoreRank.C => new Color(210, 130, 255),
+            _ => new Color(255, 100, 100)
+        };
+
+        private void LoadBackground()
+        {
+            try
+            {
+                if (string.IsNullOrWhiteSpace(_beatmap.Directory) || !Directory.Exists(_beatmap.Directory))
+                    return;
+                string? bgPath = null;
+                foreach (string ext in new[] { "*.jpg", "*.jpeg", "*.png" })
+                {
+                    var files = Directory.GetFiles(_beatmap.Directory, ext);
+                    if (files.Length > 0)
+                    {
+                        bgPath = files[0];
+                        break;
+                    }
+                }
+                if (bgPath == null) return;
+                using var stream = File.OpenRead(bgPath);
+                _bgTexture = Texture2D.FromStream(_graphicsDevice, stream);
+            }
+            catch
+            {
+                _bgTexture = null;
+            }
         }
 
         private void ReturnToSongSelect()
@@ -209,6 +403,10 @@ namespace Nullscent.Rulesets.Mania.UI
         public void Cleanup()
         {
             _audioEngine.Stop();
+            _bgTexture?.Dispose();
+            _bgTexture = null;
+            _pixel?.Dispose();
+            _pixel = null;
         }
     }
 }

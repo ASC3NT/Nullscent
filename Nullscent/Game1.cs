@@ -717,7 +717,8 @@ namespace Nullscent
                 if (_settings.ShowFPS && _fontRenderer != null && _spriteBatch != null && _performanceOverlay != null)
                 {
                     double targetFps = _frameLimit > 0 ? _frameLimit : Math.Max(60, _monitorRefreshRate);
-                    bool allowHover = _stateManager?.CurrentScreen is not ManiaGameplayScreen || SettingsOwnInput;
+                    bool allowHover = _stateManager?.CurrentScreen is not ManiaGameplayScreen gameplayScreen
+                        || gameplayScreen.ShowsMenuCursor || SettingsOwnInput;
                     _performanceOverlay.Draw(_spriteBatch, _fontRenderer, _performanceMonitor, targetFps,
                         WindowWidth, WindowHeight, GetUiMouseState().Position, allowHover);
                 }

@@ -69,7 +69,7 @@ namespace Nullscent.Gameplay
         private Rectangle _lastSkipBounds;
         private Point _previousSkipMousePos;
         private bool _previousSkipLeftDown;
-        public bool ShowsMenuCursor => _isPaused || _isFailed;
+        public bool ShowsMenuCursor => _isPaused || _isFailed || _autoplay != null;
         private bool _isInitialized;
         private bool _wasEscapePressed;
         private KeyboardState _previousLaneKeyboard;

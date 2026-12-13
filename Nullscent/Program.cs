@@ -207,7 +207,22 @@ namespace Nullscent
                     return;
                 }
 #endif
+                System.Windows.Forms.Application.SetUnhandledExceptionMode(
+                    System.Windows.Forms.UnhandledExceptionMode.CatchException);
+                Nullscent.Game1? activeGame = null;
+                System.Windows.Forms.Application.ThreadException += (_, threadArgs) =>
+                {
+                    if (activeGame != null && activeGame.HandleWinFormsThreadException(threadArgs.Exception))
+                        return;
+
+                    Console.WriteLine($"[FATAL] Unhandled WinForms ThreadException: {threadArgs.Exception.GetType().Name} (0x{threadArgs.Exception.HResult:X8}) - {threadArgs.Exception.Message}");
+                    Console.WriteLine(threadArgs.Exception.StackTrace);
+                    Core.ClientNotifications.WriteDiagnostic(Core.NoticeKind.Error, "Error no controlado en la ventana de Nullscent", threadArgs.Exception);
+                    activeGame?.Exit();
+                };
+
                 using var game = new Nullscent.Game1();
+                activeGame = game;
                 game.Run();
             }
             catch (Exception ex)

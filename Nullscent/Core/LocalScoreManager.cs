@@ -17,6 +17,7 @@ namespace Nullscent.Core
         public string Grade { get; set; } = "D";
         public string Mods { get; set; } = "None";
         public DateTime Date { get; set; } = DateTime.Now;
+        public bool IsScoreV1 { get; set; }
 
         internal bool IsAuto => (Mods ?? string.Empty).Split(',', StringSplitOptions.TrimEntries)
             .Any(mod => mod.Equals("AT", StringComparison.OrdinalIgnoreCase));
@@ -52,8 +53,8 @@ namespace Nullscent.Core
         public static bool AddScore(string beatmapPath, LocalScore score, string hash = "") =>
             Scores.AddScore(beatmapPath, score, hash);
 
-        public static List<LocalScore> GetScores(string beatmapPath, string hash = "") =>
-            Scores.GetScores(beatmapPath, hash);
+        public static List<LocalScore> GetScores(string beatmapPath, string hash = "", bool scoreV1 = false) =>
+            Scores.GetScores(beatmapPath, hash, scoreV1);
 
         internal sealed class Store(string path)
         {
@@ -130,9 +131,9 @@ namespace Nullscent.Core
                         string key = KeyFor(beatmapPath, hash);
                         if (!scores.TryGetValue(key, out var existing))
                             existing = new List<LocalScore>();
-                        scores[key] = existing.Where(entry => !entry.IsAuto).Append(score)
+                        scores[key] = existing.Where(entry => !entry.IsAuto && entry.IsScoreV1 == score.IsScoreV1).Append(score)
                             .OrderByDescending(entry => entry.Score).ThenByDescending(entry => entry.Accuracy).Take(50)
-                            .Concat(existing.Where(entry => entry.IsAuto)).ToList();
+                            .Concat(existing.Where(entry => entry.IsAuto || entry.IsScoreV1 != score.IsScoreV1)).ToList();
                         Write(scores);
                         return true;
                     }
@@ -144,7 +145,7 @@ namespace Nullscent.Core
                 }
             }
 
-            public List<LocalScore> GetScores(string beatmapPath, string hash = "")
+            public List<LocalScore> GetScores(string beatmapPath, string hash = "", bool scoreV1 = false)
             {
                 if (string.IsNullOrWhiteSpace(beatmapPath)) return new();
                 lock (_gate)
@@ -154,11 +155,11 @@ namespace Nullscent.Core
                         var scores = Read(allowCache: true);
                         if (!string.IsNullOrEmpty(hash) && scores.TryGetValue(KeyFor(beatmapPath, hash), out var hashed))
                         {
-                            var manual = hashed.Where(entry => !entry.IsAuto).ToList();
+                            var manual = hashed.Where(entry => !entry.IsAuto && entry.IsScoreV1 == scoreV1).ToList();
                             if (manual.Count > 0) return manual;
                         }
                         return scores.TryGetValue(KeyFor(beatmapPath, ""), out var legacy)
-                            ? legacy.Where(entry => !entry.IsAuto).ToList() : new();
+                            ? legacy.Where(entry => !entry.IsAuto && entry.IsScoreV1 == scoreV1).ToList() : new();
                     }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
                     {

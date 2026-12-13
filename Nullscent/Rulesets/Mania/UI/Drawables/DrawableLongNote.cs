@@ -30,7 +30,7 @@ namespace Nullscent.Rulesets.Mania.UI.Drawables
     {
         private readonly LongNote _longNote;
         public bool IsHeadApplied { get; set; }
-        public bool IsHoldBreakApplied { get; set; }
+        internal int AppliedHoldBreakCount { get; set; }
         public bool IsTailApplied { get; set; }
 
 
@@ -546,10 +546,7 @@ namespace Nullscent.Rulesets.Mania.UI.Drawables
         /// <summary>
         /// Update hold state. Call every frame during gameplay.
         /// </summary>
-        public void UpdateHold(double currentTime, bool isKeyHeld, Nullscent.Config.ManiaGameplayRuleset ruleset = Nullscent.Config.ManiaGameplayRuleset.Stable)
-        {
-            _longNote.UpdateHold(currentTime, isKeyHeld, ruleset);
-        }
+        public void UpdateHold(bool isKeyHeld) => _longNote.UpdateHold(isKeyHeld);
 
         /// <summary>
         /// Check for auto-misses.

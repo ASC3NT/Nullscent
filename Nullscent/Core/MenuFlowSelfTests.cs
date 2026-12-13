@@ -125,6 +125,7 @@ namespace Nullscent.Core
             TestSkinPathResolution();
             TestGameplayRulesets();
             TestScoreV1Fidelity();
+            TestScoreV1Playfield();
             TestGameplaySkipRules();
             TestGameplayClockInterpolation();
             TestRawKeyboardInputAndFrameStall();
@@ -189,9 +190,10 @@ namespace Nullscent.Core
             var stableLn = new LongNote(1000, 1500, 0, 8);
             var stableWin = new Rulesets.Mania.Judgements.ManiaHitWindows(8, true, ManiaGameplayRuleset.Stable);
             Check(stableLn.TryJudgeHead(1000, stableWin), "Stable LN head hit");
-            stableLn.UpdateHold(1200, isKeyHeld: false, ManiaGameplayRuleset.Stable);
+            stableLn.UpdateHold(isKeyHeld: false);
             Check(!stableLn.TailJudged && stableLn.IsBroken,
                 "Stable early LN release breaks hold without immediately ending LN");
+            Check(stableLn.TryResumeStableHold(1400), "Stable LN can be held again after a break");
             stableLn.TryJudgeTail(1500, stableWin);
             Check(stableLn.TailJudged && stableLn.TailResult == Rulesets.Mania.Judgements.HitResult.Meh,
                 "Stable broken LN released in tail window is capped to Meh (50)");
@@ -205,7 +207,7 @@ namespace Nullscent.Core
             var lazerLn = new LongNote(1000, 1500, 0, 8);
             var lazerWin = new Rulesets.Mania.Judgements.ManiaHitWindows(8, true, ManiaGameplayRuleset.Lazer);
             Check(lazerLn.TryJudgeHead(1000, lazerWin), "Lazer LN head hit");
-            lazerLn.UpdateHold(1200, isKeyHeld: false, ManiaGameplayRuleset.Lazer);
+            lazerLn.UpdateHold(isKeyHeld: false);
             Check(!lazerLn.TailJudged && lazerLn.IsBroken, "Lazer early LN release breaks hold without immediate tail miss");
             lazerLn.TryJudgeTail(1500, lazerWin);
             Check(lazerLn.TailJudged && lazerLn.TailResult == Rulesets.Mania.Judgements.HitResult.Meh,
@@ -378,6 +380,103 @@ namespace Nullscent.Core
             for (int i = 0; i < 10; i++) lazerOnly.ApplyResult(Rulesets.Mania.Judgements.HitResult.Great);
             Check(lazerOnly.Score == 937_500 && !lazerOnly.UsesScoreV1,
                 $"Lazer ruleset remains isolated from Stable ScoreV1 (got {lazerOnly.Score})");
+
+            var boundary = new Rulesets.Mania.Scoring.ManiaScoreProcessor(390, 0, 5, false, noMods);
+            for (int i = 0; i < 383; i++) boundary.ApplyResult(Rulesets.Mania.Judgements.HitResult.Perfect);
+            boundary.ApplyResult(Rulesets.Mania.Judgements.HitResult.Good);
+            Check(boundary.Bonus == 92, "Scored hit 384 still applies the penalty");
+            boundary.ApplyHoldComboTicks(10);
+            boundary.ApplyResult(Rulesets.Mania.Judgements.HitResult.Good);
+            Check(boundary.Bonus == 100, "Next scored hit restores bonus independently of visible hold combo");
+
+            var boundaryMiss = new Rulesets.Mania.Scoring.ManiaScoreProcessor(390, 0, 5, false, noMods);
+            for (int i = 0; i < 384; i++) boundaryMiss.ApplyResult(Rulesets.Mania.Judgements.HitResult.Perfect);
+            boundaryMiss.ApplyResult(Rulesets.Mania.Judgements.HitResult.Miss);
+            Check(boundaryMiss.Bonus == 0, "Miss at the restoration boundary still resets bonus");
+            boundaryMiss.ApplyResult(Rulesets.Mania.Judgements.HitResult.Perfect);
+            Check(boundaryMiss.Bonus == 2, "Restoration streak restarts after a Miss");
+
+            Check(od8Stable.JudgeStableHoldCombined(19.49, 19.49, false) == Rulesets.Mania.Judgements.HitResult.Perfect &&
+                  od8Stable.JudgeStableHoldCombined(19.50, 19.49, false) == Rulesets.Mania.Judgements.HitResult.Great,
+                "Stable LN errors round individually before applying the combined window");
+            Check(!od8Stable.IsPastAutoMissWindow(103.49) && od8Stable.IsPastAutoMissWindow(103.5),
+                "Stable late OK boundary is also the auto-miss boundary");
+        }
+
+        private static void TestScoreV1Playfield()
+        {
+            using var laneA = new Rulesets.Mania.UI.Column(0, 0, 50, 720, null!, 5);
+            using var laneB = new Rulesets.Mania.UI.Column(1, 50, 50, 720, null!, 5);
+            Rulesets.Mania.UI.Column[] lanes = [laneA, laneB];
+            var score = new Rulesets.Mania.Scoring.ManiaScoreProcessor(2, 1, 5, false, new());
+            var hold = new LongNote(1000, 1500, 0);
+            laneA.AddHitObject(hold);
+            laneB.AddHitObject(new Note { StartTime = 1200, Column = 1 });
+            laneB.AddHitObject(new Note { StartTime = 1501, Column = 1 });
+
+            void Advance(double time) => Rulesets.Mania.UI.ManiaPlayfield.AdvanceClassicLogicTo(lanes, time, score);
+            Advance(1000);
+            laneA.OnKeyPress(1000, score);
+            Advance(1300);
+            Check(score.Combo == 4 && score.TotalJudgements == 0, "Three body ticks add combo but no score");
+            Advance(1500); // Other lane expires at 1312.5, before this tail release.
+            laneA.OnKeyRelease(1500, score);
+            Check(score.TotalJudgements == 2 && score.Bonus == 2 && score.Combo == 2,
+                "Cross-lane Miss precedes the tail in the same frame, and the tail is scored immediately once");
+            Advance(1501);
+            laneB.OnKeyPress(1501, score);
+            Advance(2000);
+            Check(score.TotalJudgements == 3 && score.Bonus == 4 && score.Score == 390237,
+                "Three objects complete once, with the expected ordered ScoreV1 total");
+
+            using var brokenLane = new Rulesets.Mania.UI.Column(0, 0, 50, 720, null!, 5);
+            var brokenScore = new Rulesets.Mania.Scoring.ManiaScoreProcessor(0, 1, 5, false, new());
+            var brokenHold = new LongNote(1000, 1800, 0);
+            brokenLane.AddHitObject(brokenHold);
+            void AdvanceBroken(double time) => Rulesets.Mania.UI.ManiaPlayfield.AdvanceClassicLogicTo([brokenLane], time, brokenScore);
+            brokenLane.OnKeyPress(1000, brokenScore);
+            AdvanceBroken(1250);
+            brokenLane.OnKeyRelease(1250, brokenScore);
+            Check(brokenScore.Combo == 0 && brokenScore.TotalJudgements == 0, "Body release breaks combo without scoring");
+            brokenLane.OnKeyPress(1300, brokenScore);
+            AdvanceBroken(1510);
+            brokenLane.OnKeyRelease(1510, brokenScore);
+            Check(brokenScore.Combo == 0, "Releasing a second time also breaks the recovered combo");
+            brokenLane.OnKeyPress(1650, brokenScore);
+            AdvanceBroken(1800);
+            brokenLane.OnKeyRelease(1800, brokenScore);
+            Check(brokenScore.TotalJudgements == 1 && brokenHold.TailResult == Rulesets.Mania.Judgements.HitResult.Meh,
+                "Regrabbing gives ticks but can never lift the combined judgement above 50");
+
+            var unheld = new LongNote(1000, 1500, 0);
+            var classicWindows = new Rulesets.Mania.Judgements.ManiaHitWindows(5);
+            unheld.CheckHeadAutoMiss(1200, classicWindows);
+            unheld.TryJudgeTail(1500, classicWindows);
+            Check(!unheld.TailJudged, "A release without a corresponding hold cannot rescue a missed head");
+            unheld.CheckTailAutoMiss(1500 + classicWindows.AutoMissWindow, classicWindows);
+            Check(unheld.TailResult == Rulesets.Mania.Judgements.HitResult.Miss, "An unheld tail expires as a single Miss");
+
+            foreach (double rate in new[] { 0.75, 1.0, 1.5 })
+            {
+                using var autoLane = new Rulesets.Mania.UI.Column(0, 0, 50, 720, null!, 5, speedMultiplier: rate);
+                var autoScore = new Rulesets.Mania.Scoring.ManiaScoreProcessor(0, 2, 5, false, new());
+                double end = 1000 + 320 * rate;
+                autoLane.AddHitObject(new LongNote(1000, end, 0));
+                autoLane.AddHitObject(new LongNote(end, end + 60 * rate, 0));
+                var auto = new Nullscent.Gameplay.ManiaAutoplay(new[]
+                {
+                    new HoldNote { StartTime = 1000, EndTime = end, Column = 0 },
+                    new HoldNote { StartTime = end, EndTime = end + 60 * rate, Column = 0 }
+                }, 4);
+                auto.Advance(2000, (_, time, pressed) =>
+                {
+                    Rulesets.Mania.UI.ManiaPlayfield.AdvanceClassicLogicTo([autoLane], time, autoScore);
+                    if (pressed) autoLane.OnKeyPress(time, autoScore);
+                    else autoLane.OnKeyRelease(time, autoScore);
+                });
+                Check(autoScore.Score == 1_000_000 && autoScore.TotalJudgements == 2 && autoScore.MaxCombo == 7,
+                    $"ScoreV1 Auto scores adjacent LNs once and counts three 100 ms ticks at rate {rate}");
+            }
         }
 
         private static void TestGameplaySkipRules()
@@ -756,6 +855,17 @@ namespace Nullscent.Core
                 Check(store.AddScore(map, new LocalScore { Score = 800 }, hash), "manual score saved");
                 Check(new LocalScoreManager.Store(path).GetScores(map, hash).Single().Score == 800, "manual score reloads");
                 Check(File.ReadAllText(path).Contains("DT, AT"), "historical Auto kept on disk");
+                Check(store.GetScores(map, hash, scoreV1: true).Count == 0,
+                    "Historical records are never reclassified as ScoreV1");
+                for (int i = 0; i < 55; i++)
+                    Check(store.AddScore(map, new LocalScore { IsScoreV1 = true, Score = 900000 + i }, hash),
+                        "Manual ScoreV1 record saved");
+                var reopened = new LocalScoreManager.Store(path);
+                Check(reopened.GetScores(map, hash).Single().Score == 800,
+                    "ScoreV1 never evicts or outranks historical normalized records");
+                var scoreV1 = reopened.GetScores(map, hash, scoreV1: true);
+                Check(scoreV1.Count == 50 && scoreV1[0].Score == 900054 && scoreV1[^1].Score == 900005,
+                    "ScoreV1 retains its own ordered top 50 after reopening");
 
                 const string corrupt = "{ partial";
                 File.WriteAllText(path, corrupt);

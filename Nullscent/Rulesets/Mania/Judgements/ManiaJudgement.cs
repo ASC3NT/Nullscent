@@ -247,6 +247,20 @@ namespace Nullscent.Rulesets.Mania.Judgements
         /// <returns>The judgement result</returns>
         public HitResult JudgeHit(double timeOffset)
         {
+            if (Ruleset == ManiaGameplayRuleset.Stable)
+            {
+                double error = Math.Round(timeOffset, MidpointRounding.AwayFromZero);
+                if (error > StableLimit(HitResult.Ok))
+                    return error <= StableLimit(HitResult.Miss) ? HitResult.Miss : HitResult.None;
+
+                foreach (var result in stableHitResults)
+                {
+                    if (Math.Abs(error) <= StableLimit(result))
+                        return result;
+                }
+                return HitResult.None;
+            }
+
             double absOffset = Math.Abs(timeOffset);
 
             // Early hits: check all windows
@@ -279,9 +293,17 @@ namespace Nullscent.Rulesets.Mania.Judgements
         /// </summary>
         public bool IsPastAutoMissWindow(double timeOffset)
         {
-            // Auto-miss happens after Miss window passes (late side)
-            return timeOffset > _windows[HitResult.Miss];
+            return Ruleset == ManiaGameplayRuleset.Stable
+                ? timeOffset >= AutoMissWindow
+                : timeOffset > AutoMissWindow;
         }
+
+        internal double AutoMissWindow => WindowFor(Ruleset == ManiaGameplayRuleset.Stable ? HitResult.Ok : HitResult.Miss);
+
+        private static readonly HitResult[] stableHitResults =
+            [HitResult.Perfect, HitResult.Great, HitResult.Good, HitResult.Ok, HitResult.Meh, HitResult.Miss];
+
+        private double StableLimit(HitResult result) => WindowFor(result) - 0.5;
 
         /// <summary>
         /// Evaluates a combined osu!stable ScoreV1 hold-note judgement from head press offset and tail release offset.
@@ -289,8 +311,12 @@ namespace Nullscent.Rulesets.Mania.Judgements
         /// </summary>
         public HitResult JudgeStableHoldCombined(double headOffset, double tailOffset, bool wasBroken)
         {
-            double okWindow = WindowFor(HitResult.Ok);
-            double mehWindow = WindowFor(HitResult.Meh);
+            // The stored +0.5 represents the rounding boundary for one input;
+            // do not multiply that half-millisecond when combining two rounded errors.
+            double okWindow = StableLimit(HitResult.Ok);
+            double mehWindow = StableLimit(HitResult.Meh);
+            headOffset = Math.Round(headOffset, MidpointRounding.AwayFromZero);
+            tailOffset = Math.Round(tailOffset, MidpointRounding.AwayFromZero);
 
             // Late MEH release is impossible -> Miss.
             if (tailOffset > okWindow)
@@ -307,15 +333,15 @@ namespace Nullscent.Rulesets.Mania.Judgements
             double absHead = Math.Abs(headOffset);
             double combinedError = absHead + Math.Abs(tailOffset);
 
-            double perfectWin = WindowFor(HitResult.Perfect);
+            double perfectWin = StableLimit(HitResult.Perfect);
             if (absHead <= perfectWin * 1.2 && combinedError <= perfectWin * 2.4)
                 return HitResult.Perfect;
 
-            double greatWin = WindowFor(HitResult.Great);
+            double greatWin = StableLimit(HitResult.Great);
             if (absHead <= greatWin * 1.1 && combinedError <= greatWin * 2.2)
                 return HitResult.Great;
 
-            double goodWin = WindowFor(HitResult.Good);
+            double goodWin = StableLimit(HitResult.Good);
             if (absHead <= goodWin && combinedError <= goodWin * 2.0)
                 return HitResult.Good;
 

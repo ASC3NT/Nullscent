@@ -20,7 +20,6 @@ namespace Nullscent.Rulesets.Mania.Scoring
     {
         private const double ScoreV1MaxScore = 1_000_000.0;
         private const double ScoreV1InitialBonus = 100.0;
-        private const double ScoreV1ModDivider = 1.0;
         private const int ScoreV1BonusRestoreCombo = 384;
 
         public long Score { get; private set; }
@@ -37,7 +36,7 @@ namespace Nullscent.Rulesets.Mania.Scoring
         public double EffectiveHpDrainRate => _effectiveHpDrainRate;
 
         /// <summary>
-        /// True when using authentic osu!mania ScoreV1 (Stable default, not ScoreV2/Lazer).
+        /// True when using osu!mania ScoreV1 (Stable default, not ScoreV2/Lazer).
         /// </summary>
         public bool UsesScoreV1 => _ruleset == ManiaGameplayRuleset.Stable && !_isScoreV2;
 
@@ -183,9 +182,9 @@ namespace Nullscent.Rulesets.Mania.Scoring
         /// <summary>
         /// Increments combo for an LN hold tick without affecting score, statistics, or health.
         /// </summary>
-        public void ApplyHoldComboTick()
+        public void ApplyHoldComboTicks(int count)
         {
-            Combo++;
+            Combo += count;
             MaxCombo = Math.Max(MaxCombo, Combo);
         }
 
@@ -202,20 +201,22 @@ namespace Nullscent.Rulesets.Mania.Scoring
                 _ => (0.0, 0.0, 0.0, 0.0, false)
             };
 
-            // Authentic osu!mania ScoreV1 order. Sources:
-            //  - osu-wiki Gameplay/Score/ScoreV1/osu!mania (PR #15073, verified in-game on cuttingedge b20260711).
-            //  - ppy's own stable ScoreV1 reimplementation: osu.Game.Rulesets.Mania.Tests/TestSceneScoring.cs (5640dd2f74).
-            // 1. Update Bonus BEFORE computing this hit's BonusScore (ModDivider = 1.0; Miss punishment is infinite -> 0).
-            double bonus = resetsBonus ? 0.0 : _bonus + hitBonus - (hitPunishment / ScoreV1ModDivider);
+            // Follow the wiki's unconditional Miss reset and update the bonus before scoring.
+            // lazer's legacy scoring test also restores after each 384 scored hits. Its
+            // counter tracks scoring events, not the visible combo (which includes LN ticks).
+            if (resetsBonus)
+            {
+                _bonus = 0;
+                _scoreV1Combo = 0;
+            }
+            else
+            {
+                _bonus = _scoreV1Combo != 0 && _scoreV1Combo % ScoreV1BonusRestoreCombo == 0
+                    ? ScoreV1InitialBonus
+                    : Math.Clamp(_bonus + hitBonus - hitPunishment, 0, ScoreV1InitialBonus);
+                _scoreV1Combo++;
+            }
 
-            // 2. Stable quirk: every 384 consecutive combo the Bonus is restored to 100
-            //    (evaluated with the combo *before* this hit is counted).
-            if (_scoreV1Combo != 0 && _scoreV1Combo % ScoreV1BonusRestoreCombo == 0)
-                bonus = ScoreV1InitialBonus;
-
-            _bonus = Math.Clamp(bonus, 0.0, 100.0);
-
-            // 3. Accumulate BaseScore (50%) and BonusScore (50%) in double precision, same operation order as stable.
             if (_totalHitObjects > 0)
             {
                 double scoreMultiplier = ScoreV1MaxScore * 0.5 / _totalHitObjects * _modMultiplier;
@@ -223,10 +224,7 @@ namespace Nullscent.Rulesets.Mania.Scoring
                 _baseScoreAccumulated += hitValue * scoreMultiplier / 320.0;
             }
 
-            if (result != HitResult.Miss) _scoreV1Combo++;
-            else _scoreV1Combo = 0;
-
-            // 4. Total = sum of all note scores rounded to the nearest integer (osu-wiki).
+            // Use the documented total rounding, not the historical test's display truncation.
             Score = (long)Math.Round(_baseScoreAccumulated + _bonusScoreAccumulated, MidpointRounding.AwayFromZero);
         }
 

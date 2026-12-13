@@ -153,9 +153,9 @@ namespace Nullscent.Skin
                     definition = SkinSourceDecoder.Load(validation.Directory, out _, candidateCompatibilityMode);
 
                 candidate = new SkinAssetResolver(_graphicsDevice, validation.Directory, _highResolutionSkinAssets);
-                var names = new HashSet<string>(SkinCatalog.ReferencedImages(definition), StringComparer.OrdinalIgnoreCase)
-                { "cursor", "cursortrail", "cursormiddle", "pause-overlay", "pause-continue", "pause-retry", "pause-back" };
-                foreach (string name in names)
+                // Pre-resolve UI/menu overlays only; Mania keymode animations and HUD glyphs
+                // are prepared eagerly inside TryCommitActivation without uploading unused static duplicates.
+                foreach (string name in new[] { "cursor", "cursortrail", "cursormiddle", "pause-overlay", "pause-continue", "pause-retry", "pause-back", "fail-background" })
                     candidate.Resolve(name);
                 SkinAssetResolver preparedAssets = candidate;
                 candidate = null;
@@ -216,12 +216,11 @@ namespace Nullscent.Skin
             SkinAssetResolver? candidateInternalAssets = null;
             try
             {
-                string? selectedRoot = string.IsNullOrWhiteSpace(CurrentSkinDirectory)
-                    ? (Directory.Exists(_internalSkinDirectory) ? _internalSkinDirectory : null)
-                    : CurrentSkinDirectory;
-                candidateAssets = new SkinAssetResolver(_graphicsDevice, selectedRoot, preferHighResolution);
                 candidateInternalAssets = new SkinAssetResolver(_graphicsDevice,
                     Directory.Exists(_internalSkinDirectory) ? _internalSkinDirectory : null, preferHighResolution);
+                candidateAssets = string.IsNullOrWhiteSpace(CurrentSkinDirectory)
+                    ? candidateInternalAssets
+                    : new SkinAssetResolver(_graphicsDevice, CurrentSkinDirectory, preferHighResolution);
 
                 SkinAssetResolver preparedAssets = candidateAssets;
                 SkinAssetResolver preparedInternalAssets = candidateInternalAssets;
@@ -266,9 +265,7 @@ namespace Nullscent.Skin
 
         public bool TryActivateInternal(Func<bool>? persistSelection = null)
         {
-            string? root = System.IO.Directory.Exists(_internalSkinDirectory) ? _internalSkinDirectory : null;
-            var candidate = new SkinAssetResolver(_graphicsDevice, root, _highResolutionSkinAssets);
-            return TryCommitActivation(candidate, _internalDefinition, string.Empty, null,
+            return TryCommitActivation(_internalAssets, _internalDefinition, string.Empty, null,
                 _legacyCompatibilityMode, persistSelection);
         }
 
@@ -320,9 +317,10 @@ namespace Nullscent.Skin
                 Version++;
                 NotifySkinChanged();
                 var replacedResolvers = new HashSet<SkinAssetResolver>();
-                if (!ReferenceEquals(previous.Assets, _assets) && replacedResolvers.Add(previous.Assets))
+                if (!ReferenceEquals(previous.Assets, _assets) && !ReferenceEquals(previous.Assets, _internalAssets)
+                    && replacedResolvers.Add(previous.Assets))
                     DisposeResolver(previous.Assets, "Previous skin");
-                if (!ReferenceEquals(previous.InternalAssets, _internalAssets)
+                if (!ReferenceEquals(previous.InternalAssets, _internalAssets) && !ReferenceEquals(previous.InternalAssets, _assets)
                     && replacedResolvers.Add(previous.InternalAssets))
                     DisposeResolver(previous.InternalAssets, "Previous internal fallback");
                 return true;
@@ -603,7 +601,8 @@ namespace Nullscent.Skin
                 var holdLight = ResolveAnimationCascade("hold lighting", 60, internalOnly,
                     new[] { holdLightAsset }, legacyLightingIsOptional ? Array.Empty<string?>() : new[] { internalProfile.LightingHoldAsset },
                     profile.HoldLightingTiming);
-                lanes.Add(new ResolvedManiaLane(lane, note, receptor, pressed, head, body, tail, noteLight, holdLight));
+                lanes.Add(new ResolvedManiaLane(lane, note, receptor, pressed, head, body, tail, noteLight, holdLight,
+                    ResolvedLaneFlips.Create(profile, i)));
             }
 
             var stage = new Dictionary<string, ResolvedSkinAnimation>(StringComparer.OrdinalIgnoreCase);
@@ -1095,12 +1094,18 @@ namespace Nullscent.Skin
 
         public bool FlipNote(int keyCount, int columnIndex, string part, bool downScroll)
         {
-            return ManiaSkinRules.FlipNote(Profile(keyCount), columnIndex, part, downScroll);
+            ResolvedManiaKeymode mode = GetResolvedKeymode(keyCount);
+            if ((uint)columnIndex < (uint)mode.Lanes.Count)
+                return mode.Lanes[columnIndex].Flips.FlipNote(part, downScroll);
+            return ManiaSkinRules.FlipNote(mode.Definition, columnIndex, part, downScroll);
         }
 
         public bool FlipKey(int keyCount, int columnIndex, bool pressed, bool downScroll)
         {
-            return ManiaSkinRules.FlipKey(Profile(keyCount), columnIndex, pressed, downScroll);
+            ResolvedManiaKeymode mode = GetResolvedKeymode(keyCount);
+            if ((uint)columnIndex < (uint)mode.Lanes.Count)
+                return mode.Lanes[columnIndex].Flips.FlipKey(pressed, downScroll);
+            return ManiaSkinRules.FlipKey(mode.Definition, columnIndex, pressed, downScroll);
         }
         public Texture2D? GetScorebarBg() =>
             (_currentDefinition.UsesStableLegacyUnits ? GetTexture("scorebar-bg-mania") : null) ?? GetTexture("scorebar-bg");
@@ -1155,7 +1160,8 @@ namespace Nullscent.Skin
 
         public void Dispose()
         {
-            _assets.Dispose();
+            if (!ReferenceEquals(_assets, _internalAssets))
+                _assets.Dispose();
             _internalAssets.Dispose();
             _blankTexture?.Dispose();
             GC.SuppressFinalize(this);

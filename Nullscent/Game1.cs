@@ -99,6 +99,7 @@ namespace Nullscent
         public string? StableLibraryPath => _stableLibrary?.Root ?? _settings.StableLibraryPath;
         internal Task<System.Collections.Generic.List<BeatmapSet>> LoadBeatmapIndex() =>
             _libraryIndex.Load(_settings.SongsDirectory, _stableLibrary?.Songs);
+        internal Nullscent.UI.BeatmapScanProgress BeatmapScanProgress => _libraryIndex.Progress;
 
         internal void Notify(string message, NoticeKind kind = NoticeKind.Info, Exception? exception = null) =>
             _notifications.Post(message, kind, exception);

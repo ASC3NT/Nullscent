@@ -53,26 +53,30 @@ namespace Nullscent.UI
         private string? _loadError;
         private const int CarouselItemHeight = 60;
         private const int CarouselTop = 80;
+        private int _keyboardFocus = -1;
+        private int _lastHoverWindowStart, _lastHoverWindowEnd;
+        private Keys _repeatingArrow;
+        private double _repeatRemaining;
         private void ScrollToSelected()
         {
-            if (_songList == null) return;
-            int targetIndex = -1;
-            for (int i = 0; i < _carouselItems.Count; i++)
-            {
-                var item = _carouselItems[i];
-                if (!item.IsSetHeader && item.SetIndex == _songList.SelectedSetIndex && item.DifficultyIndex == _songList.SelectedDifficultyIndex)
-                {
-                    targetIndex = i;
-                    break;
-                }
-            }
-            if (targetIndex != -1)
-            {
-                int pHeight = _game.WindowHeight - 120;
-                int iHeight = 60;
-                int vItems = Math.Max(1, pHeight / iHeight);
-                _scrollOffset = Math.Clamp(targetIndex - vItems / 2, 0, MaxCarouselScroll);
-            }
+            _keyboardFocus = _carouselItems.FindIndex(IsSelectedDifficulty);
+            ScrollToFocus();
+        }
+
+        private bool IsSelectedDifficulty(CarouselItem item) => !item.IsSetHeader && IsCarouselSelected(item);
+
+        private void ScrollToFocus()
+        {
+            if (_keyboardFocus < 0) return;
+            int visibleCards = Math.Max(1, (_game.WindowHeight - CarouselTop - 40) / CarouselItemHeight);
+            _scrollOffset = Math.Clamp(_keyboardFocus - visibleCards / 2, 0, MaxCarouselScroll);
+        }
+
+        internal static int MoveCarouselFocus(int index, int count, int direction)
+        {
+            if (count == 0) return -1;
+            if (index < 0) return direction > 0 ? 0 : count - 1;
+            return (index + direction + count) % count;
         }
 
         private class CarouselItem
@@ -82,6 +86,8 @@ namespace Nullscent.UI
             public BeatmapDifficulty? Difficulty { get; set; }
             public int SetIndex { get; set; }
             public int DifficultyIndex { get; set; }
+            public float Hover { get; set; }
+            public float Focus { get; set; }
         }
 
         private readonly List<CarouselItem> _carouselItems = new();
@@ -89,6 +95,7 @@ namespace Nullscent.UI
         private void RebuildCarouselItems()
         {
             _carouselItems.Clear();
+            _keyboardFocus = -1;
             if (_songList == null) return;
 
             var filteredSets = _songList.FilteredBeatmapSets;
@@ -140,11 +147,45 @@ namespace Nullscent.UI
                 + 10 + (int)(distance * distance * 40f);
             if (!item.IsSetHeader) x += 25;
             if (IsCarouselSelected(item)) x -= item.IsSetHeader ? 10 : 15;
+            x -= (int)(item.Focus * 16 + item.Hover * 10);
             return new Rectangle(x, y, panelWidth - (item.IsSetHeader ? 20 : 45), CarouselItemHeight);
         }
 
         private bool IsCarouselSelected(CarouselItem item) => item.SetIndex == _songList!.SelectedSetIndex &&
             (item.IsSetHeader || item.DifficultyIndex == _songList.SelectedDifficultyIndex);
+
+        private int HitCarouselCard(Point point)
+        {
+            if (point.Y < CarouselTop || point.Y >= _game.WindowHeight - 40) return -1;
+            for (int i = FirstVisibleCard; i < EndVisibleCard; i++)
+            {
+                if (CarouselBounds(_carouselItems[i], i).Contains(point)) return i;
+            }
+            return -1;
+        }
+
+        private void AnimateCarousel(float delta, int hovered)
+        {
+            int start = FirstVisibleCard;
+            int end = EndVisibleCard;
+            for (int i = _lastHoverWindowStart; i < Math.Min(_lastHoverWindowEnd, _carouselItems.Count); i++)
+            {
+                if (i >= start && i < end) continue;
+                _carouselItems[i].Hover = _carouselItems[i].Focus = 0;
+            }
+            _lastHoverWindowStart = start;
+            _lastHoverWindowEnd = end;
+
+            for (int i = start; i < end; i++)
+            {
+                var card = _carouselItems[i];
+                card.Hover = SmoothHighlight(card.Hover, hovered == i, delta);
+                card.Focus = SmoothHighlight(card.Focus, _keyboardFocus == i, delta);
+            }
+        }
+
+        internal static float SmoothHighlight(float value, bool active, float delta) =>
+            MathHelper.Lerp(value, active ? 1 : 0, 1f - MathF.Exp(-delta * (active ? 28 : 11)));
 
         private int FirstVisibleCard => Math.Max(0, (int)MathF.Floor(_smoothScrollOffset));
         private int EndVisibleCard => Math.Min(_carouselItems.Count, FirstVisibleCard +
@@ -315,6 +356,8 @@ namespace Nullscent.UI
             {
                 _prevMouseState = currentMouseState;
                 _previousKeyboardState = currentKeyboardState;
+                _repeatingArrow = Keys.None;
+                AnimateCarousel((float)gameTime.ElapsedGameTime.TotalSeconds, -1);
                 return;
             }
 
@@ -432,41 +475,17 @@ namespace Nullscent.UI
                     _showModsOverlay = true;
                 }
 
-                // El carrusel se dibuja y se prueba con los mismos límites.
-                for (int i = FirstVisibleCard; i < EndVisibleCard; i++)
+                int hovered = _showModsOverlay ? -1 : HitCarouselCard(currentMouseState.Position);
+                if (!_showModsOverlay)
                 {
-                    var item = _carouselItems[i];
-                    var itemRect = Rectangle.Intersect(CarouselBounds(item, i),
-                        new Rectangle(0, CarouselTop, _game.WindowWidth, _game.WindowHeight - CarouselTop - 40));
-                    if (itemRect.Contains(currentMouseState.X, currentMouseState.Y))
-                    {
-                        if (currentMouseState.LeftButton == ButtonState.Pressed && _prevMouseState.LeftButton == ButtonState.Released)
-                        {
-                            if (item.IsSetHeader)
-                            {
-                                _songList.SelectedSetIndex = item.SetIndex;
-                                _songList.SelectedDifficultyIndex = 0;
-                            }
-                            else
-                            {
-                                if (_songList.SelectedSetIndex == item.SetIndex && _songList.SelectedDifficultyIndex == item.DifficultyIndex)
-                                {
-                                    StartSelectedBeatmap();
-                                }
-                                else
-                                {
-                                    _songList.SelectedSetIndex = item.SetIndex;
-                                    _songList.SelectedDifficultyIndex = item.DifficultyIndex;
-                                }
-                            }
-                            if (item.IsSetHeader) RebuildCarouselItems();
-                            break;
-                        }
-                    }
+                    bool clicked = currentMouseState.LeftButton == ButtonState.Pressed &&
+                        _prevMouseState.LeftButton == ButtonState.Released;
+                    if (clicked && hovered >= 0)
+                        ActivateItem(_carouselItems[hovered], playIfAlreadySelected: true);
+                    else
+                        HandleInput(currentKeyboardState, gameTime.ElapsedGameTime.TotalSeconds);
                 }
-
-                // Input handling
-                HandleInput(currentKeyboardState);
+                AnimateCarousel((float)gameTime.ElapsedGameTime.TotalSeconds, hovered);
             }
 
             // Procesar re-escaneo asíncrono desde el hilo principal
@@ -482,7 +501,24 @@ namespace Nullscent.UI
             _prevMouseState = currentMouseState;
         }
 
-        private void HandleInput(KeyboardState keyboardState)
+        private void ActivateItem(CarouselItem item, bool playIfAlreadySelected)
+        {
+            if (_songList == null) return;
+            if (!item.IsSetHeader && IsCarouselSelected(item) && playIfAlreadySelected)
+            {
+                StartSelectedBeatmap();
+                return;
+            }
+
+            bool changeSet = _songList.SelectedSetIndex != item.SetIndex;
+            _songList.SelectedSetIndex = item.SetIndex;
+            if (!item.IsSetHeader || changeSet)
+                _songList.SelectedDifficultyIndex = item.IsSetHeader ? 0 : item.DifficultyIndex;
+            if (changeSet) RebuildCarouselItems();
+            ScrollToSelected();
+        }
+
+        private void HandleInput(KeyboardState keyboardState, double elapsed)
         {
             if (_songList == null) return;
 
@@ -493,18 +529,27 @@ namespace Nullscent.UI
                 RebuildCarouselItems();
                 ScrollToSelected();
             }
-            else if (IsKeyPressed(keyboardState, Keys.Up) || IsKeyPressed(keyboardState, Keys.Down))
+            else
             {
-                if (IsKeyPressed(keyboardState, Keys.Down)) _songList.SelectNextDifficulty();
-                else _songList.SelectPreviousDifficulty();
-                ScrollToSelected();
+                Keys arrow = keyboardState.IsKeyDown(Keys.Down) ? Keys.Down :
+                    keyboardState.IsKeyDown(Keys.Up) ? Keys.Up : Keys.None;
+                _repeatRemaining -= elapsed;
+                if (arrow != Keys.None && (arrow != _repeatingArrow || _repeatRemaining <= 0))
+                {
+                    _repeatRemaining = arrow != _repeatingArrow ? .28 : .065;
+                    _keyboardFocus = MoveCarouselFocus(_keyboardFocus, _carouselItems.Count, arrow == Keys.Down ? 1 : -1);
+                    ScrollToFocus();
+                }
+                _repeatingArrow = arrow;
             }
 
-            // Enter para iniciar beatmap
             if (IsKeyPressed(keyboardState, Keys.Enter) &&
                 keyboardState.IsKeyUp(Keys.LeftAlt) && keyboardState.IsKeyUp(Keys.RightAlt))
             {
-                StartSelectedBeatmap();
+                if (_keyboardFocus >= 0 && _keyboardFocus < _carouselItems.Count)
+                    ActivateItem(_carouselItems[_keyboardFocus], playIfAlreadySelected: true);
+                else
+                    StartSelectedBeatmap();
             }
 
             // Escape para volver al main menu o limpiar búsqueda
@@ -899,19 +944,24 @@ namespace Nullscent.UI
                 if (bounds.Y >= _game.WindowHeight - 40) break;
                 bool selected = IsCarouselSelected(item);
                 if (item.IsSetHeader)
-                    DrawCarouselSetHeader(item.Set, bounds.X, bounds.Y, bounds.Width, bounds.Height, selected);
+                    DrawCarouselSetHeader(item.Set, bounds.X, bounds.Y, bounds.Width, bounds.Height, selected, item.Hover, item.Focus);
                 else
-                    DrawCarouselDifficultyItem(item.Difficulty!, bounds.X, bounds.Y, bounds.Width, bounds.Height, selected);
+                    DrawCarouselDifficultyItem(item.Difficulty!, bounds.X, bounds.Y, bounds.Width, bounds.Height, selected, item.Hover, item.Focus);
             }
         }
 
-        private void DrawCarouselSetHeader(BeatmapSet set, int x, int y, int width, int height, bool isSelected)
+        private void DrawCarouselSetHeader(BeatmapSet set, int x, int y, int width, int height, bool isSelected, float hover, float focus)
         {
             if (_fontRenderer == null) return;
             var bgRect = new Rectangle(x, y, width, height);
             Color cardBg = isSelected ? _accentColor * 0.15f : _panelColor * 0.75f;
+            cardBg = Color.Lerp(cardBg, new Color(62, 48, 72), hover * .9f);
+            cardBg = Color.Lerp(cardBg, new Color(85, 48, 74), focus * .55f);
             _fontRenderer.DrawBox(bgRect, cardBg);
-            _fontRenderer.DrawBoxBorder(bgRect, isSelected ? _accentColor : Color.White * 0.1f, 1);
+            Color border = Color.Lerp(isSelected ? _accentColor : Color.White * .1f, Color.White, Math.Max(hover * .65f, focus * .8f));
+            _fontRenderer.DrawBoxBorder(bgRect, border, 1);
+            if (focus > .02f)
+                _fontRenderer.DrawBox(new Rectangle(x, y, 3, height), Color.White * focus);
             
             Color titleColor = isSelected ? Color.White : _dimTextColor;
             Color artistColor = isSelected ? _dimTextColor : _dimTextColor * 0.7f;
@@ -931,13 +981,18 @@ namespace Nullscent.UI
             }
         }
 
-        private void DrawCarouselDifficultyItem(BeatmapDifficulty diff, int x, int y, int width, int height, bool isSelected)
+        private void DrawCarouselDifficultyItem(BeatmapDifficulty diff, int x, int y, int width, int height, bool isSelected, float hover, float focus)
         {
             if (_fontRenderer == null) return;
             var bgRect = new Rectangle(x, y, width, height);
             Color cardBg = isSelected ? _accentColor * 0.25f : _panelColor * 0.5f;
+            cardBg = Color.Lerp(cardBg, new Color(62, 48, 72), hover * .9f);
+            cardBg = Color.Lerp(cardBg, new Color(85, 48, 74), focus * .55f);
             _fontRenderer.DrawBox(bgRect, cardBg);
-            _fontRenderer.DrawBoxBorder(bgRect, isSelected ? _accentColor : Color.White * 0.1f, 1);
+            Color border = Color.Lerp(isSelected ? _accentColor : Color.White * .1f, Color.White, Math.Max(hover * .65f, focus * .8f));
+            _fontRenderer.DrawBoxBorder(bgRect, border, 1);
+            if (focus > .02f)
+                _fontRenderer.DrawBox(new Rectangle(x, y, 3, height), Color.White * focus);
             
             Color titleColor = isSelected ? Color.White : _dimTextColor;
             string keyText = $"[{diff.KeyCount}K] ";
@@ -1127,7 +1182,7 @@ namespace Nullscent.UI
             var footerRect = new Rectangle(0, footerY, screenWidth, 40);
             _fontRenderer.DrawBox(footerRect, new Color(15, 15, 20));
 
-            string controls = "← / → Songs   ↑ / ↓ Difficulties   Enter Play   Esc Back";
+            string controls = "← / → Songs   ↑ / ↓ Browse   Enter Select / Play   Esc Back";
             _fontRenderer.DrawTextCentered(controls, screenWidth / 2, footerY + 12, _dimTextColor);
         }
 

@@ -7,6 +7,11 @@ using Nullscent.Skin;
 
 namespace Nullscent.Config
 {
+    public enum FrameLimiterMode
+    {
+        VSync, VSyncVrr, Refresh2x, Refresh4x, Refresh8x, BasicallyUnlimited, Uncapped
+    }
+
     public enum HitErrorBarStyle
     {
         Lazer,
@@ -143,6 +148,13 @@ namespace Nullscent.Config
         /// Límite de FPS (0 = sin límite).
         /// </summary>
         public int FPSLimit { get; set; } = 0;
+
+        // Null preserves the original VSync/FPSLimit preference when opening an older settings file.
+        public FrameLimiterMode? FrameLimiter { get; set; }
+        [System.Text.Json.Serialization.JsonIgnore]
+        public FrameLimiterMode EffectiveFrameLimiter =>
+            FrameLimiter is { } mode && Enum.IsDefined(mode) ? mode
+                : VSync ? FrameLimiterMode.VSync : FrameLimiterMode.BasicallyUnlimited;
 
         /// <summary>
         /// Escala de UI (0.5 - 2.0).
@@ -410,6 +422,7 @@ namespace Nullscent.Config
             VSync = defaults.VSync;
             ScaleScrollSpeedWithBPM = defaults.ScaleScrollSpeedWithBPM;
             FPSLimit = defaults.FPSLimit;
+            FrameLimiter = defaults.FrameLimiter;
             UIScale = defaults.UIScale;
             ShowFPS = defaults.ShowFPS;
             CustomKeybinds = defaults.CustomKeybinds;

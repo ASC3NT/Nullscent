@@ -321,12 +321,43 @@ namespace Nullscent.Core
             Check(midTime >= clock.PreviousMapTimeMs && midTime <= clock.CurrentTime,
                 "mid-frame Stopwatch timestamp projects inside current frame slice");
 
-            // Large audio jump (> 25 ms drift) resyncs directly
+            // Large audio jump (> 15 ms drift) resyncs directly
             audio.CurrentPositionMs = 1200.0;
             ticks += MsToTicks(10.0);
             clock.Update(10.0);
             Check(Math.Abs(clock.CurrentTime - 1200.0) < 0.001,
-                "large drift beyond 25 ms resyncs directly to audio source");
+                "large drift beyond 15 ms resyncs directly to audio source");
+
+            // 3-minute stability check with quantized 20 ms BASS steps across NM, DT, HT
+            foreach (double rate in new[] { 1.0, 1.5, 0.75 })
+            {
+                long simTicks = 0;
+                var simAudio = new FakeAudioClockSource { CurrentPositionMs = 0.0, LengthMs = 300000.0, RateMultiplier = rate };
+                var simClock = new GameplayClock(simAudio, 0.0, () => simTicks);
+                simClock.Start();
+                simClock.Update(0); // starts audio at 0
+
+                double prevMap = 0.0;
+                double maxErr = 0.0;
+                const double frameRealMs = 1000.0 / 60.0;
+                const int totalFrames = 10800; // 3 full minutes at 60 FPS
+                for (int f = 1; f <= totalFrames; f++)
+                {
+                    double trueRealMs = f * frameRealMs;
+                    double trueMapMs = trueRealMs * rate;
+                    // Quantize BASS position to realistic 20 ms audio buffer steps
+                    simAudio.CurrentPositionMs = Math.Floor(trueMapMs / 20.0) * 20.0;
+                    simTicks = MsToTicks(trueRealMs);
+                    simClock.Update(frameRealMs);
+
+                    Check(simClock.CurrentTime >= prevMap, $"clock remains monotonic over 3 minutes at {rate}x");
+                    prevMap = simClock.CurrentTime;
+                    double err = Math.Abs(simClock.CurrentTime - trueMapMs);
+                    if (err > maxErr) maxErr = err;
+                }
+                // Quantized BASS lags true audio by up to 20 ms (average 10 ms), so interpolated clock stays bounded without runaway drift
+                Check(maxErr < 15.0, $"3-minute quantized BASS error stays bounded ({maxErr:F2} ms at {rate}x)");
+            }
         }
 
         private static void TestRawKeyboardInputAndFrameStall()
@@ -349,14 +380,16 @@ namespace Nullscent.Core
             raw.InjectEvent(Microsoft.Xna.Framework.Input.Keys.F, true, MsToTicks(25.0));   // OS repeat -> ignored
             raw.InjectEvent(Microsoft.Xna.Framework.Input.Keys.J, true, MsToTicks(30.0));   // 1030 ms
 
-            // Frame 2 arrives after 40 ms stall
+            // Frame 2 arrives after 40 ms stall; also inject an event occurring AFTER frame 2's clock snapshot (42 ms)
+            raw.InjectEvent(Microsoft.Xna.Framework.Input.Keys.K, true, MsToTicks(42.0));   // belongs to Frame 3!
+
             ticks = MsToTicks(40.0);
             audio.CurrentPositionMs = 1040.0;
             clock.Update(40.0);
 
             var drained = new List<RawKeyEvent>();
-            raw.DrainTo(drained);
-            Check(drained.Count == 4, "all 4 physical transitions inside 40 ms stall are preserved and OS repeat ignored");
+            raw.DrainUpTo(clock.LastUpdateTicks, drained);
+            Check(drained.Count == 4, "DrainUpTo watermark drains exactly the 4 events <= frame 2 snapshot and leaves frame 3 event queued");
 
             double t0 = clock.MapStopwatchTicksToMapTime(drained[0].StopwatchTicks);
             double t1 = clock.MapStopwatchTicksToMapTime(drained[1].StopwatchTicks);
@@ -367,6 +400,15 @@ namespace Nullscent.Core
             Check(Math.Abs(t1 - 1012.0) < 0.05 && !drained[1].Pressed, "release at 1012 ms inside stall is not lost");
             Check(Math.Abs(t2 - 1020.0) < 0.05 && Math.Abs(t3 - 1030.0) < 0.05,
                 "multiple keys during stall retain distinct chronological timestamps instead of collapsing to 1040 ms");
+
+            // Frame 3 arrives at 1056 ms and drains the 1042 ms event cleanly inside [1040, 1056]
+            ticks = MsToTicks(56.0);
+            audio.CurrentPositionMs = 1056.0;
+            clock.Update(16.0);
+            var drainedFrame3 = new List<RawKeyEvent>();
+            raw.DrainUpTo(clock.LastUpdateTicks, drainedFrame3);
+            Check(drainedFrame3.Count == 1 && Math.Abs(clock.MapStopwatchTicksToMapTime(drainedFrame3[0].StopwatchTicks) - 1042.0) < 0.05,
+                "post-watermark event is cleanly delivered in the next frame at its exact timestamp");
 
             // Skin VRAM budget accounting check
             Check(Skin.SkinAssetResolver.CanAllocateWithinBudget(0, 1024, 1024, Skin.SkinAssetResolver.DefaultMaxVramBytes, out long texBytes)

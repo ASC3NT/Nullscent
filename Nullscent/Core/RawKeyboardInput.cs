@@ -11,29 +11,62 @@ using Microsoft.Xna.Framework.Input;
 namespace Nullscent.Core
 {
     /// <summary>
-    /// High-resolution keyboard transition captured directly from Win32 WM_INPUT (Raw Input)
-    /// with an exact Stopwatch timestamp independent of the render/update frame rate.
+    /// High-resolution keyboard transition captured on a dedicated Win32 Raw Input thread
+    /// with an exact Stopwatch timestamp independent of the main render/update thread.
     /// </summary>
     internal readonly record struct RawKeyEvent(Keys Key, bool Pressed, long StopwatchTicks, long Sequence);
 
     /// <summary>
-    /// Captures Win32 WM_INPUT keyboard make/break transitions directly in WndProc,
-    /// stamping each physical edge with Stopwatch.GetTimestamp() so fast press+release
-    /// transitions occurring between two frames (or during a frame drop) are never lost.
+    /// Captures Win32 WM_INPUT keyboard make/break transitions on a dedicated high-priority background
+    /// thread owning an HWND_MESSAGE window (RIDEV_INPUTSINK + foreground window check).
+    /// Because its GetMessage loop is completely decoupled from MonoGame's main thread, physical key
+    /// transitions arriving during a main-thread stall still receive their true arrival Stopwatch
+    /// timestamps rather than being delayed until the main thread resumes.
     /// </summary>
     internal sealed class RawKeyboardInput : IDisposable
     {
-        private const int GWLP_WNDPROC = -4;
+        private static readonly IntPtr HWND_MESSAGE = new(-3);
+        private const uint WM_CLOSE = 0x0010;
+        private const uint WM_DESTROY = 0x0002;
         private const uint WM_INPUT = 0x00FF;
-        private const uint WM_KILLFOCUS = 0x0008;
         private const uint RID_INPUT = 0x10000003;
         private const uint RIM_TYPEKEYBOARD = 1;
+        private const uint RIDEV_INPUTSINK = 0x00000100;
         private const ushort RI_KEY_BREAK = 0x0001;
         private const ushort RI_KEY_E0 = 0x0002;
         private const ushort HID_USAGE_PAGE_GENERIC = 0x01;
         private const ushort HID_USAGE_GENERIC_KEYBOARD = 0x06;
 
         private delegate IntPtr WndProcDelegate(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct WNDCLASSEXW
+        {
+            public uint cbSize;
+            public uint style;
+            public IntPtr lpfnWndProc;
+            public int cbClsExtra;
+            public int cbWndExtra;
+            public IntPtr hInstance;
+            public IntPtr hIcon;
+            public IntPtr hCursor;
+            public IntPtr hbrBackground;
+            public string? lpszMenuName;
+            public string lpszClassName;
+            public IntPtr hIconSm;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct MSG
+        {
+            public IntPtr hwnd;
+            public uint message;
+            public IntPtr wParam;
+            public IntPtr lParam;
+            public uint time;
+            public int ptX;
+            public int ptY;
+        }
 
         [StructLayout(LayoutKind.Sequential)]
         private struct RAWINPUTDEVICE
@@ -71,6 +104,45 @@ namespace Nullscent.Core
             public RAWKEYBOARD Keyboard;
         }
 
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+        private static extern IntPtr GetModuleHandleW(string? lpModuleName);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern ushort RegisterClassExW([In] ref WNDCLASSEXW lpwcx);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool UnregisterClassW(string lpClassName, IntPtr hInstance);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern IntPtr CreateWindowExW(
+            uint dwExStyle, string lpClassName, string lpWindowName, uint dwStyle,
+            int x, int y, int nWidth, int nHeight,
+            IntPtr hWndParent, IntPtr hMenu, IntPtr hInstance, IntPtr lpParam);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool DestroyWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr DefWindowProcW(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        private static extern int GetMessageW(out MSG lpMsg, IntPtr hWnd, uint wMsgFilterMin, uint wMsgFilterMax);
+
+        [DllImport("user32.dll")]
+        private static extern bool TranslateMessage([In] ref MSG lpMsg);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr DispatchMessageW([In] ref MSG lpMsg);
+
+        [DllImport("user32.dll")]
+        private static extern void PostQuitMessage(int nExitCode);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool PostMessageW(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetForegroundWindow();
+
         [DllImport("user32.dll", SetLastError = true)]
         private static extern bool RegisterRawInputDevices(
             [In] RAWINPUTDEVICE[] pRawInputDevices, uint uiNumDevices, uint cbSize);
@@ -79,76 +151,127 @@ namespace Nullscent.Core
         private static extern uint GetRawInputData(
             IntPtr hRawInput, uint uiCommand, out RAWINPUT pData, ref uint pcbSize, uint cbSizeHeader);
 
-        [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW", SetLastError = true)]
-        private static extern IntPtr SetWindowLongPtr64(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
-
-        [DllImport("user32.dll", EntryPoint = "SetWindowLongW", SetLastError = true)]
-        private static extern IntPtr SetWindowLong32(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
-
-        [DllImport("user32.dll")]
-        private static extern IntPtr CallWindowProcW(IntPtr lpPrevWndFunc, IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
-
-        private static IntPtr SetWindowLongPtr(IntPtr hWnd, int nIndex, IntPtr newProc) =>
-            IntPtr.Size == 8 ? SetWindowLongPtr64(hWnd, nIndex, newProc) : SetWindowLong32(hWnd, nIndex, newProc);
-
         private readonly ConcurrentQueue<RawKeyEvent> _queue = new();
         private readonly bool[] _keyDown = new bool[256];
         private long _sequence;
 
-        private IntPtr _hwnd;
-        private IntPtr _previousWndProc;
+        private readonly IntPtr _gameHwnd;
+        private IntPtr _messageHwnd;
+        private Thread? _inputThread;
         private WndProcDelegate? _wndProcDelegate;
-        private bool _disposed;
+        private volatile bool _attached;
+        private volatile bool _disposed;
 
-        public bool IsAttached => _hwnd != IntPtr.Zero && _previousWndProc != IntPtr.Zero && !_disposed;
+        public bool IsAttached => _attached && !_disposed;
 
-        private RawKeyboardInput() { }
-
-        /// <summary>
-        /// Creates a standalone queue instance for deterministic headless tests (no Win32 hook).
-        /// </summary>
-        internal static RawKeyboardInput CreateForTesting() => new();
-
-        /// <summary>
-        /// Attaches a Win32 WM_INPUT keyboard hook to the specified window handle.
-        /// Returns null if the handle is invalid or registration fails (caller falls back to polling).
-        /// </summary>
-        public static RawKeyboardInput? TryAttach(IntPtr hwnd)
+        private RawKeyboardInput(IntPtr gameHwnd)
         {
-            if (hwnd == IntPtr.Zero || !OperatingSystem.IsWindows())
+            _gameHwnd = gameHwnd;
+        }
+
+        /// <summary>
+        /// Creates a standalone queue instance for deterministic headless tests (no Win32 thread).
+        /// </summary>
+        internal static RawKeyboardInput CreateForTesting() => new(IntPtr.Zero);
+
+        /// <summary>
+        /// Starts a dedicated high-priority Win32 Raw Input thread monitoring keyboard events while
+        /// <paramref name="gameHwnd"/> is the foreground window. Returns null if startup fails.
+        /// </summary>
+        public static RawKeyboardInput? TryAttach(IntPtr gameHwnd)
+        {
+            if (gameHwnd == IntPtr.Zero || !OperatingSystem.IsWindows())
                 return null;
 
-            var instance = new RawKeyboardInput();
+            var instance = new RawKeyboardInput(gameHwnd);
+            using var ready = new ManualResetEventSlim(false);
+            bool succeeded = false;
+
+            var thread = new Thread(() => instance.RunMessageLoop(ready, ref succeeded))
+            {
+                Name = "Nullscent-RawInput",
+                IsBackground = true,
+                Priority = ThreadPriority.Highest
+            };
+            instance._inputThread = thread;
+            thread.Start();
+
+            if (!ready.Wait(1000) || !succeeded)
+            {
+                instance.Dispose();
+                return null;
+            }
+
+            instance._attached = true;
+            return instance;
+        }
+
+        private void RunMessageLoop(ManualResetEventSlim ready, ref bool succeeded)
+        {
+            IntPtr hInstance = GetModuleHandleW(null);
+            string className = $"NullscentRawInput_{Guid.NewGuid():N}";
+            _wndProcDelegate = MessageWndProc;
+
+            var wc = new WNDCLASSEXW
+            {
+                cbSize = (uint)Marshal.SizeOf<WNDCLASSEXW>(),
+                lpfnWndProc = Marshal.GetFunctionPointerForDelegate(_wndProcDelegate),
+                hInstance = hInstance,
+                lpszClassName = className
+            };
+
+            if (RegisterClassExW(ref wc) == 0)
+            {
+                ready.Set();
+                return;
+            }
+
             try
             {
+                _messageHwnd = CreateWindowExW(
+                    0, className, string.Empty, 0, 0, 0, 0, 0,
+                    HWND_MESSAGE, IntPtr.Zero, hInstance, IntPtr.Zero);
+
+                if (_messageHwnd == IntPtr.Zero)
+                {
+                    ready.Set();
+                    return;
+                }
+
                 var devices = new[]
                 {
                     new RAWINPUTDEVICE
                     {
                         UsagePage = HID_USAGE_PAGE_GENERIC,
                         Usage = HID_USAGE_GENERIC_KEYBOARD,
-                        Flags = 0, // Focused window only
-                        Target = hwnd
+                        Flags = RIDEV_INPUTSINK,
+                        Target = _messageHwnd
                     }
                 };
 
                 if (!RegisterRawInputDevices(devices, (uint)devices.Length, (uint)Marshal.SizeOf<RAWINPUTDEVICE>()))
-                    return null;
+                {
+                    DestroyWindow(_messageHwnd);
+                    _messageHwnd = IntPtr.Zero;
+                    ready.Set();
+                    return;
+                }
 
-                instance._wndProcDelegate = instance.WndProc;
-                IntPtr newProc = Marshal.GetFunctionPointerForDelegate(instance._wndProcDelegate);
-                IntPtr prev = SetWindowLongPtr(hwnd, GWLP_WNDPROC, newProc);
-                if (prev == IntPtr.Zero)
-                    return null;
+                succeeded = true;
+                ready.Set();
 
-                instance._hwnd = hwnd;
-                instance._previousWndProc = prev;
-                return instance;
+                while (GetMessageW(out MSG msg, IntPtr.Zero, 0, 0) > 0)
+                {
+                    TranslateMessage(ref msg);
+                    DispatchMessageW(ref msg);
+                }
             }
-            catch
+            finally
             {
-                instance.Dispose();
-                return null;
+                _attached = false;
+                _messageHwnd = IntPtr.Zero;
+                UnregisterClassW(className, hInstance);
+                _wndProcDelegate = null;
             }
         }
 
@@ -164,6 +287,25 @@ namespace Nullscent.Core
 
             long seq = Interlocked.Increment(ref _sequence);
             _queue.Enqueue(new RawKeyEvent(key, pressed, stopwatchTicks, seq));
+        }
+
+        /// <summary>
+        /// Drains all queued events whose Stopwatch timestamp is &lt;= <paramref name="maxStopwatchTicks"/>.
+        /// Any event arriving after the frame's clock snapshot stays queued for the next frame, guaranteeing
+        /// strict temporal monotonicity across frame boundaries (no late events relative to expired misses).
+        /// </summary>
+        public int DrainUpTo(long maxStopwatchTicks, List<RawKeyEvent> destination)
+        {
+            int count = 0;
+            while (_queue.TryPeek(out var head) && head.StopwatchTicks <= maxStopwatchTicks)
+            {
+                if (_queue.TryDequeue(out var ev))
+                {
+                    destination.Add(ev);
+                    count++;
+                }
+            }
+            return count;
         }
 
         public int DrainTo(List<RawKeyEvent> destination)
@@ -188,19 +330,36 @@ namespace Nullscent.Core
             ClearPending();
         }
 
-        private IntPtr WndProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam)
+        private IntPtr MessageWndProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam)
         {
             if (msg == WM_INPUT)
             {
                 long timestamp = Stopwatch.GetTimestamp();
-                ProcessRawInput(lParam, timestamp);
-            }
-            else if (msg == WM_KILLFOCUS)
-            {
-                Array.Clear(_keyDown, 0, _keyDown.Length);
+                if (_gameHwnd != IntPtr.Zero && GetForegroundWindow() == _gameHwnd)
+                {
+                    ProcessRawInput(lParam, timestamp);
+                }
+                else
+                {
+                    // Clear held state if focus left the game window so Alt+Tab never leaves stuck keys.
+                    Array.Clear(_keyDown, 0, _keyDown.Length);
+                }
+                return IntPtr.Zero;
             }
 
-            return CallWindowProcW(_previousWndProc, hWnd, msg, wParam, lParam);
+            if (msg == WM_CLOSE)
+            {
+                DestroyWindow(hWnd);
+                return IntPtr.Zero;
+            }
+
+            if (msg == WM_DESTROY)
+            {
+                PostQuitMessage(0);
+                return IntPtr.Zero;
+            }
+
+            return DefWindowProcW(hWnd, msg, wParam, lParam);
         }
 
         private void ProcessRawInput(IntPtr rawInputHandle, long timestamp)
@@ -244,7 +403,6 @@ namespace Nullscent.Core
 
         internal static Keys MapVirtualKey(ushort vkey, ushort makeCode, bool isE0)
         {
-            // Distinguish left/right modifier keys the same way MonoGame/Windows does.
             return vkey switch
             {
                 0x10 => makeCode == 0x36 ? Keys.RightShift : Keys.LeftShift,
@@ -258,19 +416,22 @@ namespace Nullscent.Core
         {
             if (_disposed) return;
             _disposed = true;
+            _attached = false;
 
-            if (_hwnd != IntPtr.Zero && _previousWndProc != IntPtr.Zero)
+            IntPtr hwnd = _messageHwnd;
+            if (hwnd != IntPtr.Zero)
             {
-                try
-                {
-                    SetWindowLongPtr(_hwnd, GWLP_WNDPROC, _previousWndProc);
-                }
+                try { PostMessageW(hwnd, WM_CLOSE, IntPtr.Zero, IntPtr.Zero); }
                 catch { }
             }
 
-            _hwnd = IntPtr.Zero;
-            _previousWndProc = IntPtr.Zero;
-            _wndProcDelegate = null;
+            if (_inputThread != null && _inputThread.IsAlive && Thread.CurrentThread != _inputThread)
+            {
+                try { _inputThread.Join(500); }
+                catch { }
+            }
+
+            _inputThread = null;
             ClearPending();
         }
     }

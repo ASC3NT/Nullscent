@@ -117,6 +117,28 @@ namespace Nullscent.Skin
                 var anim = new ResolvedSkinAnimation(new Microsoft.Xna.Framework.Graphics.Texture2D[3], 60);
                 Assert(anim.ClampedFrameIndexAt(double.MaxValue / 2) == 2,
                     "ClampedFrameIndexAt must not overflow to 0 on large timestamps.");
+
+                // Precomputed ResolvedLaneFlips must match ManiaSkinRules for every part, key state, and scroll direction.
+                var flipConfig = new SkinConfig { HasSkinIni = true, Version = "2.5" };
+                var maniaCfg = new ManiaKeyConfig { NoteFlipWhenUpsideDown = false, KeyFlipWhenUpsideDown = false };
+                maniaCfg.NoteFlips["1H"] = true;
+                maniaCfg.NoteFlips["2"] = true;
+                maniaCfg.KeyFlips["2D"] = true;
+                flipConfig.ManiaConfigs[4] = maniaCfg;
+                var flipMode = LegacyManiaSkinAdapter.Decode(flipConfig).Keymodes[4];
+                for (int col = 0; col < 4; col++)
+                {
+                    var precomputed = ResolvedLaneFlips.Create(flipMode, col);
+                    foreach (bool down in new[] { true, false })
+                    {
+                        foreach (string part in new[] { "", "H", "L", "T" })
+                            Assert(precomputed.FlipNote(part, down) == ManiaSkinRules.FlipNote(flipMode, col, part, down),
+                                $"Precomputed FlipNote mismatch on col={col}, part={part}, down={down}.");
+                        foreach (bool pressed in new[] { false, true })
+                            Assert(precomputed.FlipKey(pressed, down) == ManiaSkinRules.FlipKey(flipMode, col, pressed, down),
+                                $"Precomputed FlipKey mismatch on col={col}, pressed={pressed}, down={down}.");
+                    }
+                }
             }
             finally
             {

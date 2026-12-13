@@ -53,7 +53,8 @@ namespace Nullscent.Skin
     {
         TextureAspect,
         ReferenceWidthAspect,
-        LaneWidthFraction
+        LaneWidthFraction,
+        LogicalTextureHeight
     }
 
     /// <summary>
@@ -406,10 +407,12 @@ namespace Nullscent.Skin
                         FramesPerSecond = 60
                     },
                     // The osu!mania skin table marks idle/pressed key images static.
+                    // Legacy keys stretch horizontally to ColumnWidth while keeping their
+                    // 1x logical texture height in 768-high design units (matching osu!stable / LegacyKeyArea).
                     ReceptorStyle = new SpriteStyleDefinition
                     {
                         LaneWidthRatio = 1f,
-                        HeightMode = SpriteHeightMode.TextureAspect,
+                        HeightMode = SpriteHeightMode.LogicalTextureHeight,
                         Animate = false
                     },
                     LongHeadStyle = new SpriteStyleDefinition { LaneWidthRatio = 1f, HeightMode = SpriteHeightMode.ReferenceWidthAspect, FramesPerSecond = 60 },

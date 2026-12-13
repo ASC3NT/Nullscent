@@ -126,6 +126,13 @@ namespace Nullscent.Skin
                 maniaCfg.KeyFlips["2D"] = true;
                 flipConfig.ManiaConfigs[4] = maniaCfg;
                 var flipMode = LegacyManiaSkinAdapter.Decode(flipConfig).Keymodes[4];
+                Assert(flipMode.ReceptorStyle.HeightMode == SpriteHeightMode.LogicalTextureHeight,
+                    "Legacy receptors must preserve their 1x logical texture height independently from ColumnWidth.");
+                float keyHeight = Rulesets.Mania.UI.Drawables.LongNoteRenderRules.GetPieceHeight(
+                    new SkinSpriteMetrics(1f, SpriteHeightMode.LogicalTextureHeight, 0f, 0f, 0f, 0f, null),
+                    75f, 200f, 108.8f, 108.8f, 1.0f, 1.0f);
+                AssertNear(keyHeight, 200f,
+                    "LogicalTextureHeight must keep logical texture height independently from ColumnWidth.");
                 for (int col = 0; col < 4; col++)
                 {
                     var precomputed = ResolvedLaneFlips.Create(flipMode, col);

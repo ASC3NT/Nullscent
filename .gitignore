@@ -15,6 +15,7 @@ x64/
 # Runtime files
 settings.json
 scores.json
+beatmap-cache.json
 nullscent_log.txt
 *.log
 **/Screenshots/

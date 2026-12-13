@@ -56,9 +56,30 @@ internal static class LibrarySelfTests
             string snapshot = Snapshot(stable) + Snapshot(stableSongs);
             var first = BeatmapScanner.ScanLibrariesAsync(songs, library.Songs).GetAwaiter().GetResult();
             Check(first.SelectMany(set => set.Difficulties).Count() == 2, "only mania, deduped by hash");
-            var index = new BeatmapLibraryIndex();
+            string cachePath = Path.Combine(root, "beatmap-cache.json");
+            var index = new BeatmapLibraryIndex(cachePath);
             Check(ReferenceEquals(index.Load(songs, library.Songs), index.Load(songs, library.Songs)), "shared in-flight index");
-            index.Load(songs, library.Songs).GetAwaiter().GetResult();
+            var initialCached = index.Load(songs, library.Songs).GetAwaiter().GetResult();
+            Check(File.Exists(cachePath) && initialCached.SelectMany(set => set.Difficulties).Count() == 2,
+                "first scan persists beatmap cache on disk");
+
+            // Simulate full app restart with a fresh BeatmapLibraryIndex instance pointing at the same cache file.
+            var restartedIndex = new BeatmapLibraryIndex(cachePath);
+            var warmLoaded = restartedIndex.Load(songs, library.Songs).GetAwaiter().GetResult();
+            Check(warmLoaded.SelectMany(set => set.Difficulties).Count() == 2,
+                "restart loads beatmaps directly from persistent disk cache");
+
+            // Adding a local map and pressing F5 (Invalidate) must incrementally pick up the new map.
+            File.WriteAllText(Path.Combine(localSet, "added.osu"), Map(mode: 3, start: 750));
+            restartedIndex.Invalidate();
+            var refreshed = restartedIndex.Load(songs, library.Songs).GetAwaiter().GetResult();
+            Check(refreshed.SelectMany(set => set.Difficulties).Count() == 3,
+                "F5 incremental rescan detects newly added beatmap and updates cache");
+            File.Delete(Path.Combine(localSet, "added.osu"));
+            restartedIndex.Invalidate();
+            var restored = restartedIndex.Load(songs, library.Songs).GetAwaiter().GetResult();
+            Check(restored.SelectMany(set => set.Difficulties).Count() == 2,
+                "F5 incremental rescan removes deleted beatmap from cache");
             index.Invalidate();
 
             var catalog = new SkinCatalog(skins);

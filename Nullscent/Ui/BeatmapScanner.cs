@@ -23,35 +23,31 @@ namespace Nullscent.UI
         TimeSpan? EstimatedRemaining);
 
     /// <summary>
-    /// Escanea directorios de beatmaps de forma asíncrona.
-    /// Agrupa beatmaps por BeatmapSetID y carga metadatos rápidamente.
+    /// Escanea directorios de beatmaps de forma asíncrona con caché persistente en disco.
+    /// Tras la primera carga, los inicios posteriores cargan directamente desde el índice en caché;
+    /// F5 o cambios en la biblioteca realizan un escaneo incremental en paralelo.
     /// </summary>
     public static class BeatmapScanner
     {
-        private static readonly System.Threading.SemaphoreSlim ScanGate = new(1);
-        private sealed record CachedChart(long Length, DateTime WriteTime, Beatmap.Beatmap Metadata, ManiaStarRatings? Stars);
+        private static readonly SemaphoreSlim ScanGate = new(1);
 
         // Scans can overlap when returning from gameplay or importing songs.
-        private static readonly ConcurrentDictionary<string, CachedChart> ChartCache
+        private static readonly ConcurrentDictionary<string, CachedBeatmapEntry> ChartCache
             = new(StringComparer.OrdinalIgnoreCase);
 
-        /// <summary>
-        /// Escanea un directorio de forma asíncrona y retorna lista de beatmap sets.
-        /// </summary>
-        /// <param name="songsDirectory">Directorio raíz donde buscar beatmaps</param>
-        /// <param name="progressCallback">Callback opcional para reportar progreso (current, total)</param>
-        /// <returns>Lista de beatmap sets encontrados</returns>
         public static Task<List<BeatmapSet>> ScanDirectoryAsync(string songsDirectory, Action<int, int>? progressCallback = null) =>
             ScanLibrariesAsync(songsDirectory, null, progressCallback);
 
         internal static async Task<List<BeatmapSet>> ScanLibrariesAsync(string local, string? external,
             Action<int, int>? progress = null, CancellationToken cancellation = default,
-            Action<BeatmapScanProgress>? detailedProgress = null)
+            Action<BeatmapScanProgress>? detailedProgress = null,
+            bool forceRescan = false,
+            string? cachePath = null)
         {
             await ScanGate.WaitAsync(cancellation).ConfigureAwait(false);
             try
             {
-                return await Task.Run(() => ScanDirectories(local, external, progress, cancellation, detailedProgress), cancellation)
+                return await Task.Run(() => ScanDirectories(local, external, progress, cancellation, detailedProgress, forceRescan, cachePath), cancellation)
                     .ConfigureAwait(false);
             }
             finally { ScanGate.Release(); }
@@ -59,11 +55,35 @@ namespace Nullscent.UI
 
         private static List<BeatmapSet> ScanDirectories(string local, string? external,
             Action<int, int>? progressCallback, CancellationToken cancellation,
-            Action<BeatmapScanProgress>? detailedProgress)
+            Action<BeatmapScanProgress>? detailedProgress,
+            bool forceRescan,
+            string? cachePath)
         {
             var clock = System.Diagnostics.Stopwatch.StartNew();
             void Report(BeatmapScanPhase phase, int current, int total, TimeSpan? eta = null) =>
                 detailedProgress?.Invoke(new BeatmapScanProgress(phase, current, total, clock.Elapsed, eta));
+
+            PersistentBeatmapCache? diskCache = null;
+            if (!string.IsNullOrWhiteSpace(cachePath))
+            {
+                diskCache = BeatmapLibraryCache.TryLoad(cachePath);
+                if (diskCache != null)
+                {
+                    foreach (var entry in diskCache.Entries)
+                    {
+                        if (!string.IsNullOrEmpty(entry.FilePath))
+                            ChartCache[entry.FilePath] = entry;
+                    }
+
+                    if (!forceRescan && diskCache.Entries.Count > 0 && BeatmapLibraryCache.MatchesRoots(diskCache, local, external))
+                    {
+                        Report(BeatmapScanPhase.Finalizing, diskCache.Entries.Count, diskCache.Entries.Count, TimeSpan.Zero);
+                        var cachedSets = BuildSetsFromEntries(diskCache.Entries);
+                        Console.WriteLine($"[BeatmapScanner] Loaded {cachedSets.Count} sets instantly from disk cache ({diskCache.Entries.Count} entries) in {clock.ElapsedMilliseconds}ms");
+                        return cachedSets;
+                    }
+                }
+            }
 
             Report(BeatmapScanPhase.Discovering, 0, 0);
             // Prefer the original stable source to an identical local copy when both are playable.
@@ -87,105 +107,147 @@ namespace Nullscent.UI
                     }
                 }
             }
+
             Report(BeatmapScanPhase.Parsing, 0, osuFiles.Count);
             var parseClock = System.Diagnostics.Stopwatch.StartNew();
-            var contents = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-            int skipped = 0;
-
-            // Parsear metadatos de cada archivo
-            var beatmaps = new List<(string FilePath, Beatmap.Beatmap Metadata, ManiaStarRatings? Stars)>();
+            var parsedEntries = new CachedBeatmapEntry?[osuFiles.Count];
             int processed = 0;
+            int skipped = 0;
+            long lastReportTicks = 0;
+            long reportIntervalTicks = System.Diagnostics.Stopwatch.Frequency / 15; // ~15 UI updates/sec max
 
-            foreach (var filePath in osuFiles)
+            var parallelOptions = new ParallelOptions
             {
-                cancellation.ThrowIfCancellationRequested();
+                CancellationToken = cancellation,
+                MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount - 1)
+            };
+
+            Parallel.For(0, osuFiles.Count, parallelOptions, index =>
+            {
+                string filePath = osuFiles[index];
                 try
                 {
                     var info = new FileInfo(filePath);
+                    long ticks = info.LastWriteTimeUtc.Ticks;
                     if (!ChartCache.TryGetValue(filePath, out var cached) ||
-                        cached.Length != info.Length || cached.WriteTime != info.LastWriteTimeUtc)
+                        cached.FileLength != info.Length || cached.LastWriteTimeUtcTicks != ticks)
                     {
                         var (map, stars) = BeatmapParser.ReadForSongSelect(filePath, hash =>
-                            cached?.Metadata.Hash == hash ? (true, cached.Stars) : (false, null));
-                        cached = new CachedChart(info.Length, info.LastWriteTimeUtc, map, stars);
+                            cached != null && cached.Mode == 3 && cached.Hash == hash
+                                ? (true, cached.ToStarRatings())
+                                : (false, null));
+                        cached = CachedBeatmapEntry.FromBeatmap(filePath, info.Length, info.LastWriteTimeUtc, map, stars);
                         ChartCache[filePath] = cached;
                     }
-
-                    var beatmap = cached.Metadata;
-                    if (beatmap.Metadata.Mode != 3) continue;
-                    var entry = (filePath, beatmap, cached.Stars);
-                    if (contents.TryAdd(beatmap.Hash, beatmaps.Count))
-                        beatmaps.Add(entry);
-                    else if (!HasAudio(beatmaps[contents[beatmap.Hash]].Metadata) && HasAudio(beatmap))
-                        beatmaps[contents[beatmap.Hash]] = entry;
+                    parsedEntries[index] = cached;
                 }
                 catch (Exception ex)
                 {
-                    if (skipped++ < 5)
+                    if (Interlocked.Increment(ref skipped) <= 5)
                         Console.WriteLine($"[BeatmapScanner] {Path.GetFileName(filePath)}: {ex.Message}");
                 }
                 finally
                 {
-                    processed++;
-                    progressCallback?.Invoke(processed, osuFiles.Count);
-                    double rate = processed / Math.Max(parseClock.Elapsed.TotalSeconds, 0.001);
-                    TimeSpan? eta = rate > 0 && osuFiles.Count > processed
-                        ? TimeSpan.FromSeconds((osuFiles.Count - processed) / rate)
-                        : TimeSpan.Zero;
-                    Report(BeatmapScanPhase.Parsing, processed, osuFiles.Count, eta);
+                    int done = Interlocked.Increment(ref processed);
+                    progressCallback?.Invoke(done, osuFiles.Count);
+                    long nowTicks = parseClock.ElapsedTicks;
+                    long prevTicks = Volatile.Read(ref lastReportTicks);
+                    if (done == osuFiles.Count || nowTicks - prevTicks >= reportIntervalTicks)
+                    {
+                        if (done == osuFiles.Count || Interlocked.CompareExchange(ref lastReportTicks, nowTicks, prevTicks) == prevTicks)
+                        {
+                            double rate = done / Math.Max(parseClock.Elapsed.TotalSeconds, 0.001);
+                            TimeSpan? eta = rate > 0 && osuFiles.Count > done
+                                ? TimeSpan.FromSeconds((osuFiles.Count - done) / rate)
+                                : TimeSpan.Zero;
+                            Report(BeatmapScanPhase.Parsing, done, osuFiles.Count, eta);
+                        }
+                    }
                 }
-            }
+            });
 
             if (skipped > 0) Console.WriteLine($"[BeatmapScanner] No se pudieron leer {skipped} archivos.");
             Report(BeatmapScanPhase.Finalizing, osuFiles.Count, osuFiles.Count);
-            // Agrupar por BeatmapSetID
-            var groupedBeatmaps = beatmaps
-                .GroupBy(b => b.Metadata.Metadata.BeatmapSetID > 0
-                    ? $"set:{b.Metadata.Metadata.BeatmapSetID}"
-                    : b.Metadata.Directory, StringComparer.OrdinalIgnoreCase)
+
+            var validEntries = new List<CachedBeatmapEntry>(osuFiles.Count);
+            for (int i = 0; i < parsedEntries.Length; i++)
+            {
+                if (parsedEntries[i] is { } entry)
+                    validEntries.Add(entry);
+            }
+
+            if (!string.IsNullOrWhiteSpace(cachePath))
+            {
+                var updatedCache = new PersistentBeatmapCache
+                {
+                    Version = PersistentBeatmapCache.CurrentVersion,
+                    LocalRoot = BeatmapLibraryCache.NormalizeRoot(local),
+                    ExternalRoot = string.IsNullOrWhiteSpace(external) ? null : BeatmapLibraryCache.NormalizeRoot(external),
+                    Entries = validEntries
+                };
+                BeatmapLibraryCache.TrySave(cachePath, updatedCache);
+            }
+
+            var beatmapSets = BuildSetsFromEntries(validEntries);
+            Console.WriteLine($"[BeatmapScanner] Scan complete: {beatmapSets.Count} sets ready in {clock.ElapsedMilliseconds}ms");
+            return beatmapSets;
+        }
+
+        private static List<BeatmapSet> BuildSetsFromEntries(List<CachedBeatmapEntry> entries)
+        {
+            var contents = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            var maniaEntries = new List<CachedBeatmapEntry>();
+
+            foreach (var entry in entries)
+            {
+                if (entry.Mode != 3) continue;
+                if (contents.TryAdd(entry.Hash, maniaEntries.Count))
+                    maniaEntries.Add(entry);
+                else if (!HasAudio(maniaEntries[contents[entry.Hash]]) && HasAudio(entry))
+                    maniaEntries[contents[entry.Hash]] = entry;
+            }
+
+            var groupedBeatmaps = maniaEntries
+                .GroupBy(b => b.BeatmapSetID > 0
+                    ? $"set:{b.BeatmapSetID}"
+                    : b.Directory, StringComparer.OrdinalIgnoreCase)
                 .ToList();
 
             Console.WriteLine($"[BeatmapScanner] Found {groupedBeatmaps.Count} beatmap sets");
 
-            // Crear BeatmapSet objects
-            var beatmapSets = new List<BeatmapSet>();
-
+            var beatmapSets = new List<BeatmapSet>(groupedBeatmaps.Count);
             foreach (var group in groupedBeatmaps)
             {
-                var firstBeatmap = group.First().Metadata;
-
+                var first = group.First();
                 var set = new BeatmapSet
                 {
-                    BeatmapSetID = firstBeatmap.Metadata.BeatmapSetID,
-                    Directory = firstBeatmap.Directory,
-                    Title = firstBeatmap.Metadata.Title,
-                    TitleUnicode = firstBeatmap.Metadata.TitleUnicode,
-                    Artist = firstBeatmap.Metadata.Artist,
-                    ArtistUnicode = firstBeatmap.Metadata.ArtistUnicode,
-                    Creator = firstBeatmap.Metadata.Creator
+                    BeatmapSetID = first.BeatmapSetID,
+                    Directory = first.Directory,
+                    Title = first.Title,
+                    TitleUnicode = first.TitleUnicode,
+                    Artist = first.Artist,
+                    ArtistUnicode = first.ArtistUnicode,
+                    Creator = first.Creator
                 };
 
-                // Crear difficulties
-                foreach (var (filePath, beatmap, stars) in group)
+                foreach (var entry in group)
                 {
-                    var difficulty = new BeatmapDifficulty
+                    set.Difficulties.Add(new BeatmapDifficulty
                     {
-                        Hash = beatmap.Hash,
-                        FilePath = filePath,
-                        DifficultyName = beatmap.Metadata.Version,
-                        KeyCount = beatmap.KeyCount,
-                        OverallDifficulty = beatmap.OverallDifficulty,
-                        HPDrainRate = beatmap.HPDrainRate,
-                        BPM = beatmap.MostCommonBPM,
-                        Length = beatmap.TotalLength,
-                        ObjectCount = beatmap.QuickObjectCount ?? beatmap.HitObjects.Count,
-                        BeatmapID = beatmap.Metadata.BeatmapID,
-                        AudioFilename = beatmap.Metadata.AudioFilename,
-                        PreviewTime = beatmap.Metadata.PreviewTime,
-                        StarRatings = stars
-                    };
-
-                    set.Difficulties.Add(difficulty);
+                        Hash = entry.Hash,
+                        FilePath = entry.FilePath,
+                        DifficultyName = entry.DifficultyName,
+                        KeyCount = entry.KeyCount,
+                        OverallDifficulty = entry.OverallDifficulty,
+                        HPDrainRate = entry.HPDrainRate,
+                        BPM = entry.BPM,
+                        Length = entry.Length,
+                        ObjectCount = entry.ObjectCount,
+                        BeatmapID = entry.BeatmapID,
+                        AudioFilename = entry.AudioFilename,
+                        PreviewTime = entry.PreviewTime,
+                        StarRatings = entry.ToStarRatings()
+                    });
                 }
 
                 set.Difficulties = set.Difficulties
@@ -196,19 +258,17 @@ namespace Nullscent.UI
                 beatmapSets.Add(set);
             }
 
-            // Ordenar sets por artista + título
             beatmapSets.Sort((a, b) =>
             {
                 int artistCompare = string.Compare(a.DisplayArtist, b.DisplayArtist, StringComparison.OrdinalIgnoreCase);
                 return artistCompare != 0 ? artistCompare : string.Compare(a.DisplayTitle, b.DisplayTitle, StringComparison.OrdinalIgnoreCase);
             });
 
-            Console.WriteLine($"[BeatmapScanner] Scan complete: {beatmapSets.Count} sets ready");
             return beatmapSets;
         }
 
-        private static bool HasAudio(Beatmap.Beatmap map) =>
-            !string.IsNullOrWhiteSpace(map.Metadata.AudioFilename) &&
-            File.Exists(Path.Combine(map.Directory, map.Metadata.AudioFilename));
+        private static bool HasAudio(CachedBeatmapEntry entry) =>
+            !string.IsNullOrWhiteSpace(entry.AudioFilename) &&
+            File.Exists(Path.Combine(entry.Directory, entry.AudioFilename));
     }
 }

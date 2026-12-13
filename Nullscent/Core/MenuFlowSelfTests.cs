@@ -126,6 +126,7 @@ namespace Nullscent.Core
             TestGameplayRulesets();
             TestGameplaySkipRules();
             TestGameplayClockInterpolation();
+            TestRawKeyboardInputAndFrameStall();
             TestScoreStorage();
             Console.WriteLine("[MenuFlowTests] Volume, pointer, song navigation, prelude, Auto and score storage checks passed.");
         }
@@ -326,6 +327,46 @@ namespace Nullscent.Core
             clock.Update(10.0);
             Check(Math.Abs(clock.CurrentTime - 1200.0) < 0.001,
                 "large drift beyond 25 ms resyncs directly to audio source");
+        }
+
+        private static void TestRawKeyboardInputAndFrameStall()
+        {
+            long ticks = 0;
+            long MsToTicks(double ms) => (long)Math.Round(ms * System.Diagnostics.Stopwatch.Frequency / 1000.0);
+
+            var audio = new FakeAudioClockSource { CurrentPositionMs = 1000.0, RateMultiplier = 1.0 };
+            var clock = new GameplayClock(audio, 0.0, () => ticks);
+            clock.Start();
+            clock.Seek(1000.0);
+            clock.Update(0); // Frame 1 at 1000 ms
+
+            var raw = RawKeyboardInput.CreateForTesting();
+
+            // Simulate a 40 ms frame stall (1000 ms -> 1040 ms) with fast press+release completely inside the stall
+            raw.InjectEvent(Microsoft.Xna.Framework.Input.Keys.D, true, MsToTicks(5.0));    // 1005 ms
+            raw.InjectEvent(Microsoft.Xna.Framework.Input.Keys.D, false, MsToTicks(12.0));  // 1012 ms (would be lost with polling)
+            raw.InjectEvent(Microsoft.Xna.Framework.Input.Keys.F, true, MsToTicks(20.0));   // 1020 ms
+            raw.InjectEvent(Microsoft.Xna.Framework.Input.Keys.F, true, MsToTicks(25.0));   // OS repeat -> ignored
+            raw.InjectEvent(Microsoft.Xna.Framework.Input.Keys.J, true, MsToTicks(30.0));   // 1030 ms
+
+            // Frame 2 arrives after 40 ms stall
+            ticks = MsToTicks(40.0);
+            audio.CurrentPositionMs = 1040.0;
+            clock.Update(40.0);
+
+            var drained = new List<RawKeyEvent>();
+            raw.DrainTo(drained);
+            Check(drained.Count == 4, "all 4 physical transitions inside 40 ms stall are preserved and OS repeat ignored");
+
+            double t0 = clock.MapStopwatchTicksToMapTime(drained[0].StopwatchTicks);
+            double t1 = clock.MapStopwatchTicksToMapTime(drained[1].StopwatchTicks);
+            double t2 = clock.MapStopwatchTicksToMapTime(drained[2].StopwatchTicks);
+            double t3 = clock.MapStopwatchTicksToMapTime(drained[3].StopwatchTicks);
+
+            Check(Math.Abs(t0 - 1005.0) < 0.05 && drained[0].Pressed, "press at 1005 ms preserves individual timestamp");
+            Check(Math.Abs(t1 - 1012.0) < 0.05 && !drained[1].Pressed, "release at 1012 ms inside stall is not lost");
+            Check(Math.Abs(t2 - 1020.0) < 0.05 && Math.Abs(t3 - 1030.0) < 0.05,
+                "multiple keys during stall retain distinct chronological timestamps instead of collapsing to 1040 ms");
         }
 
         private static void TestScoreStorage()

@@ -92,7 +92,6 @@ namespace Nullscent.Rulesets.Mania.Objects
             HeadResult = result;
             HeadHitTime = currentTime;
 
-            Console.WriteLine($"[LN] Head judged: {result} at {currentTime:F1}ms (offset: {offset:+0.0;-0.0}ms)");
 
             // State transition
             if (result == HitResult.Miss)
@@ -100,7 +99,6 @@ namespace Nullscent.Rulesets.Mania.Objects
                 // Head missed → transition to Broken, but don't fail tail immediately
                 State = LongNoteState.Broken;
                 _breakTime = StartTime;
-                Console.WriteLine($"[LN] Head missed → transitioned to Broken state");
             }
             else
             {
@@ -123,7 +121,6 @@ namespace Nullscent.Rulesets.Mania.Objects
                 TailJudged = true;
                 TailResult = HitResult.Miss;
                 TailReleaseTime = currentTime;
-                Console.WriteLine($"[LN] Released early → Tail Miss registered immediately, state: Broken");
             }
         }
 
@@ -184,7 +181,6 @@ namespace Nullscent.Rulesets.Mania.Objects
             TailResult = ApplyUnholdPenalty(result, totalUnhold);
             State = LongNoteState.Finished;
 
-            Console.WriteLine($"[LN] Tail judged: {TailResult} at {currentTime:F1}ms (base: {result}, unhold: {totalUnhold:F1}ms)");
         }
 
         /// <summary>
@@ -204,7 +200,6 @@ namespace Nullscent.Rulesets.Mania.Objects
                 // Transition to Broken state so the tail is still playable (osu! behavior)
                 State = LongNoteState.Broken;
                 _breakTime = currentTime;
-                Console.WriteLine($"[LN] Head auto-missed → transitioned to Broken state");
             }
         }
 
@@ -228,13 +223,11 @@ namespace Nullscent.Rulesets.Mania.Objects
                 {
                     TailResult = ApplyUnholdPenalty(HitResult.Perfect, _totalUnholdDuration);
                     State = LongNoteState.Finished;
-                    Console.WriteLine($"[LN] Tail auto-judged: {TailResult} (held through end)");
                 }
                 else
                 {
                     TailResult = HitResult.Miss;
                     State = LongNoteState.Finished;
-                    Console.WriteLine($"[LN] Tail auto-missed (not holding at the end)");
                 }
             }
         }

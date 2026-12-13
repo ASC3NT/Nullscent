@@ -154,7 +154,7 @@ namespace Nullscent.Skin
 
                 candidate = new SkinAssetResolver(_graphicsDevice, validation.Directory, _highResolutionSkinAssets);
                 var names = new HashSet<string>(SkinCatalog.ReferencedImages(definition), StringComparer.OrdinalIgnoreCase)
-                { "cursor" };
+                { "cursor", "cursortrail", "cursormiddle", "pause-overlay", "pause-continue", "pause-retry", "pause-back" };
                 foreach (string name in names)
                     candidate.Resolve(name);
                 SkinAssetResolver preparedAssets = candidate;
@@ -397,7 +397,8 @@ namespace Nullscent.Skin
         private void PrepareHudAssets()
         {
             foreach (string asset in new[] { "scorebar-bg", "scorebar-bg-mania", "scorebar-marker", "scorebar-ki",
-                         "scorebar-kidanger", "scorebar-kidanger2", "cursor", "hitlighting" })
+                         "scorebar-kidanger", "scorebar-kidanger2", "cursor", "cursortrail", "cursormiddle",
+                         "pause-overlay", "pause-continue", "pause-retry", "pause-back", "hitlighting" })
                 ResolveAsset(asset);
             GetAnimation("scorebar-colour");
             if (_currentDefinition.UsesStableLegacyUnits)

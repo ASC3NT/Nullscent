@@ -36,21 +36,25 @@ namespace Nullscent.Screens
         private float[] _hoverProgressArray = Array.Empty<float>();
 
         // Animación de deslizamiento
-        public bool IsOpen { get; set; } = false;
+        public bool IsOpen { get; private set; } = false;
         private float _currentX = -450f; // Ancho del panel es 420px + margen
         private const float PANEL_WIDTH = 420f;
 
         // Arrastre de sliders
         private int _draggingIndex = -1;
+        private float _lastDragFraction = -1;
+        private bool _dragChanged;
+        private bool _dismissalPending;
+        private int _dropdownOffset;
+        private const int OptionHeight = 26;
 
         // Configuración visual de Keybinds en el panel
         private bool _isBindingKey;
         private int _bindingKeyCount = 4;
         private int _bindingColumnIndex = -1;
         private bool _showKeybinds = false;
-        private float _keybindPanelProgress = 0.0f;
 
-        public bool IsFullyOpen => IsOpen && Math.Abs(_currentX) < 1.0f;
+        public bool OwnsInput => IsOpen || IsVisible || _dismissalPending;
         public bool IsVisible => _currentX > -PANEL_WIDTH + 1.0f;
 
         private bool EffectiveDownScroll
@@ -111,7 +115,7 @@ namespace Nullscent.Screens
             _settingItems.Add(OverlaySettingItem.CreateSlider(
                 "Legacy Meter Scale", 0.5f, 2f,
                 () => _settings.ScoreMeterScale,
-                value => { _settings.ScoreMeterScale = MathF.Round(value, 1); _settings.Save(); },
+                value => { _settings.ScoreMeterScale = MathF.Round(value, 1); },
                 () => $"{_settings.ScoreMeterScale:F1}x"
             ));
 
@@ -121,8 +125,7 @@ namespace Nullscent.Screens
                 () => (float)_settings.ScrollSpeed,
                 (val) => { 
                     int intVal = (int)Math.Round(val);
-                    _settings.ScrollSpeed = intVal; 
-                    _settings.Save(); 
+
                     Core.SettingsService.Instance.ScrollSpeed = (double)intVal;
                 },
                 () => _settings.ScrollSpeed.ToString()
@@ -165,7 +168,6 @@ namespace Nullscent.Screens
                 (val) => { 
                     Core.SettingsService.Instance.ReceptorPosition = val;
                     Core.SettingsService.Instance.UseSkinReceptorPosition = false;
-                    _settings.Save();
                 },
                 () => $"{(int)(_settings.ReceptorPosition * 100)}%"
             ));
@@ -183,7 +185,7 @@ namespace Nullscent.Screens
                 "Background Dim",
                 0.0f, 1.0f,
                 () => _settings.BackgroundDim,
-                (val) => { _settings.BackgroundDim = val; _settings.Save(); },
+                (val) => { _settings.BackgroundDim = val; },
                 () => $"{(int)(_settings.BackgroundDim * 100)}%"
             ));
 
@@ -201,9 +203,7 @@ namespace Nullscent.Screens
                 0.0f, 1.0f,
                 () => _settings.MasterVolume,
                 (val) => { 
-                    _settings.MasterVolume = val; 
-                    _settings.Save(); 
-                    _game.AudioEngine.Volume = val;
+
                     Core.SettingsService.Instance.MasterVolume = val;
                 },
                 () => $"{(int)(_settings.MasterVolume * 100)}%"
@@ -214,9 +214,7 @@ namespace Nullscent.Screens
                 0.0f, 1.0f,
                 () => _settings.MusicVolume,
                 (val) => { 
-                    _settings.MusicVolume = val; 
-                    _settings.Save(); 
-                    _game.AudioEngine.StreamVolume = val;
+
                     Core.SettingsService.Instance.MusicVolume = val;
                 },
                 () => $"{(int)(_settings.MusicVolume * 100)}%"
@@ -227,8 +225,7 @@ namespace Nullscent.Screens
                 0.0f, 1.0f,
                 () => _settings.HitsoundVolume,
                 (val) => { 
-                    _settings.HitsoundVolume = val; 
-                    _settings.Save(); 
+
                     Core.SettingsService.Instance.HitsoundVolume = val;
                 },
                 () => $"{(int)(_settings.HitsoundVolume * 100)}%"
@@ -239,8 +236,7 @@ namespace Nullscent.Screens
                 -250f, 250f,
                 () => (float)_settings.GlobalAudioOffset,
                 (val) => { 
-                    _settings.GlobalAudioOffset = (double)Math.Round(val); 
-                    _settings.Save(); 
+
                     Core.SettingsService.Instance.GlobalOffsetMs = (int)Math.Round(val);
                 },
                 () => $"{_settings.GlobalAudioOffset:F0}ms"
@@ -392,8 +388,7 @@ namespace Nullscent.Screens
                 0.5f, 2.0f,
                 () => _settings.SkinNoteHeightScale,
                 (val) => {
-                    _settings.SkinNoteHeightScale = val;
-                    _settings.Save();
+
                     Core.SettingsService.Instance.SkinNoteHeightScale = val;
                 },
                 () => $"{_settings.SkinNoteHeightScale:F2}x"
@@ -404,8 +399,7 @@ namespace Nullscent.Screens
                 0.5f, 2.0f,
                 () => _settings.SkinReceptorHeightScale,
                 (val) => {
-                    _settings.SkinReceptorHeightScale = val;
-                    _settings.Save();
+
                     Core.SettingsService.Instance.SkinReceptorHeightScale = val;
                 },
                 () => $"{_settings.SkinReceptorHeightScale:F2}x"
@@ -413,49 +407,112 @@ namespace Nullscent.Screens
 
             _bindingKeyCount = _inputManager.ActiveKeyCount;
             _previousKeyState = Keyboard.GetState();
-            _prevMouseState = Mouse.GetState();
+            _prevMouseState = _game.GetUiMouseState();
             _hoverProgressArray = new float[_settingItems.Count];
         }
 
         public void Toggle()
         {
-            IsOpen = !IsOpen;
             if (IsOpen)
             {
-                _bindingKeyCount = _inputManager.ActiveKeyCount;
-                _prevMouseState = Mouse.GetState();
+                Close();
+                return;
             }
+
+            IsOpen = true;
+            _dismissalPending = false;
+            _bindingKeyCount = _inputManager.ActiveKeyCount;
+            _previousKeyState = Keyboard.GetState();
+            _prevMouseState = _game.GetUiMouseState();
         }
 
-        public void Update(GameTime gameTime)
+        private Rectangle CloseBounds => new((int)_currentX + (int)PANEL_WIDTH - 85, 25, 60, 27);
+
+        private void Close()
         {
-            float dt = (float)gameTime.ElapsedGameTime.TotalSeconds;
+            FinishDrag();
+            IsOpen = false;
+            _showKeybinds = false;
+            _isBindingKey = false;
+            _dismissalPending = true;
+            foreach (var item in _settingItems)
+                item.IsSelectorOpen = false;
+        }
 
-            // Transición del panel deslizable
+        private void FinishDrag()
+        {
+            _draggingIndex = -1;
+            _lastDragFraction = -1;
+            if (_dragChanged)
+                _settings.Save();
+            _dragChanged = false;
+        }
+
+        private void ApplySlider(OverlaySettingItem item, Rectangle bounds, int mouseX)
+        {
+            float fraction = Math.Clamp((float)(mouseX - bounds.X) / bounds.Width, 0f, 1f);
+            if (fraction == _lastDragFraction) return;
+            _lastDragFraction = fraction;
+            item.OnSliderChanged(item.MinSliderValue + fraction * (item.MaxSliderValue - item.MinSliderValue));
+            _dragChanged = true;
+        }
+
+        private Rectangle DropdownBounds(OverlaySettingItem item, int listX, int listWidth, int rowY)
+        {
+            int height = OptionHeight * Math.Min(item.SelectorOptions.Length, Math.Max(1, (_game.WindowHeight - 96) / OptionHeight));
+            int y = Math.Clamp(rowY + 23, 65, Math.Max(65, _game.WindowHeight - height - 12));
+            return item == _skinSelector
+                ? new Rectangle(listX, y, listWidth, height)
+                : new Rectangle(listX + listWidth - 180, y, 165, height);
+        }
+
+        private int GetFirstOption(OverlaySettingItem item, Rectangle bounds) =>
+            Math.Clamp(_dropdownOffset, 0, Math.Max(0, item.SelectorOptions.Length - bounds.Height / OptionHeight));
+
+        public void Update(GameTime gameTime) =>
+            UpdateInput((float)gameTime.ElapsedGameTime.TotalSeconds, Keyboard.GetState(), _game.GetUiMouseState(), _game.IsActive);
+
+        internal void UpdateInput(float dt, KeyboardState currentKeyState, MouseState currentMouseState, bool isActive)
+        {
+
             float targetX = IsOpen ? 0f : -PANEL_WIDTH - 20f;
-            _currentX += (targetX - _currentX) * 0.18f;
+            _currentX = MathHelper.Lerp(_currentX, targetX, 1f - MathF.Exp(-dt * 22f));
 
-            // Transición del panel de Keybinds Mapper
-            float targetProgress = _showKeybinds ? 1.0f : 0.0f;
-            _keybindPanelProgress += (targetProgress - _keybindPanelProgress) * dt * 12f;
+            if (!isActive)
+            {
+                FinishDrag();
+                _previousKeyState = currentKeyState;
+                _prevMouseState = currentMouseState;
+                return;
+            }
 
-            if (!IsVisible) return;
+            bool clicked = currentMouseState.LeftButton == ButtonState.Pressed &&
+                _prevMouseState.LeftButton == ButtonState.Released;
 
-            var currentKeyState = Keyboard.GetState();
-            var currentMouseState = Mouse.GetState();
+            if (!IsOpen)
+            {
+                if (!IsVisible && currentKeyState.IsKeyUp(Keys.Escape) &&
+                    currentKeyState.IsKeyUp(Keys.Enter) && currentKeyState.IsKeyUp(Keys.Space) &&
+                    currentMouseState.LeftButton == ButtonState.Released)
+                    _dismissalPending = false;
+                return;
+            }
 
-            // ESC para cerrar el panel
-            if (IsKeyPressed(currentKeyState, Keys.Escape) && !_isBindingKey)
+            if (clicked && (CloseBounds.Contains(currentMouseState.Position) ||
+                currentMouseState.X >= _currentX + PANEL_WIDTH))
+            {
+                Close();
+                return;
+            }
+
+            if (!_isBindingKey && IsKeyPressed(currentKeyState, Keys.Escape))
             {
                 if (_showKeybinds)
-                {
                     _showKeybinds = false;
-                }
                 else
-                {
-                    IsOpen = false;
-                }
-                _draggingIndex = -1;
+                    Close();
+                _previousKeyState = currentKeyState;
+                return;
             }
 
             // Manejar captura de tecla para Keybind
@@ -482,19 +539,22 @@ namespace Nullscent.Screens
                     }
                 }
                 _previousKeyState = currentKeyState;
+                _prevMouseState = currentMouseState;
                 return;
             }
 
             int py = 80;
             int ph = _game.WindowHeight - py - 100;
             int ih = 44;
-            int maxVisibleItems = ph / ih;
+            int maxVisibleItems = Math.Max(1, ph / ih);
 
             int lx = (int)_currentX + 20;
             int lw = (int)PANEL_WIDTH - 40;
 
+            _scrollOffset = Math.Clamp(_scrollOffset, 0, Math.Max(0, _settingItems.Count - maxVisibleItems));
+
             // Si el mapper de keybinds está visible en pantalla (progreso > 0.5), el scroll y hover normal se desactiva
-            if (_keybindPanelProgress <= 0.5f)
+            if (!_showKeybinds)
             {
                 // Actualizar transiciones de hover normales
                 if (_hoverProgressArray.Length != _settingItems.Count)
@@ -519,15 +579,20 @@ namespace Nullscent.Screens
                     _hoverProgressArray[i] += (target - _hoverProgressArray[i]) * dt * 10f;
                 }
 
-                // Scroll con rueda de mouse para el listado estándar
-                if (currentMouseState.ScrollWheelValue != _prevMouseState.ScrollWheelValue)
+                int wheelDelta = currentMouseState.ScrollWheelValue - _prevMouseState.ScrollWheelValue;
+                if (_draggingIndex < 0 && wheelDelta != 0)
                 {
-                    int scrollDelta = currentMouseState.ScrollWheelValue - _prevMouseState.ScrollWheelValue;
-                    int maxScroll = Math.Max(0, _settingItems.Count - maxVisibleItems + 1);
-                    if (scrollDelta > 0)
-                        _scrollOffset = Math.Max(0, _scrollOffset - 1);
+                    int direction = -Math.Sign(wheelDelta);
+                    int selectorIndex = _settingItems.FindIndex(item => item.IsSelectorOpen);
+                    if (selectorIndex >= 0)
+                    {
+                        var selector = _settingItems[selectorIndex];
+                        var bounds = DropdownBounds(selector, lx, lw, py + 30 + (selectorIndex - _scrollOffset) * ih);
+                        _dropdownOffset = Math.Clamp(_dropdownOffset + direction, 0,
+                            Math.Max(0, selector.SelectorOptions.Length - bounds.Height / OptionHeight));
+                    }
                     else
-                        _scrollOffset = Math.Min(maxScroll, _scrollOffset + 1);
+                        _scrollOffset = Math.Clamp(_scrollOffset + direction, 0, Math.Max(0, _settingItems.Count - maxVisibleItems));
                 }
 
                 // Manejar arrastre continuo de Sliders
@@ -538,23 +603,20 @@ namespace Nullscent.Screens
                         var item = _settingItems[_draggingIndex];
                         if (item.IsSlider && item.SliderBounds != null)
                         {
-                            var bounds = item.SliderBounds.Value;
-                            float percent = Math.Clamp((float)(currentMouseState.X - bounds.X) / bounds.Width, 0f, 1f);
-                            float newValue = item.MinSliderValue + percent * (item.MaxSliderValue - item.MinSliderValue);
-                            item.OnSliderChanged?.Invoke(newValue);
+                            ApplySlider(item, item.SliderBounds.Value, currentMouseState.X);
                         }
                     }
                     else
                     {
-                        _draggingIndex = -1;
+                        FinishDrag();
                     }
                 }
             }
 
             // Procesar Clics del mouse
-            if (currentMouseState.LeftButton == ButtonState.Pressed && _prevMouseState.LeftButton == ButtonState.Released)
+            if (clicked)
             {
-                if (_keybindPanelProgress > 0.5f)
+                if (_showKeybinds)
                 {
                     // === Clics en el Sub-Panel de Keybinds Mapper ===
                     int kX = lx;
@@ -624,29 +686,17 @@ namespace Nullscent.Screens
                     if (openSelector != null)
                     {
                         int yPos = py + 30 + (openSelectorIndex - _scrollOffset) * ih;
-                        var selectorRect = new Rectangle(lx + lw - 180, yPos + 1, 165, 22);
-                        int optionH = 26;
-                        int dropdownH = openSelector.SelectorOptions.Length * optionH;
-                        var dropdownRect = openSelector == _skinSelector
-                            ? new Rectangle(lx, selectorRect.Y + selectorRect.Height, lw, dropdownH)
-                            : new Rectangle(selectorRect.X, selectorRect.Y + selectorRect.Height, selectorRect.Width, dropdownH);
-
-                        if (dropdownRect.Contains(currentMouseState.X, currentMouseState.Y))
+                        var dropdownRect = DropdownBounds(openSelector, lx, lw, yPos);
+                        if (dropdownRect.Contains(currentMouseState.Position))
                         {
-                            int clickedOptionIdx = (currentMouseState.Y - dropdownRect.Y) / optionH;
-                            clickedOptionIdx = Math.Clamp(clickedOptionIdx, 0, openSelector.SelectorOptions.Length - 1);
-                            
-                            openSelector.OnSelectorChanged?.Invoke(clickedOptionIdx);
-                            openSelector.IsSelectorOpen = false;
-                            
-                            _previousKeyState = currentKeyState;
-                            _prevMouseState = currentMouseState;
-                            return; // Consumir clic
+                            int firstOption = GetFirstOption(openSelector, dropdownRect);
+                            int clickedOption = firstOption + (currentMouseState.Y - dropdownRect.Y) / OptionHeight;
+                            openSelector.OnSelectorChanged?.Invoke(clickedOption);
                         }
-                        else
-                        {
-                            openSelector.IsSelectorOpen = false;
-                        }
+                        openSelector.IsSelectorOpen = false;
+                        _previousKeyState = currentKeyState;
+                        _prevMouseState = currentMouseState;
+                        return;
                     }
 
                     // 2. Clics normales en items
@@ -669,12 +719,10 @@ namespace Nullscent.Screens
                             {
                                 var sliderRect = new Rectangle(lx + lw - 170, yPos + 6, 110, 16);
                                 item.SliderBounds = sliderRect;
-                                if (sliderRect.Contains(currentMouseState.X, currentMouseState.Y) || currentMouseState.X >= sliderRect.X)
+                                if (sliderRect.Contains(currentMouseState.Position))
                                 {
                                     _draggingIndex = i;
-                                    float percent = Math.Clamp((float)(currentMouseState.X - sliderRect.X) / sliderRect.Width, 0f, 1f);
-                                    float newValue = item.MinSliderValue + percent * (item.MaxSliderValue - item.MinSliderValue);
-                                    item.OnSliderChanged?.Invoke(newValue);
+                                    ApplySlider(item, sliderRect, currentMouseState.X);
                                 }
                             }
                             else if (item.IsToggle)
@@ -683,15 +731,10 @@ namespace Nullscent.Screens
                             }
                             else if (item.IsSelector)
                             {
-                                for (int s = 0; s < _settingItems.Count; s++)
-                                {
-                                    if (s != i && _settingItems[s].IsSelector)
-                                    {
-                                        _settingItems[s].IsSelectorOpen = false;
-                                    }
-                                }
-                                item.IsSelectorOpen = !item.IsSelectorOpen;
+                                item.IsSelectorOpen = true;
+                                _dropdownOffset = 0;
                             }
+                            break;
                         }
                     }
                 }
@@ -706,7 +749,7 @@ namespace Nullscent.Screens
             if (!IsVisible) return;
 
             var spriteBatch = _game.SpriteBatch;
-            var mouseState = Mouse.GetState();
+            var mouseState = _game.GetUiMouseState();
 
             // Dibujar fondo oscurecido para la pantalla inferior
             float dimAlpha = IsOpen ? Math.Clamp((_currentX + PANEL_WIDTH) / PANEL_WIDTH * 0.4f, 0.0f, 0.4f) : 0.0f;
@@ -737,24 +780,22 @@ namespace Nullscent.Screens
             int py = 80;
             int ph = _game.WindowHeight - py - 100;
             int ih = 44;
-            int maxVisibleItems = ph / ih;
+            int maxVisibleItems = Math.Max(1, ph / ih);
 
             int lx = (int)_currentX + 20;
             int lw = (int)PANEL_WIDTH - 40;
 
             // Offsets de deslizamiento lateral entre los dos sub-paneles
-            int standardOffset = (int)(-_keybindPanelProgress * PANEL_WIDTH);
-            int keybindsOffset = (int)((1.0f - _keybindPanelProgress) * PANEL_WIDTH);
 
             // Título de Configuración (desliza con el panel estándar)
             _fontRenderer.SetFontSize(32);
-            _fontRenderer.DrawText("SETTINGS", new Vector2(lx + 10 + standardOffset, 25), Color.HotPink, 1.0f);
+            if (!_showKeybinds) _fontRenderer.DrawText("SETTINGS", new Vector2(lx + 10, 25), Color.HotPink, 1.0f);
 
             // --- 2. RENDERIZAR AJUSTES ESTÁNDAR ---
             int startIndex = _scrollOffset;
             int endIndex = Math.Min(_scrollOffset + maxVisibleItems, _settingItems.Count);
 
-            for (int i = startIndex; i < endIndex; i++)
+            for (int i = startIndex; !_showKeybinds && i < endIndex; i++)
             {
                 var item = _settingItems[i];
                 int yPos = py + 30 + (i - _scrollOffset) * ih;
@@ -762,15 +803,15 @@ namespace Nullscent.Screens
                 if (item.IsHeader)
                 {
                     _fontRenderer.SetFontSize(14);
-                    _fontRenderer.DrawText(item.Name, new Vector2(lx + 10 + standardOffset, yPos + 4), Color.HotPink * 0.8f, 1.0f);
+                    _fontRenderer.DrawText(item.Name, new Vector2(lx + 10, yPos + 4), Color.HotPink * 0.8f, 1.0f);
                     // Línea decorativa
-                    var lineRect = new Rectangle(lx + 10 + standardOffset, yPos + 22, lw - 20, 1);
+                    var lineRect = new Rectangle(lx + 10, yPos + 22, lw - 20, 1);
                     _fontRenderer.DrawBox(lineRect, Color.White * 0.08f);
                     continue;
                 }
 
                 float progress = i < _hoverProgressArray.Length ? _hoverProgressArray[i] : 0.0f;
-                var itemRect = new Rectangle(lx + standardOffset, yPos - 5, lw, ih - 6);
+                var itemRect = new Rectangle(lx, yPos - 5, lw, ih - 6);
 
                 // Animación hover
                 if (progress > 0.01f)
@@ -782,17 +823,18 @@ namespace Nullscent.Screens
                 // Nombre
                 _fontRenderer.SetFontSize(16);
                 Color textColor = Color.Lerp(new Color(200, 200, 210), Color.White, progress);
-                _fontRenderer.DrawText(item.Name, new Vector2(lx + 12 + standardOffset + progress * 6f, yPos), textColor, 1.0f);
+                _fontRenderer.DrawText(FitSelectorText(item.Name, item.IsSlider || item.IsSelector ? 175 : lw - 115),
+                    new Vector2(lx + 12, yPos), textColor, 1.0f);
 
                 if (item.IsSlider)
                 {
-                    var sliderRect = new Rectangle(lx + standardOffset + lw - 170, yPos + 6, 110, 16);
+                    var sliderRect = new Rectangle(lx + lw - 170, yPos + 6, 110, 16);
                     item.SliderBounds = sliderRect;
                     DrawSlider(sliderRect, item.GetSliderValue(), item.MinSliderValue, item.MaxSliderValue, item.GetValue(), progress > 0.5f);
                 }
                 else if (item.IsToggle)
                 {
-                    var toggleRect = new Rectangle(lx + standardOffset + lw - 90, yPos + 1, 75, 22);
+                    var toggleRect = new Rectangle(lx + lw - 90, yPos + 1, 75, 22);
                     bool isON = item.GetValue().Contains("ON");
                     Color pillColor = isON ? Color.HotPink : new Color(50, 50, 60);
                     _fontRenderer.DrawBox(toggleRect, pillColor);
@@ -803,7 +845,7 @@ namespace Nullscent.Screens
                 }
                 else if (item.IsSelector)
                 {
-                    var selectorRect = new Rectangle(lx + standardOffset + lw - 180, yPos + 1, 165, 22);
+                    var selectorRect = new Rectangle(lx + lw - 180, yPos + 1, 165, 22);
                     Color selectorColor = item.IsSelectorOpen ? new Color(40, 40, 50) : new Color(30, 30, 40);
                     _fontRenderer.DrawBox(selectorRect, selectorColor);
                     _fontRenderer.DrawBoxBorder(selectorRect, progress > 0.5f || item.IsSelectorOpen ? Color.HotPink : Color.White * 0.3f, 1);
@@ -819,20 +861,20 @@ namespace Nullscent.Screens
             }
 
             // Scrollbar indicador
-            if (_settingItems.Count > maxVisibleItems && _keybindPanelProgress <= 0.5f)
+            if (_settingItems.Count > maxVisibleItems && !_showKeybinds)
             {
                 int scrollbarHeight = Math.Max(20, (ph * maxVisibleItems) / _settingItems.Count);
                 float scrollPercent = (float)_scrollOffset / (_settingItems.Count - maxVisibleItems + 1);
                 int scrollbarY = py + 20 + (int)((ph - scrollbarHeight - 30) * scrollPercent);
 
-                var scrollbarRect = new Rectangle(lx + standardOffset + lw - 4, scrollbarY, 3, scrollbarHeight);
+                var scrollbarRect = new Rectangle(lx + lw - 4, scrollbarY, 3, scrollbarHeight);
                 _fontRenderer.DrawBox(scrollbarRect, Color.HotPink);
             }
 
             // --- 3. RENDERIZAR SUB-PANEL KEYBINDS MAPPER (SLIDING FROM RIGHT) ---
-            if (_keybindPanelProgress > 0.01f)
+            if (_showKeybinds)
             {
-                int kX = lx + keybindsOffset;
+                int kX = lx;
                 int kY = py + 30;
 
                 // Título de la sección
@@ -911,23 +953,19 @@ namespace Nullscent.Screens
                 }
             }
 
-            if (activeOpenSelector != null)
+            if (activeOpenSelector != null && !_showKeybinds)
             {
                 int yPos = py + 30 + (activeOpenIndex - _scrollOffset) * ih;
-                var selectorRect = new Rectangle(lx + standardOffset + lw - 180, yPos + 1, 165, 22);
-                int optionH = 26;
-                int dropdownH = activeOpenSelector.SelectorOptions.Length * optionH;
-                var dropdownRect = activeOpenSelector == _skinSelector
-                    ? new Rectangle(lx + standardOffset, selectorRect.Y + selectorRect.Height, lw, dropdownH)
-                    : new Rectangle(selectorRect.X, selectorRect.Y + selectorRect.Height, selectorRect.Width, dropdownH);
+                var dropdownRect = DropdownBounds(activeOpenSelector, lx, lw, yPos);
 
                 // Dibujar caja de fondo del menú flotante con sombra y bordes neón
                 _fontRenderer.DrawBox(dropdownRect, new Color(22, 22, 28, 255));
                 _fontRenderer.DrawBoxBorder(dropdownRect, Color.HotPink, 2);
 
-                for (int o = 0; o < activeOpenSelector.SelectorOptions.Length; o++)
+                int firstOption = GetFirstOption(activeOpenSelector, dropdownRect);
+                for (int o = firstOption; o < Math.Min(activeOpenSelector.SelectorOptions.Length, firstOption + dropdownRect.Height / OptionHeight); o++)
                 {
-                    var optRect = new Rectangle(dropdownRect.X, dropdownRect.Y + o * optionH, dropdownRect.Width, optionH);
+                    var optRect = new Rectangle(dropdownRect.X, dropdownRect.Y + (o - firstOption) * OptionHeight, dropdownRect.Width, OptionHeight);
                     bool optHovered = optRect.Contains(mouseState.X, mouseState.Y);
                     bool optSelected = o == activeOpenSelector.GetSelectorIndex();
 
@@ -946,6 +984,10 @@ namespace Nullscent.Screens
                 }
             }
 
+            var close = CloseBounds;
+            _fontRenderer.DrawBox(close, close.Contains(mouseState.Position) ? Color.HotPink : new Color(48, 48, 60));
+            _fontRenderer.SetFontSize(14);
+            _fontRenderer.DrawTextCentered("Close", close.Center.X, close.Center.Y, Color.White);
             spriteBatch.End();
         }
 

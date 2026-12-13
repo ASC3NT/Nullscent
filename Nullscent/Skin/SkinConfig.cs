@@ -24,6 +24,9 @@ namespace Nullscent.Skin
         public string ScorePrefix { get; set; } = "score";
         public float ScoreOverlap { get; set; }
         public bool UseHorizontalManiaScorebar { get; set; }
+        public bool CursorCentre { get; set; } = true;
+        public bool CursorRotate { get; set; } = true;
+        public bool CursorTrailRotate { get; set; } = true;
         // A folder without skin.ini uses the newest legacy rules. An ini without
         // Version uses 1.0, as specified by the osu! skinning contract.
         public string Version { get; set; } = "latest";
@@ -361,6 +364,18 @@ namespace Nullscent.Skin
                         config.AnimationFramerate = fps;
                     else
                         ReportMalformed(config, property, "AnimationFramerate must be -1 or a positive integer.");
+                    break;
+                case "CursorCentre":
+                case "CursorRotate":
+                case "CursorTrailRotate":
+                    if (!TryParseBoolean(property.Value, out bool enabled))
+                        ReportMalformed(config, property, "Cursor option must be 0 or 1.");
+                    else if (property.Key == "CursorCentre")
+                        config.CursorCentre = enabled;
+                    else if (property.Key == "CursorRotate")
+                        config.CursorRotate = enabled;
+                    else
+                        config.CursorTrailRotate = enabled;
                     break;
                 case "ScorebarManiaPos":
                     if (property.Value is "0" or "1")

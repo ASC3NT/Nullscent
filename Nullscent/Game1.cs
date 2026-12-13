@@ -50,10 +50,16 @@ namespace Nullscent
         private int _lastValidWidth;
         private int _lastValidHeight;
         private bool _lastValidFullscreen;
+        private bool _applyingDisplayMode;
+        private Point? _pendingWindowSize;
+        private double _saveDisplayDelay;
+        private bool _settingsWereModal;
 
         // Transición de fundido de pantalla suave
         private double _transitionAlpha = 1.0;
         private Texture2D? _fadeTexture;
+        private MenuCursor? _menuCursor;
+        private RenderTarget2D? _fullscreenRenderTarget;
 
         // Variables para contador global de FPS (ShowFPS)
         private double _fpsTimer = 0;
@@ -139,8 +145,38 @@ namespace Nullscent
             Console.WriteLine($"[Skin] {message}");
         }
         public GraphicsDeviceManager Graphics => _graphics;
-        public int WindowWidth => _graphics.PreferredBackBufferWidth;
-        public int WindowHeight => _graphics.PreferredBackBufferHeight;
+        // WindowsDX always presents borderless fullscreen at desktop resolution.
+        // The optional lower-resolution target keeps resolution selection effective in that mode.
+        public int WindowWidth => RenderSize.X;
+        public int WindowHeight => RenderSize.Y;
+
+        private Point RenderSize
+        {
+            get
+            {
+                var presentation = GraphicsDevice.PresentationParameters;
+                return _graphics.IsFullScreen && _lastValidWidth > 0 && _lastValidHeight > 0
+                    ? new Point(Math.Min(presentation.BackBufferWidth, _lastValidWidth),
+                        Math.Min(presentation.BackBufferHeight, _lastValidHeight))
+                    : new Point(presentation.BackBufferWidth, presentation.BackBufferHeight);
+            }
+        }
+        public bool SettingsOwnInput => _settingsOverlay?.OwnsInput == true;
+
+        public MouseState GetUiMouseState()
+        {
+            var mouse = Mouse.GetState(Window);
+            var client = Window.ClientBounds.Size;
+            var position = MapClientToViewport(mouse.Position, client, RenderSize);
+            return new MouseState(position.X, position.Y, mouse.ScrollWheelValue, mouse.LeftButton,
+                mouse.MiddleButton, mouse.RightButton, mouse.XButton1, mouse.XButton2);
+        }
+
+        internal static Point MapClientToViewport(Point position, Point client, Point viewport) =>
+            client.X > 0 && client.Y > 0
+                ? new Point((int)Math.Floor((double)position.X * viewport.X / client.X),
+                    (int)Math.Floor((double)position.Y * viewport.Y / client.Y))
+                : new Point(-1, -1);
         public SettingsOverlay SettingsOverlay => _settingsOverlay!;
         public void ToggleSettingsOverlay() => _settingsOverlay?.Toggle();
 
@@ -151,11 +187,11 @@ namespace Nullscent
                 ? GraphicsProfile.HiDef
                 : GraphicsProfile.Reach;
             Content.RootDirectory = "Content";
-            IsMouseVisible = true;
+            IsMouseVisible = false;
 
-            // Fixed timestep a 1000Hz (1ms) para máxima precisión de input
+            // Menus do not need the catch-up work of the 1 ms gameplay polling loop.
             IsFixedTimeStep = true;
-            TargetElapsedTime = TimeSpan.FromMilliseconds(1);
+            TargetElapsedTime = TimeSpan.FromMilliseconds(4);
 
             Window.AllowUserResizing = true;
             Window.ClientSizeChanged += OnWindowSizeChanged;
@@ -181,11 +217,11 @@ namespace Nullscent
             _graphics.PreferredBackBufferHeight = _settings.WindowHeight;
             _graphics.IsFullScreen = _settings.Fullscreen;
             _graphics.SynchronizeWithVerticalRetrace = _settings.VSync;
-            _graphics.HardwareModeSwitch = true; // Activar hardware mode switch para cambio de resolución físico y máximo rendimiento
+            _graphics.HardwareModeSwitch = false;
 
             try
             {
-                _graphics.ApplyChanges();
+                ApplyGraphicsChanges();
                 _lastValidWidth = _graphics.PreferredBackBufferWidth;
                 _lastValidHeight = _graphics.PreferredBackBufferHeight;
                 _lastValidFullscreen = _graphics.IsFullScreen;
@@ -198,7 +234,7 @@ namespace Nullscent
                 _graphics.IsFullScreen = false;
                 try
                 {
-                    _graphics.ApplyChanges();
+                    ApplyGraphicsChanges();
                 }
                 catch { }
 
@@ -284,6 +320,7 @@ namespace Nullscent
             // Textura y suscripción para transiciones suaves
             _fadeTexture = new Texture2D(GraphicsDevice, 1, 1);
             _fadeTexture.SetData(new[] { Color.Black });
+            _menuCursor = new MenuCursor(GraphicsDevice);
             _stateManager!.OnStateChanged += (prev, next) =>
             {
                 _transitionAlpha = 1.0;
@@ -395,6 +432,8 @@ namespace Nullscent
         {
             try
             {
+                ApplyPendingWindowSize(gameTime.ElapsedGameTime.TotalSeconds);
+
                 // Exit con Alt+F4 (no con Escape, usado para pause)
                 var keyboardState = Keyboard.GetState();
                 if (keyboardState.IsKeyDown(Keys.LeftAlt) && keyboardState.IsKeyDown(Keys.F4))
@@ -414,11 +453,8 @@ namespace Nullscent
                         float volumeChange = scrollDelta > 0 ? 0.05f : -0.05f;
 
                         float newVolume = Math.Clamp(_settings!.MasterVolume + volumeChange, 0.0f, 1.0f);
-                        _settings.MasterVolume = newVolume;
-                        _settings.Save();
-
-                        _audioEngine!.Volume = newVolume;
                         Core.SettingsService.Instance.MasterVolume = newVolume;
+                        _saveDisplayDelay = 0.35;
                         _volumeOverlayTimer = 2.0;
 
                         Console.WriteLine($"[Game1] Volume changed to {(int)(newVolume * 100)}% (Alt+Scroll)");
@@ -463,18 +499,20 @@ namespace Nullscent
                     _transitionAlpha = Math.Max(0.0, _transitionAlpha - gameTime.ElapsedGameTime.TotalSeconds * 4.0); // 250ms de fundido
                 }
 
-                // Si el panel de ajustes está completamente abierto, bloquea el input y actualiza el overlay
-                if (_settingsOverlay != null && _settingsOverlay.IsFullyOpen)
-                {
-                    _settingsOverlay.Update(gameTime);
-                    _audioEngine?.Update();
-                    base.Update(gameTime);
-                    return;
-                }
-
-                // Actualizar overlay (para animar deslizamientos) y juego normal
+                bool modalBeforeUpdate = SettingsOwnInput;
                 _settingsOverlay?.Update(gameTime);
-                _stateManager?.Update(gameTime);
+                bool modal = modalBeforeUpdate || SettingsOwnInput;
+                if (modal != _settingsWereModal && _stateManager?.CurrentScreen is ManiaGameplayScreen gameplay)
+                    gameplay.SetSettingsSuspended(modal);
+                _settingsWereModal = modal;
+
+                if (modal)
+                {
+                    if (_stateManager?.CurrentScreen is not ManiaGameplayScreen)
+                        _audioEngine?.Update();
+                }
+                else
+                    _stateManager?.Update(gameTime);
             }
             catch (Exception ex)
             {
@@ -489,6 +527,10 @@ namespace Nullscent
 
         protected override void Draw(GameTime gameTime)
         {
+            bool playing = !SettingsOwnInput && _stateManager?.CurrentScreen is ManiaGameplayScreen activeGameplay &&
+                activeGameplay.NeedsGameplayPolling;
+            var targetStep = TimeSpan.FromMilliseconds(playing ? 1 : 4);
+            if (TargetElapsedTime != targetStep) TargetElapsedTime = targetStep;
             // Actualizar contador de FPS en Draw para reflejar los frames reales renderizados
             _fpsTimer += gameTime.ElapsedGameTime.TotalSeconds;
             _fpsCounter++;
@@ -501,7 +543,9 @@ namespace Nullscent
 
             try
             {
-                GraphicsDevice.Clear(Color.Black);
+                var renderTarget = GetFullscreenRenderTarget();
+                if (renderTarget != null) GraphicsDevice.SetRenderTarget(renderTarget);
+                if (_stateManager?.CurrentScreen == null) GraphicsDevice.Clear(Color.Black);
 
                 // Dibujar pantalla actual
                 _stateManager?.Draw(gameTime);
@@ -580,30 +624,15 @@ namespace Nullscent
                     _spriteBatch.End();
                 }
 
-                // Dibujar cursor personalizado de osu! si está disponible en la skin
-                var cursorTex = _skinManager?.GetCursorTexture();
-                if (cursorTex != null && _spriteBatch != null)
+                _menuCursor?.Draw(this, gameTime, SettingsOwnInput ||
+                    _stateManager?.CurrentScreen is not ManiaGameplayScreen gameplay || gameplay.ShowsMenuCursor);
+
+                if (renderTarget != null)
                 {
-                    IsMouseVisible = false;
-                    var mouseState = Mouse.GetState();
-                    _spriteBatch.Begin(SpriteSortMode.Deferred, BlendState.NonPremultiplied);
-                    var cursorSize = _skinManager!.GetLogicalSize(cursorTex);
-                    _spriteBatch.Draw(
-                        cursorTex, 
-                        new Rectangle((int)(mouseState.X - cursorSize.X / 2), (int)(mouseState.Y - cursorSize.Y / 2),
-                            (int)cursorSize.X, (int)cursorSize.Y),
-                        null, 
-                        Color.White, 
-                        0f, 
-                        Vector2.Zero,
-                        SpriteEffects.None, 
-                        0f
-                    );
+                    GraphicsDevice.SetRenderTarget(null);
+                    _spriteBatch!.Begin(SpriteSortMode.Deferred, BlendState.Opaque, SamplerState.LinearClamp);
+                    _spriteBatch.Draw(renderTarget, GraphicsDevice.Viewport.Bounds, Color.White);
                     _spriteBatch.End();
-                }
-                else
-                {
-                    IsMouseVisible = true;
                 }
             }
             catch (Exception ex)
@@ -623,16 +652,41 @@ namespace Nullscent
             base.Draw(gameTime);
         }
 
-        public void ApplyResolution(int width, int height, bool fullscreen)
+        private RenderTarget2D? GetFullscreenRenderTarget()
         {
+            var size = RenderSize;
+            var presentation = GraphicsDevice.PresentationParameters;
+            if (size.X == presentation.BackBufferWidth && size.Y == presentation.BackBufferHeight)
+            {
+                _fullscreenRenderTarget?.Dispose();
+                _fullscreenRenderTarget = null;
+            }
+            else if (_fullscreenRenderTarget?.Width != size.X || _fullscreenRenderTarget.Height != size.Y)
+            {
+                _fullscreenRenderTarget?.Dispose();
+                _fullscreenRenderTarget = new RenderTarget2D(GraphicsDevice, size.X, size.Y);
+            }
+
+            return _fullscreenRenderTarget;
+        }
+
+        public void ApplyResolution(int width, int height, bool fullscreen) =>
+            ApplyResolutionCore(width, height, fullscreen);
+
+        private void ApplyResolutionCore(int width, int height, bool fullscreen)
+        {
+            _pendingWindowSize = null;
+            if (width == _lastValidWidth && height == _lastValidHeight && fullscreen == _lastValidFullscreen)
+                return;
+
             try
             {
                 // 1. Intentar aplicar el cambio a nivel de hardware gráfico
                 _graphics.PreferredBackBufferWidth = width;
                 _graphics.PreferredBackBufferHeight = height;
                 _graphics.IsFullScreen = fullscreen;
-                _graphics.HardwareModeSwitch = true;
-                _graphics.ApplyChanges();
+                _graphics.HardwareModeSwitch = false;
+                ApplyGraphicsChanges();
 
                 // 2. Si tiene éxito, registrar nuevo estado de rollback y guardar de forma persistente
                 _lastValidWidth = width;
@@ -656,7 +710,7 @@ namespace Nullscent
                     _graphics.PreferredBackBufferWidth = _lastValidWidth;
                     _graphics.PreferredBackBufferHeight = _lastValidHeight;
                     _graphics.IsFullScreen = _lastValidFullscreen;
-                    _graphics.ApplyChanges();
+                    ApplyGraphicsChanges();
                 }
                 catch (Exception rollbackEx)
                 {
@@ -668,7 +722,7 @@ namespace Nullscent
                         _graphics.IsFullScreen = false;
                         _graphics.PreferredBackBufferWidth = 1280;
                         _graphics.PreferredBackBufferHeight = 720;
-                        _graphics.ApplyChanges();
+                        ApplyGraphicsChanges();
                     }
                     catch { }
                 }
@@ -680,31 +734,44 @@ namespace Nullscent
             ApplyResolution(_settings!.WindowWidth, _settings.WindowHeight, !_settings.Fullscreen);
         }
 
+        private void ApplyGraphicsChanges()
+        {
+            _applyingDisplayMode = true;
+            _fullscreenRenderTarget?.Dispose();
+            _fullscreenRenderTarget = null;
+            try { _graphics.ApplyChanges(); }
+            finally { _applyingDisplayMode = false; }
+        }
+
         private void OnWindowSizeChanged(object? sender, EventArgs e)
         {
-            // Evitar recursión infinita
-            if (_graphics.PreferredBackBufferWidth == Window.ClientBounds.Width &&
-                _graphics.PreferredBackBufferHeight == Window.ClientBounds.Height)
+            if (_settings == null || _applyingDisplayMode || _graphics.IsFullScreen)
                 return;
 
-            try
+            var size = Window.ClientBounds.Size;
+            if (size.X > 0 && size.Y > 0)
+                _pendingWindowSize = size;
+        }
+
+        private void ApplyPendingWindowSize(double elapsedSeconds)
+        {
+            if (_pendingWindowSize is Point size)
             {
-                _graphics.PreferredBackBufferWidth = Window.ClientBounds.Width;
-                _graphics.PreferredBackBufferHeight = Window.ClientBounds.Height;
-                _graphics.ApplyChanges();
-
-                _lastValidWidth = _graphics.PreferredBackBufferWidth;
-                _lastValidHeight = _graphics.PreferredBackBufferHeight;
-
-                _settings!.WindowWidth = _graphics.PreferredBackBufferWidth;
-                _settings.WindowHeight = _graphics.PreferredBackBufferHeight;
-                _settings.Save();
-
-                Console.WriteLine($"[Game1] Window size changed to {_graphics.PreferredBackBufferWidth}x{_graphics.PreferredBackBufferHeight}");
+                _pendingWindowSize = null;
+                if (!_graphics.IsFullScreen && (size.X != _lastValidWidth || size.Y != _lastValidHeight))
+                {
+                    // MonoGame WindowsDX already re-created the back buffer for the new client size.
+                    _lastValidWidth = _settings!.WindowWidth = size.X;
+                    _lastValidHeight = _settings.WindowHeight = size.Y;
+                    _saveDisplayDelay = 0.35;
+                }
             }
-            catch (Exception ex)
+
+            if (_saveDisplayDelay > 0)
             {
-                Console.WriteLine($"[Game1] Warning: Failed to apply window size change during resize event: {ex.Message}");
+                _saveDisplayDelay -= elapsedSeconds;
+                if (_saveDisplayDelay <= 0)
+                    _settings?.Save();
             }
         }
 
@@ -717,6 +784,9 @@ namespace Nullscent
                 _stateManager?.Cleanup();
                 _audioEngine?.Dispose();
                 _hitSoundPlayer?.Dispose();
+                _fullscreenRenderTarget?.Dispose();
+                _menuCursor?.Dispose();
+                _fadeTexture?.Dispose();
                 _skinManager?.Dispose();
                 _spriteBatch?.Dispose();
 

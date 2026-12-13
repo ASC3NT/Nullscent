@@ -413,17 +413,19 @@ namespace Nullscent.Gameplay
 
             if (_activeSkipWindow.HasValue)
             {
-                if (!hadSkipWindow || mouseMoved || skipHovered)
+                bool useModernAutoFade = _settings.GameplayRuleset == ManiaGameplayRuleset.Lazer;
+                bool isFullscreenSkip = _lastSkipBounds.Width >= _game.WindowWidth * 0.9 && _lastSkipBounds.Height >= _game.WindowHeight * 0.9;
+                if (!hadSkipWindow || mouseMoved || (skipHovered && !isFullscreenSkip))
                     _skipIdleSeconds = 0.0;
                 else
                     _skipIdleSeconds += dtSeconds;
 
-                bool useModernAutoFade = _settings.GameplayRuleset == ManiaGameplayRuleset.Lazer;
-                bool wantVisible = !useModernAutoFade || _skipIdleSeconds < 1.5 || skipHovered;
+                bool wantVisible = !useModernAutoFade || _skipIdleSeconds < 1.5 || (skipHovered && !isFullscreenSkip);
                 _skipFade = wantVisible
                     ? Math.Min(1.0, _skipFade + dtSeconds * 3.5)
                     : Math.Max(0.0, _skipFade - dtSeconds * 1.5);
-                _skipHoverFactor = skipHovered
+                bool activeHover = skipHovered && (!isFullscreenSkip || _skipIdleSeconds < 1.0);
+                _skipHoverFactor = activeHover
                     ? Math.Min(1.0, _skipHoverFactor + dtSeconds * 6.0)
                     : Math.Max(0.0, _skipHoverFactor - dtSeconds * 6.0);
             }
@@ -603,7 +605,7 @@ namespace Nullscent.Gameplay
             else if (!_isPaused && !_isFailed && !_settingsSuspended && _fontRenderer != null)
             {
                 double remaining = (_firstNoteTime - _currentTime) / (_gameplayClock?.Rate ?? 1);
-                if (remaining > 300)
+                if (!_activeSkipWindow.HasValue && remaining > 300 && remaining <= 2200)
                 {
                     int x = _playfield.StageBounds?.Center.X ?? _game.WindowWidth / 2;
                     int y = _game.WindowHeight / 2;
@@ -687,11 +689,12 @@ namespace Nullscent.Gameplay
                 var dest = new Rectangle(screenW - w, screenH - h, w, h);
                 _lastSkipBounds = dest;
 
-                // osu!stable draws play-skip semi-transparent (~0.6) by default and full opacity on hover.
+                // osu!stable draws play-skip with additive blending, semi-transparent (~0.6) by default
+                // and full opacity on hover so dark/fullscreen skip animations glow over the stage without obscuring it.
                 float legacyAlpha = alpha * (float)(0.6 + 0.4 * _skipHoverFactor);
                 byte a = (byte)Math.Clamp((int)MathF.Round(legacyAlpha * 255f), 0, 255);
 
-                _spriteBatch.Begin(SpriteSortMode.Deferred, BlendState.NonPremultiplied);
+                _spriteBatch.Begin(SpriteSortMode.Deferred, BlendState.Additive);
                 _spriteBatch.Draw(skipTex, dest, new Color((byte)255, (byte)255, (byte)255, a));
                 _spriteBatch.End();
                 return;

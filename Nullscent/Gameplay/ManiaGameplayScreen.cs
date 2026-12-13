@@ -398,8 +398,9 @@ namespace Nullscent.Gameplay
             }
 
             float? receptorPositionOverride = _maniaConfig.UseSkinReceptorPosition ? null : (float)_maniaConfig.ReceptorPosition;
+            double playbackRate = _gameplayClock?.Rate ?? ManiaModRate.From(_activeMods);
             _playfield.Update(_currentTime, _scoreProcessor, _maniaConfig.ScrollSpeed, receptorPositionOverride, EffectiveDownScroll,
-                _settings.SkinNoteHeightScale, _settings.SkinReceptorHeightScale, _game.WindowWidth, _game.WindowHeight);
+                _settings.SkinNoteHeightScale, _settings.SkinReceptorHeightScale, _game.WindowWidth, _game.WindowHeight, playbackRate);
 
             if (_scrollNotificationTimer > 0)
             {
@@ -505,8 +506,9 @@ namespace Nullscent.Gameplay
             }
 
             float? receptorPositionOverride = _maniaConfig.UseSkinReceptorPosition ? null : (float)_maniaConfig.ReceptorPosition;
+            double playbackRate = _gameplayClock?.Rate ?? ManiaModRate.From(_activeMods);
             _playfield.Draw(_currentTime, _maniaConfig.ScrollSpeed, receptorPositionOverride, EffectiveDownScroll,
-                _settings.SkinNoteHeightScale, _settings.SkinReceptorHeightScale);
+                _settings.SkinNoteHeightScale, _settings.SkinReceptorHeightScale, playbackRate);
 
             _hud.Draw(_scoreProcessor, _originalBeatmap!, _currentTime, _activeMods, _game.SkinManager,
                 _playfield.StageBounds, EffectiveDownScroll);

@@ -63,6 +63,11 @@ namespace Nullscent.Gameplay
         private double[] _noteStartTimes = Array.Empty<double>();
         private SkipWindow? _activeSkipWindow;
         private double _skipFade;
+        private double _skipIdleSeconds;
+        private double _skipHoverFactor;
+        private Rectangle _lastSkipBounds;
+        private Point _previousSkipMousePos;
+        private bool _previousSkipLeftDown;
         public bool ShowsMenuCursor => _isPaused || _isFailed;
         private bool _isInitialized;
         private bool _wasEscapePressed;
@@ -392,27 +397,61 @@ namespace Nullscent.Gameplay
 
             double playbackRate = _gameplayClock?.Rate ?? ManiaModRate.From(_activeMods);
             double scrollTime = Rulesets.Mania.UI.Drawables.DrawableManiaHitObject.CalculateScrollTime(_maniaConfig.ScrollSpeed, playbackRate);
+            bool hadSkipWindow = _activeSkipWindow.HasValue;
             _activeSkipWindow = GameplaySkipRules.FindActiveSkip(
                 _currentTime, _firstNoteTime,
                 _originalBeatmap?.Breaks ?? (IReadOnlyList<Beatmap.BreakPeriod>)Array.Empty<Beatmap.BreakPeriod>(),
                 _noteStartTimes, scrollTime, playbackRate);
 
             double dtSeconds = Math.Max(0.0, gameTime.ElapsedGameTime.TotalSeconds);
-            _skipFade = _activeSkipWindow.HasValue
-                ? Math.Min(1.0, _skipFade + dtSeconds * 5.0)
-                : Math.Max(0.0, _skipFade - dtSeconds * 6.0);
+            var mouseState = _game.GetUiMouseState();
+            Point mousePos = mouseState.Position;
+            bool mouseMoved = mousePos != _previousSkipMousePos;
+            bool leftDown = mouseState.LeftButton == ButtonState.Pressed;
+            bool leftClicked = leftDown && !_previousSkipLeftDown;
+            bool skipHovered = _activeSkipWindow.HasValue && _lastSkipBounds.Width > 0 && _lastSkipBounds.Contains(mousePos);
+
+            if (_activeSkipWindow.HasValue)
+            {
+                if (!hadSkipWindow || mouseMoved || skipHovered)
+                    _skipIdleSeconds = 0.0;
+                else
+                    _skipIdleSeconds += dtSeconds;
+
+                bool useModernAutoFade = _settings.GameplayRuleset == ManiaGameplayRuleset.Lazer;
+                bool wantVisible = !useModernAutoFade || _skipIdleSeconds < 1.5 || skipHovered;
+                _skipFade = wantVisible
+                    ? Math.Min(1.0, _skipFade + dtSeconds * 3.5)
+                    : Math.Max(0.0, _skipFade - dtSeconds * 1.5);
+                _skipHoverFactor = skipHovered
+                    ? Math.Min(1.0, _skipHoverFactor + dtSeconds * 6.0)
+                    : Math.Max(0.0, _skipHoverFactor - dtSeconds * 6.0);
+            }
+            else
+            {
+                _skipIdleSeconds = 0.0;
+                _skipFade = Math.Max(0.0, _skipFade - dtSeconds * 5.0);
+                _skipHoverFactor = Math.Max(0.0, _skipHoverFactor - dtSeconds * 6.0);
+                _lastSkipBounds = Rectangle.Empty;
+            }
 
             bool skippedThisFrame = false;
-            if (_activeSkipWindow is { } skipWindow &&
-                keyboardState.IsKeyDown(Keys.Space) && !_previousKeyboardState.IsKeyDown(Keys.Space))
+            bool skipBySpace = keyboardState.IsKeyDown(Keys.Space) && !_previousKeyboardState.IsKeyDown(Keys.Space);
+            bool skipByClick = leftClicked && skipHovered;
+            if (_activeSkipWindow is { } skipWindow && (skipBySpace || skipByClick))
             {
                 _gameplayClock?.Seek(skipWindow.TargetTime);
                 _currentTime = _gameplayClock?.CurrentTime ?? skipWindow.TargetTime;
                 _activeSkipWindow = null;
                 _skipFade = 0.0;
+                _skipIdleSeconds = 0.0;
+                _lastSkipBounds = Rectangle.Empty;
                 _previousLaneKeyboard = keyboardState;
                 skippedThisFrame = true;
             }
+
+            _previousSkipMousePos = mousePos;
+            _previousSkipLeftDown = leftDown;
 
             // Age the HUD in real milliseconds while leaving offsets in beatmap
             // time, the same domain as the hit windows.
@@ -539,6 +578,13 @@ namespace Nullscent.Gameplay
             _playfield.Draw(_currentTime, _maniaConfig.ScrollSpeed, receptorPositionOverride, EffectiveDownScroll,
                 _settings.SkinNoteHeightScale, _settings.SkinReceptorHeightScale, playbackRate);
 
+            // Draw skip overlay behind HUD elements (score, HP bar, hit error bar), matching osu!stable / McOsu layering.
+            if (_loadingScreen?.IsActive != true && !_isPaused && !_isFailed && !_settingsSuspended &&
+                _activeSkipWindow is { } activeSkip && _skipFade > 0.01)
+            {
+                DrawSkipOverlay(activeSkip, (float)_skipFade);
+            }
+
             _hud.Draw(_scoreProcessor, _originalBeatmap!, _currentTime, _activeMods, _game.SkinManager,
                 _playfield.StageBounds, EffectiveDownScroll);
 
@@ -566,11 +612,6 @@ namespace Nullscent.Gameplay
                     _fontRenderer.SetFontSize(28);
                     _fontRenderer.DrawTextCentered("Get ready", x, y, Color.White * alpha);
                     _spriteBatch.End();
-                }
-
-                if (_activeSkipWindow is { } skip && _skipFade > 0.01)
-                {
-                    DrawSkipOverlay(skip, (float)_skipFade);
                 }
             }
 
@@ -610,39 +651,87 @@ namespace Nullscent.Gameplay
 
             int screenW = _game.WindowWidth;
             int screenH = _game.WindowHeight;
+            float uiScale = screenH / 768f;
+
+            // osu!lazer never renders legacy play-skip; it always uses its compact centered SkipOverlay.
+            // osu!stable renders play-skip (anchored BottomRight, 0.6 opacity idle -> 1.0 on hover, skin.ini AnimationFramerate).
+            bool useLegacySkinSkip = _settings.GameplayRuleset == ManiaGameplayRuleset.Stable;
+            Texture2D? skipTex = null;
+            if (useLegacySkinSkip)
+            {
+                if (_game.SkinManager.GetAnimation("play-skip") is { Count: > 0 } frames)
+                {
+                    int fps = Skin.ResolvedSkinAnimation.ResolveFrameRate(
+                        _game.SkinManager.CurrentDefinition.AnimationFramerate ?? -1, frames.Count);
+                    int frameIndex = (int)(Math.Max(0.0, _currentTime) * fps / 1000.0) % frames.Count;
+                    skipTex = frames[frameIndex];
+                }
+                else
+                {
+                    skipTex = _game.SkinManager.GetTexture("play-skip");
+                }
+            }
+
+            if (skipTex != null)
+            {
+                // Respect intentional blank play-skip textures (1x1 transparent PNG used to hide skip button).
+                if (_game.SkinManager.IsIntentionalBlank(skipTex))
+                {
+                    _lastSkipBounds = Rectangle.Empty;
+                    return;
+                }
+
+                Vector2 logical = _game.SkinManager.GetLogicalSize(skipTex);
+                int w = Math.Max(1, (int)MathF.Round(logical.X * uiScale));
+                int h = Math.Max(1, (int)MathF.Round(logical.Y * uiScale));
+                var dest = new Rectangle(screenW - w, screenH - h, w, h);
+                _lastSkipBounds = dest;
+
+                // osu!stable draws play-skip semi-transparent (~0.6) by default and full opacity on hover.
+                float legacyAlpha = alpha * (float)(0.6 + 0.4 * _skipHoverFactor);
+                byte a = (byte)Math.Clamp((int)MathF.Round(legacyAlpha * 255f), 0, 255);
+
+                _spriteBatch.Begin(SpriteSortMode.Deferred, BlendState.NonPremultiplied);
+                _spriteBatch.Draw(skipTex, dest, new Color((byte)255, (byte)255, (byte)255, a));
+                _spriteBatch.End();
+                return;
+            }
+
+            // Modern osu!lazer-style SkipOverlay (also used as fallback when a Stable skin has no play-skip).
+            int bandH = Math.Max(56, (int)MathF.Round(84f * uiScale));
+            int bandY = (int)MathF.Round(screenH * 0.70f - bandH * 0.5f);
+            var bandRect = new Rectangle(0, bandY, screenW, bandH);
+
+            int pillW = Math.Max(150, (int)MathF.Round(210f * uiScale));
+            int pillH = Math.Max(36, (int)MathF.Round(50f * uiScale));
+            var pillRect = new Rectangle((screenW - pillW) / 2, bandRect.Center.Y - pillH / 2 - 2, pillW, pillH);
+            _lastSkipBounds = pillRect;
+
+            byte bandA = (byte)Math.Clamp((int)MathF.Round(alpha * (0.20f + 0.15f * (float)_skipHoverFactor) * 255f), 0, 255);
+            byte pillA = (byte)Math.Clamp((int)MathF.Round(alpha * 235f), 0, 255);
+            byte textA = (byte)Math.Clamp((int)MathF.Round(alpha * 255f), 0, 255);
+
+            int r = (int)MathF.Round(235 + 20 * (float)_skipHoverFactor);
+            int g = (int)MathF.Round(130 + 25 * (float)_skipHoverFactor);
+            int b = (int)MathF.Round(35 + 20 * (float)_skipHoverFactor);
+            var orangeFill = new Color((byte)Math.Clamp(r, 0, 255), (byte)Math.Clamp(g, 0, 255), (byte)Math.Clamp(b, 0, 255), pillA);
+            var orangeBar = new Color((byte)255, (byte)165, (byte)55, textA);
 
             _spriteBatch.Begin(SpriteSortMode.Deferred, BlendState.NonPremultiplied);
-            Texture2D? skipTex = _game.SkinManager.GetAnimation("play-skip") is { Count: > 0 } frames
-                ? frames[(int)(Math.Max(0, _currentTime) / 100.0) % frames.Count]
-                : _game.SkinManager.GetTexture("play-skip");
+            _fontRenderer.DrawBox(bandRect, new Color((byte)0, (byte)0, (byte)0, bandA));
+            _fontRenderer.DrawBox(pillRect, orangeFill);
+            _fontRenderer.DrawBoxBorder(pillRect, new Color((byte)255, (byte)210, (byte)140, textA), 2);
+            _fontRenderer.SetFontSize(Math.Max(14, (int)MathF.Round(18f * uiScale)));
+            string label = skip.IsBreak ? ">>> SKIP BREAK  [SPACE]" : ">>> SKIP  [SPACE]";
+            _fontRenderer.DrawTextCentered(label, pillRect.Center.X, pillRect.Center.Y, new Color((byte)255, (byte)255, (byte)255, textA));
 
-            if (skipTex != null && !_game.SkinManager.IsIntentionalBlank(skipTex))
-            {
-                Vector2 logical = _game.SkinManager.GetLogicalSize(skipTex);
-                float scale = screenH / 768f;
-                int w = Math.Max(1, (int)MathF.Round(logical.X * scale));
-                int h = Math.Max(1, (int)MathF.Round(logical.Y * scale));
-                _spriteBatch.Draw(skipTex, new Rectangle(screenW - w, screenH - h, w, h), Color.White * alpha);
-            }
-            else
-            {
-                int boxW = 240;
-                int boxH = 44;
-                int x = screenW - boxW - 24;
-                int y = screenH - boxH - 28;
-                var rect = new Rectangle(x, y, boxW, boxH);
-                _fontRenderer.DrawBox(rect, new Color(18, 18, 28, 220) * alpha);
-                _fontRenderer.DrawBoxBorder(rect, new Color(255, 160, 60) * alpha, 2);
-                _fontRenderer.SetFontSize(18);
-                string label = skip.IsBreak ? "SKIP BREAK  [SPACE]" : "SKIP  [SPACE]";
-                _fontRenderer.DrawTextCentered(label, rect.Center.X, rect.Center.Y - 2, Color.White * alpha);
-
-                double span = Math.Max(1.0, skip.WindowEnd - skip.WindowStart);
-                double progress = Math.Clamp((skip.WindowEnd - _currentTime) / span, 0.0, 1.0);
-                int barW = (int)Math.Round((boxW - 4) * progress);
-                if (barW > 0)
-                    _fontRenderer.DrawBox(new Rectangle(x + 2, y + boxH - 5, barW, 3), new Color(255, 160, 60) * alpha);
-            }
+            // Shrinking RemainingTimeBox bar (5px high, centered at bottom of SkipOverlay)
+            double span = Math.Max(1.0, skip.WindowEnd - skip.WindowStart);
+            double progress = Math.Clamp((skip.WindowEnd - _currentTime) / span, 0.0, 1.0);
+            int barW = (int)Math.Round(screenW * progress);
+            int barH = Math.Max(3, (int)MathF.Round(5f * uiScale));
+            if (barW > 0)
+                _fontRenderer.DrawBox(new Rectangle((screenW - barW) / 2, bandRect.Bottom - barH, barW, barH), orangeBar);
             _spriteBatch.End();
         }
 

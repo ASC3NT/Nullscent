@@ -13,6 +13,15 @@ using System.Threading.Tasks;
 
 namespace Nullscent.UI
 {
+    internal enum BeatmapScanPhase { Discovering, Parsing, Finalizing, Complete }
+
+    internal sealed record BeatmapScanProgress(
+        BeatmapScanPhase Phase,
+        int Current,
+        int Total,
+        TimeSpan Elapsed,
+        TimeSpan? EstimatedRemaining);
+
     /// <summary>
     /// Escanea directorios de beatmaps de forma asíncrona.
     /// Agrupa beatmaps por BeatmapSetID y carga metadatos rápidamente.
@@ -36,31 +45,50 @@ namespace Nullscent.UI
             ScanLibrariesAsync(songsDirectory, null, progressCallback);
 
         internal static async Task<List<BeatmapSet>> ScanLibrariesAsync(string local, string? external,
-            Action<int, int>? progress = null, CancellationToken cancellation = default)
+            Action<int, int>? progress = null, CancellationToken cancellation = default,
+            Action<BeatmapScanProgress>? detailedProgress = null)
         {
             await ScanGate.WaitAsync(cancellation).ConfigureAwait(false);
             try
             {
-                return await Task.Run(() => ScanDirectories(local, external, progress, cancellation), cancellation)
+                return await Task.Run(() => ScanDirectories(local, external, progress, cancellation, detailedProgress), cancellation)
                     .ConfigureAwait(false);
             }
             finally { ScanGate.Release(); }
         }
 
         private static List<BeatmapSet> ScanDirectories(string local, string? external,
-            Action<int, int>? progressCallback, CancellationToken cancellation)
+            Action<int, int>? progressCallback, CancellationToken cancellation,
+            Action<BeatmapScanProgress>? detailedProgress)
         {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            void Report(BeatmapScanPhase phase, int current, int total, TimeSpan? eta = null) =>
+                detailedProgress?.Invoke(new BeatmapScanProgress(phase, current, total, clock.Elapsed, eta));
+
+            Report(BeatmapScanPhase.Discovering, 0, 0);
             // Prefer the original stable source to an identical local copy when both are playable.
             var roots = new[] { external, local }.OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase);
             var osuFiles = new List<string>();
+            int discoveryUpdates = 0;
+            TimeSpan lastDiscoveryUpdate = TimeSpan.Zero;
             foreach (string root in roots)
             {
                 foreach (string file in StableLibrary.EnumerateMaps(root))
                 {
                     cancellation.ThrowIfCancellationRequested();
                     osuFiles.Add(file);
+                    // Avoid flooding the UI thread's shared progress snapshot during huge library walks.
+                    discoveryUpdates++;
+                    if (discoveryUpdates >= 64 || clock.Elapsed - lastDiscoveryUpdate >= TimeSpan.FromMilliseconds(200))
+                    {
+                        Report(BeatmapScanPhase.Discovering, osuFiles.Count, 0);
+                        discoveryUpdates = 0;
+                        lastDiscoveryUpdate = clock.Elapsed;
+                    }
                 }
             }
+            Report(BeatmapScanPhase.Parsing, 0, osuFiles.Count);
+            var parseClock = System.Diagnostics.Stopwatch.StartNew();
             var contents = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
             int skipped = 0;
 
@@ -100,10 +128,16 @@ namespace Nullscent.UI
                 {
                     processed++;
                     progressCallback?.Invoke(processed, osuFiles.Count);
+                    double rate = processed / Math.Max(parseClock.Elapsed.TotalSeconds, 0.001);
+                    TimeSpan? eta = rate > 0 && osuFiles.Count > processed
+                        ? TimeSpan.FromSeconds((osuFiles.Count - processed) / rate)
+                        : TimeSpan.Zero;
+                    Report(BeatmapScanPhase.Parsing, processed, osuFiles.Count, eta);
                 }
             }
 
             if (skipped > 0) Console.WriteLine($"[BeatmapScanner] No se pudieron leer {skipped} archivos.");
+            Report(BeatmapScanPhase.Finalizing, osuFiles.Count, osuFiles.Count);
             // Agrupar por BeatmapSetID
             var groupedBeatmaps = beatmaps
                 .GroupBy(b => b.Metadata.Metadata.BeatmapSetID > 0

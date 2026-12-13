@@ -1,6 +1,7 @@
 #nullable enable
 
 using System.Collections.Generic;
+using System;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -13,6 +14,9 @@ internal sealed class BeatmapLibraryIndex
     private Task<List<BeatmapSet>>? _scan;
     private string? _local;
     private string? _external;
+    private BeatmapScanProgress _progress = new(BeatmapScanPhase.Discovering, 0, 0, TimeSpan.Zero, null);
+
+    public BeatmapScanProgress Progress => Volatile.Read(ref _progress);
 
     public Task<List<BeatmapSet>> Load(string local, string? external)
     {
@@ -22,7 +26,31 @@ internal sealed class BeatmapLibraryIndex
         _local = local;
         _external = external;
         _scanCancellation = new CancellationTokenSource();
-        return _scan = BeatmapScanner.ScanLibrariesAsync(local, external, cancellation: _scanCancellation.Token);
+        Volatile.Write(ref _progress, new BeatmapScanProgress(BeatmapScanPhase.Discovering, 0, 0, TimeSpan.Zero, null));
+        return _scan = LoadAsync(local, external, _scanCancellation.Token);
+    }
+
+    private async Task<List<BeatmapSet>> LoadAsync(string local, string? external, CancellationToken cancellation)
+    {
+        try
+        {
+            var result = await BeatmapScanner.ScanLibrariesAsync(local, external,
+                cancellation: cancellation, detailedProgress: progress => Volatile.Write(ref _progress, progress));
+            var last = Progress;
+            Volatile.Write(ref _progress, last with
+            {
+                Phase = BeatmapScanPhase.Complete,
+                Current = last.Total,
+                EstimatedRemaining = TimeSpan.Zero
+            });
+            return result;
+        }
+        catch
+        {
+            var last = Progress;
+            Volatile.Write(ref _progress, last with { Phase = BeatmapScanPhase.Complete });
+            throw;
+        }
     }
 
     public void Invalidate()

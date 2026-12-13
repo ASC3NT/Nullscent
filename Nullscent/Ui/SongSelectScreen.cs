@@ -865,8 +865,65 @@ namespace Nullscent.UI
 
             int centerX = _game.WindowWidth / 2;
             int centerY = _game.WindowHeight / 2;
+            var progress = _game.BeatmapScanProgress;
+            string title;
+            string details;
+            if (progress.Phase == BeatmapScanPhase.Discovering)
+            {
+                title = "Buscando mapas";
+                details = $"{progress.Current:N0} archivos encontrados  ·  transcurrido {FormatDuration(progress.Elapsed)}  ·  calculando total";
+            }
+            else if (progress.Phase == BeatmapScanPhase.Parsing)
+            {
+                double fraction = progress.Total == 0 ? 1 : (double)progress.Current / progress.Total;
+                string remaining = progress.EstimatedRemaining is { } eta
+                    ? $"aprox. {FormatDuration(eta)} restantes"
+                    : "calculando tiempo restante";
+                title = $"Analizando mapas  ·  {fraction:P0}";
+                details = $"{progress.Current:N0} / {progress.Total:N0} archivos  ·  transcurrido {FormatDuration(progress.Elapsed)}  ·  {remaining}";
+            }
+            else
+            {
+                title = "Finalizando biblioteca";
+                details = $"{progress.Total:N0} archivos revisados  ·  transcurrido {FormatDuration(progress.Elapsed)}";
+            }
 
-            _fontRenderer.DrawTextCentered("Scanning beatmaps...", centerX, centerY, _textColor);
+            _fontRenderer.SetFontSize(18);
+            _fontRenderer.DrawTextCentered(title, centerX, centerY - 34, _textColor, 1.2f);
+            _fontRenderer.DrawTextCentered(details, centerX, centerY + 2, _dimTextColor, 0.84f);
+
+            int barWidth = Math.Clamp(_game.WindowWidth - 100, 160, 520);
+            int barHeight = 8;
+            int barX = centerX - barWidth / 2;
+            int barY = centerY + 28;
+            _fontRenderer.DrawBox(new Rectangle(barX, barY, barWidth, barHeight), _panelColor);
+
+            int fillWidth;
+            int fillX = barX;
+            if (progress.Phase == BeatmapScanPhase.Parsing && progress.Total > 0)
+            {
+                fillWidth = (int)(barWidth * Math.Clamp((double)progress.Current / progress.Total, 0, 1));
+            }
+            else if (progress.Phase == BeatmapScanPhase.Complete)
+            {
+                fillWidth = barWidth;
+            }
+            else
+            {
+                fillWidth = Math.Max(24, barWidth / 5);
+                double phase = progress.Elapsed.TotalSeconds * 0.6 % 1;
+                fillX += (int)((barWidth - fillWidth) * phase);
+            }
+            if (fillWidth > 0)
+                _fontRenderer.DrawBox(new Rectangle(fillX, barY, fillWidth, barHeight), _accentColor);
+        }
+
+        private static string FormatDuration(TimeSpan duration)
+        {
+            if (duration < TimeSpan.Zero) duration = TimeSpan.Zero;
+            return duration.TotalHours >= 1
+                ? $"{(int)duration.TotalHours:00}:{duration.Minutes:00}:{duration.Seconds:00}"
+                : $"{(int)duration.TotalMinutes:00}:{duration.Seconds:00}";
         }
 
         private void DrawSongSelectUI()

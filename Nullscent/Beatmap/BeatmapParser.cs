@@ -95,6 +95,10 @@ namespace Nullscent.Beatmap
                         ParseDifficultyLine(line, beatmap);
                         break;
 
+                    case "Events":
+                        ParseEventLine(line, beatmap);
+                        break;
+
                     case "TimingPoints":
                         timingPointLines.Add(line);
                         break;
@@ -115,6 +119,7 @@ namespace Nullscent.Beatmap
 
             // Parsear timing points y ordenar
             beatmap.TimingPoints = ParseTimingPoints(timingPointLines).OrderBy(point => point.Offset).ToList();
+            beatmap.Breaks.Sort((a, b) => a.StartTime.CompareTo(b.StartTime));
 
             Console.WriteLine($"[BeatmapParser] Parsing {hitObjectLines.Count} hit object lines for {beatmap.KeyCount}K");
 
@@ -245,6 +250,24 @@ namespace Nullscent.Beatmap
         /// Parsea todas las líneas de [TimingPoints].
         /// Formato: offset,beatLength,meter,sampleSet,sampleIndex,volume,uninherited,effects
         /// </summary>
+        private static void ParseEventLine(string line, Beatmap beatmap)
+        {
+            // osu! [Events] break format: "2,<startTime>,<endTime>" or "Break,<startTime>,<endTime>"
+            var parts = line.Split(',');
+            if (parts.Length < 3) return;
+            string type = parts[0].Trim();
+            if (!type.Equals("2", StringComparison.Ordinal) &&
+                !type.Equals("Break", StringComparison.OrdinalIgnoreCase))
+                return;
+
+            if (double.TryParse(parts[1].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out double start) &&
+                double.TryParse(parts[2].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out double end) &&
+                double.IsFinite(start) && double.IsFinite(end))
+            {
+                beatmap.Breaks.Add(new BreakPeriod(start, Math.Max(start, end)));
+            }
+        }
+
         private static List<TimingPoint> ParseTimingPoints(List<string> lines)
         {
             var timingPoints = new List<TimingPoint>();
@@ -433,6 +456,10 @@ namespace Nullscent.Beatmap
 
                     case "Difficulty":
                         ParseDifficultyLine(line, beatmap);
+                        break;
+
+                    case "Events":
+                        ParseEventLine(line, beatmap);
                         break;
 
                     case "TimingPoints":

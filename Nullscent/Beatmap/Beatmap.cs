@@ -6,6 +6,13 @@ using System.Linq;
 
 namespace Nullscent.Beatmap
 {
+    public readonly record struct BreakPeriod(double StartTime, double EndTime)
+    {
+        public const double MinBreakDurationMs = 650.0;
+        public double Duration => EndTime - StartTime;
+        public bool HasEffect => Duration >= MinBreakDurationMs;
+    }
+
     /// <summary>
     /// Representa un beatmap completo de osu!mania cargado desde un archivo .osu.
     /// Contiene toda la información necesaria para el gameplay: metadatos, dificultad, timing points y objetos.
@@ -63,6 +70,7 @@ namespace Nullscent.Beatmap
         /// Timing points heredados definen cambios de SV y efectos (kiai, etc.).
         /// </summary>
         public List<TimingPoint> TimingPoints { get; set; } = new();
+        public List<BreakPeriod> Breaks { get; set; } = new();
 
         /// <summary>
         /// Lista de todos los objetos de golpe (notas) en el beatmap, ordenados por tiempo ascendente.

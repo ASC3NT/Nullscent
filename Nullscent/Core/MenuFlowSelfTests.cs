@@ -124,6 +124,7 @@ namespace Nullscent.Core
 
             TestSkinPathResolution();
             TestGameplayRulesets();
+            TestGameplaySkipRules();
             TestScoreStorage();
             Console.WriteLine("[MenuFlowTests] Volume, pointer, song navigation, prelude, Auto and score storage checks passed.");
         }
@@ -216,6 +217,55 @@ namespace Nullscent.Core
             Check(stableScore.Combo == 2, "Meh preserves combo in osu!mania");
             stableScore.ApplyResult(Rulesets.Mania.Judgements.HitResult.Miss);
             Check(stableScore.Combo == 0 && !stableScore.HasFailed, "Miss breaks combo and Practice mode does not fail");
+        }
+
+        private static void TestGameplaySkipRules()
+        {
+            string tempMap = Path.Combine(Path.GetTempPath(), $"nullscent-breaks-{Guid.NewGuid():N}.osu");
+            try
+            {
+                File.WriteAllText(tempMap,
+                    "osu file format v14\n\n[General]\nMode: 3\n\n[Metadata]\nTitle: BreakTest\n\n[Difficulty]\nCircleSize: 4\nOverallDifficulty: 8\n\n[Events]\n//Break Periods\n2,10000,18000\nBreak,25000,25400\n2,30000,36000\n\n[TimingPoints]\n0,500,4,1,0,100,1,0\n\n[HitObjects]\n64,192,8000,1,0,0:0:0:0:\n192,192,9000,1,0,0:0:0:0:\n320,192,19500,1,0,0:0:0:0:\n448,192,28000,1,0,0:0:0:0:\n");
+
+                var map = Beatmap.BeatmapParser.Parse(tempMap);
+                Check(map.Breaks.Count == 3, "parses numeric (2,) and named (Break,) [Events] break periods");
+                Check(map.Breaks[0].StartTime == 10000 && map.Breaks[0].EndTime == 18000 && map.Breaks[0].HasEffect,
+                    "long break has effect");
+                Check(!map.Breaks[1].HasEffect, "break shorter than 650ms has no effect");
+
+                double[] starts = { 8000, 9000, 19500, 28000 };
+
+                // 1. Long intro skip (NM 1.0x)
+                var introNm = GameplaySkipRules.FindActiveSkip(0, 8000, map.Breaks, starts, 500, 1.0);
+                Check(introNm.HasValue && !introNm.Value.IsBreak && introNm.Value.TargetTime == 6000,
+                    "long intro skips to 2s before first note on NM");
+
+                // 2. Long intro skip under DT (1.5x -> 3000ms map time = 2s real time)
+                var introDt = GameplaySkipRules.FindActiveSkip(0, 8000, map.Breaks, starts, 500, 1.5);
+                Check(introDt.HasValue && !introDt.Value.IsBreak && introDt.Value.TargetTime == 5000,
+                    "long intro under DT preserves 2s real-time lead buffer");
+
+                // 3. Short intro (first note at 1500ms) is not skippable
+                var shortIntro = GameplaySkipRules.FindActiveSkip(0, 1500, map.Breaks, new[] { 1500d }, 500, 1.0);
+                Check(!shortIntro.HasValue, "short intro cannot be skipped");
+
+                // 4. Mid-map break skip
+                var midBreak = GameplaySkipRules.FindActiveSkip(10500, 8000, map.Breaks, starts, 500, 1.0);
+                Check(midBreak.HasValue && midBreak.Value.IsBreak && midBreak.Value.TargetTime == 17500,
+                    "long mid-map break skips safely before next note and break end");
+
+                // 5. Short break (<650ms) is not skippable
+                var shortBreak = GameplaySkipRules.FindActiveSkip(25100, 8000, map.Breaks, starts, 500, 1.0);
+                Check(!shortBreak.HasValue, "break shorter than 650ms is not skippable");
+
+                // 6. Break after last note is not skippable (never skip past end of map)
+                var endBreak = GameplaySkipRules.FindActiveSkip(31000, 8000, map.Breaks, starts, 500, 1.0);
+                Check(!endBreak.HasValue, "break after last note cannot be skipped");
+            }
+            finally
+            {
+                if (File.Exists(tempMap)) File.Delete(tempMap);
+            }
         }
 
         private static void TestScoreStorage()

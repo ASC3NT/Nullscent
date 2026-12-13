@@ -125,6 +125,7 @@ namespace Nullscent.Core
             TestSkinPathResolution();
             TestGameplayRulesets();
             TestGameplaySkipRules();
+            TestGameplayClockInterpolation();
             TestScoreStorage();
             Console.WriteLine("[MenuFlowTests] Volume, pointer, song navigation, prelude, Auto and score storage checks passed.");
         }
@@ -278,6 +279,53 @@ namespace Nullscent.Core
             {
                 if (File.Exists(tempMap)) File.Delete(tempMap);
             }
+        }
+
+        private sealed class FakeAudioClockSource : IAudioClockSource
+        {
+            public double CurrentPositionMs { get; set; }
+            public double LengthMs { get; set; } = 60000;
+            public double RateMultiplier { get; set; } = 1.0;
+            public bool IsPlaying { get; set; } = true;
+            public void Play() => IsPlaying = true;
+            public void Pause() => IsPlaying = false;
+            public void Seek(double positionMs) => CurrentPositionMs = positionMs;
+            public void Update() { }
+        }
+
+        private static void TestGameplayClockInterpolation()
+        {
+            long ticks = 0;
+            long MsToTicks(double ms) => (long)Math.Round(ms * System.Diagnostics.Stopwatch.Frequency / 1000.0);
+
+            var audio = new FakeAudioClockSource { CurrentPositionMs = 1000.0, RateMultiplier = 1.5 };
+            var clock = new GameplayClock(audio, 0.0, () => ticks);
+            clock.Start();
+            clock.Seek(1000.0);
+            clock.Update(0); // consume seek anchor at 1000 ms
+
+            // Simulate 10 ms real time under DT (1.5x -> +15 ms map time), while BASS buffer hasn't stepped yet
+            ticks += MsToTicks(10.0);
+            clock.Update(10.0);
+            Check(clock.CurrentTime > 1008.0 && clock.CurrentTime < 1016.0,
+                "clock smoothly interpolates forward between BASS buffer updates");
+            Check(Math.Abs(clock.RealTimeMs - 10.0) < 0.01,
+                "RealTimeMs tracks elapsed real time independently of DT rate");
+            Check(Math.Abs(clock.ToRealTimeDelta(150.0) - 100.0) < 0.001 &&
+                  Math.Abs(clock.ToMapTimeDelta(100.0) - 150.0) < 0.001,
+                "explicit RealTime/MapTime conversion helpers respect DT rate");
+
+            // Mid-frame Stopwatch projection: an event at +5 ms real time maps cleanly inside [PreviousMapTimeMs, CurrentTime]
+            double midTime = clock.MapStopwatchTicksToMapTime(MsToTicks(5.0));
+            Check(midTime >= clock.PreviousMapTimeMs && midTime <= clock.CurrentTime,
+                "mid-frame Stopwatch timestamp projects inside current frame slice");
+
+            // Large audio jump (> 25 ms drift) resyncs directly
+            audio.CurrentPositionMs = 1200.0;
+            ticks += MsToTicks(10.0);
+            clock.Update(10.0);
+            Check(Math.Abs(clock.CurrentTime - 1200.0) < 0.001,
+                "large drift beyond 25 ms resyncs directly to audio source");
         }
 
         private static void TestScoreStorage()

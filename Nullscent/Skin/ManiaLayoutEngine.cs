@@ -111,28 +111,32 @@ namespace Nullscent.Skin
                 x += widths[i] + gaps[i];
             }
 
-            float logicalHit;
-            if (overrides.ReceptorPositionRatio is float receptorRatio && float.IsFinite(receptorRatio))
+            float authoredHit = profile?.HitPosition is float hit && float.IsFinite(hit)
+                ? Math.Clamp(hit, 0, DesignHeight)
+                : Math.Clamp(FiniteOr(profile?.DefaultHitPositionRatio ?? 0.86f, 0.86f), 0.05f, 0.95f) * DesignHeight;
+            float logicalHit = overrides.ReceptorPositionRatio is float receptorRatio && float.IsFinite(receptorRatio)
+                ? Math.Clamp(receptorRatio, 0.05f, 0.95f) * DesignHeight
+                : authoredHit;
+
+            if (!downScroll)
             {
-                logicalHit = Math.Clamp(receptorRatio, 0.05f, 0.95f) * DesignHeight;
+                authoredHit = DesignHeight - authoredHit;
+                logicalHit = DesignHeight - logicalHit;
             }
-            else if (profile?.HitPosition is float hit && float.IsFinite(hit))
+
+            float receptorY = offsetY + logicalHit * scale;
+            float receptorSpriteY;
+            if (profile?.ReceptorAnchor == ReceptorAnchorMode.StageEdge)
             {
-                logicalHit = Math.Clamp(hit, 0, DesignHeight);
+                // Preserve the skin's authored distance between stage edge and HitPosition
+                // so a user receptor-position override shifts tall legacy key sprites in lockstep with notes.
+                float stageEdge = downScroll ? DesignHeight : 0f;
+                receptorSpriteY = offsetY + (stageEdge + (logicalHit - authoredHit)) * scale;
             }
             else
             {
-                logicalHit = Math.Clamp(FiniteOr(profile?.DefaultHitPositionRatio ?? 0.86f, 0.86f), 0.05f, 0.95f) * DesignHeight;
+                receptorSpriteY = receptorY;
             }
-
-            if (!downScroll)
-                logicalHit = DesignHeight - logicalHit;
-
-            float receptorY = offsetY + logicalHit * scale;
-            float receptorSpriteY = profile?.ReceptorAnchor == ReceptorAnchorMode.StageEdge
-                && overrides.ReceptorPositionRatio is null
-                    ? offsetY + (downScroll ? DesignHeight : 0f) * scale
-                    : receptorY;
 
             var playfield = new SkinRect(offsetX + left * scale, offsetY,
                 totalWidth * scale, DesignHeight * scale);

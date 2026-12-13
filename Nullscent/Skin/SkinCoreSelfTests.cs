@@ -1213,8 +1213,12 @@ namespace Nullscent.Skin
                     "Legacy downscroll keys should be placed on the stage bottom independently from HitPosition.");
                 AssertNear(up.ReceptorSpriteY, up.Playfield.Y,
                     "Legacy upscroll keys should be placed on the stage top independently from HitPosition.");
-                AssertNear(userOverride.ReceptorSpriteY, userOverride.ReceptorY,
-                    "An explicit user receptor position should override the legacy stage-edge anchor.");
+                ManiaLayoutResult userOverrideUp = ManiaLayoutEngine.Calculate(stableMode, 4, 1920, 1080, false,
+                    new ManiaLayoutOverrides(ReceptorPositionRatio: 0.4f));
+                AssertNear(userOverride.ReceptorSpriteY - userOverride.ReceptorY, down.ReceptorSpriteY - down.ReceptorY,
+                    "A user receptor position override must preserve the legacy sprite-to-hit-line offset in downscroll.");
+                AssertNear(userOverrideUp.ReceptorSpriteY - userOverrideUp.ReceptorY, up.ReceptorSpriteY - up.ReceptorY,
+                    "A user receptor position override must preserve the legacy sprite-to-hit-line offset in upscroll.");
 
                 var native = new ManiaKeymodeDefinition
                 {

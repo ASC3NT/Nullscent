@@ -60,6 +60,9 @@ namespace Nullscent.Gameplay
         private bool _isPaused;
         private bool _settingsSuspended;
         private double _firstNoteTime;
+        private double[] _noteStartTimes = Array.Empty<double>();
+        private SkipWindow? _activeSkipWindow;
+        private double _skipFade;
         public bool ShowsMenuCursor => _isPaused || _isFailed;
         private bool _isInitialized;
         private bool _wasEscapePressed;
@@ -171,6 +174,7 @@ namespace Nullscent.Gameplay
             _playfield.Beatmap = _originalBeatmap;
 
             // Poblar las columnas con las notas del mapa
+            _noteStartTimes = _maniaBeatmap.HitObjects.Select(h => h.StartTime).OrderBy(t => t).ToArray();
             foreach (var hitObject in _maniaBeatmap.HitObjects)
             {
                 _playfield.AddHitObject(hitObject);
@@ -386,21 +390,44 @@ namespace Nullscent.Gameplay
             _currentTime = _gameplayClock?.CurrentTime ?? 0;
             _maniaConfig.ScrollSpeed = Core.SettingsService.Instance.ScrollSpeed;
 
+            double playbackRate = _gameplayClock?.Rate ?? ManiaModRate.From(_activeMods);
+            double scrollTime = Rulesets.Mania.UI.Drawables.DrawableManiaHitObject.CalculateScrollTime(_maniaConfig.ScrollSpeed, playbackRate);
+            _activeSkipWindow = GameplaySkipRules.FindActiveSkip(
+                _currentTime, _firstNoteTime,
+                _originalBeatmap?.Breaks ?? (IReadOnlyList<Beatmap.BreakPeriod>)Array.Empty<Beatmap.BreakPeriod>(),
+                _noteStartTimes, scrollTime, playbackRate);
+
+            double dtSeconds = Math.Max(0.0, gameTime.ElapsedGameTime.TotalSeconds);
+            _skipFade = _activeSkipWindow.HasValue
+                ? Math.Min(1.0, _skipFade + dtSeconds * 5.0)
+                : Math.Max(0.0, _skipFade - dtSeconds * 6.0);
+
+            bool skippedThisFrame = false;
+            if (_activeSkipWindow is { } skipWindow &&
+                keyboardState.IsKeyDown(Keys.Space) && !_previousKeyboardState.IsKeyDown(Keys.Space))
+            {
+                _gameplayClock?.Seek(skipWindow.TargetTime);
+                _currentTime = _gameplayClock?.CurrentTime ?? skipWindow.TargetTime;
+                _activeSkipWindow = null;
+                _skipFade = 0.0;
+                _previousLaneKeyboard = keyboardState;
+                skippedThisFrame = true;
+            }
+
             // Age the HUD in real milliseconds while leaving offsets in beatmap
             // time, the same domain as the hit windows.
-            _hitErrorBar?.Update(_currentTime / (_gameplayClock?.Rate ?? 1));
+            _hitErrorBar?.Update(_currentTime / playbackRate);
 
             if (_autoplay != null)
             {
                 _autoplay.Advance(_currentTime, HandleAutoplayInput);
             }
-            else
+            else if (!skippedThisFrame)
             {
                 HandleInput(keyboardState);
             }
 
             float? receptorPositionOverride = _maniaConfig.UseSkinReceptorPosition ? null : (float)_maniaConfig.ReceptorPosition;
-            double playbackRate = _gameplayClock?.Rate ?? ManiaModRate.From(_activeMods);
             _playfield.Update(_currentTime, _scoreProcessor, _maniaConfig.ScrollSpeed, receptorPositionOverride, EffectiveDownScroll,
                 _settings.SkinNoteHeightScale, _settings.SkinReceptorHeightScale, _game.WindowWidth, _game.WindowHeight, playbackRate);
 
@@ -540,6 +567,11 @@ namespace Nullscent.Gameplay
                     _fontRenderer.DrawTextCentered("Get ready", x, y, Color.White * alpha);
                     _spriteBatch.End();
                 }
+
+                if (_activeSkipWindow is { } skip && _skipFade > 0.01)
+                {
+                    DrawSkipOverlay(skip, (float)_skipFade);
+                }
             }
 
             // Draw scroll speed notification (ALWAYS draw on top of everything!)
@@ -570,6 +602,48 @@ namespace Nullscent.Gameplay
             {
                 _failOverlay.Draw(gameTime);
             }
+        }
+
+        private void DrawSkipOverlay(SkipWindow skip, float alpha)
+        {
+            if (_fontRenderer == null) return;
+
+            int screenW = _game.WindowWidth;
+            int screenH = _game.WindowHeight;
+
+            _spriteBatch.Begin(SpriteSortMode.Deferred, BlendState.NonPremultiplied);
+            Texture2D? skipTex = _game.SkinManager.GetAnimation("play-skip") is { Count: > 0 } frames
+                ? frames[(int)(Math.Max(0, _currentTime) / 100.0) % frames.Count]
+                : _game.SkinManager.GetTexture("play-skip");
+
+            if (skipTex != null && !_game.SkinManager.IsIntentionalBlank(skipTex))
+            {
+                Vector2 logical = _game.SkinManager.GetLogicalSize(skipTex);
+                float scale = screenH / 768f;
+                int w = Math.Max(1, (int)MathF.Round(logical.X * scale));
+                int h = Math.Max(1, (int)MathF.Round(logical.Y * scale));
+                _spriteBatch.Draw(skipTex, new Rectangle(screenW - w, screenH - h, w, h), Color.White * alpha);
+            }
+            else
+            {
+                int boxW = 240;
+                int boxH = 44;
+                int x = screenW - boxW - 24;
+                int y = screenH - boxH - 28;
+                var rect = new Rectangle(x, y, boxW, boxH);
+                _fontRenderer.DrawBox(rect, new Color(18, 18, 28, 220) * alpha);
+                _fontRenderer.DrawBoxBorder(rect, new Color(255, 160, 60) * alpha, 2);
+                _fontRenderer.SetFontSize(18);
+                string label = skip.IsBreak ? "SKIP BREAK  [SPACE]" : "SKIP  [SPACE]";
+                _fontRenderer.DrawTextCentered(label, rect.Center.X, rect.Center.Y - 2, Color.White * alpha);
+
+                double span = Math.Max(1.0, skip.WindowEnd - skip.WindowStart);
+                double progress = Math.Clamp((skip.WindowEnd - _currentTime) / span, 0.0, 1.0);
+                int barW = (int)Math.Round((boxW - 4) * progress);
+                if (barW > 0)
+                    _fontRenderer.DrawBox(new Rectangle(x + 2, y + boxH - 5, barW, 3), new Color(255, 160, 60) * alpha);
+            }
+            _spriteBatch.End();
         }
 
         private void Pause()

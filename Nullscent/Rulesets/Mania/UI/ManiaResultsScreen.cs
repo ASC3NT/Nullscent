@@ -73,7 +73,7 @@ namespace Nullscent.Rulesets.Mania.UI
         {
             _fontRenderer = _game.FontRenderer;
             _previousKeyboardState = Keyboard.GetState();
-            _game.IsMouseVisible = true;
+            _game.IsMouseVisible = false;
             _animTime = 0.0;
 
             _pixel = new Texture2D(_graphicsDevice, 1, 1);

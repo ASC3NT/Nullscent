@@ -207,7 +207,8 @@ namespace Nullscent.Skin
                 string key = property.Key;
                 if (property.Section == "General")
                 {
-                    if (key is "Name" or "Author" or "Version" or "AnimationFramerate" or "ScorebarManiaPos") continue;
+                    if (key is "Name" or "Author" or "Version" or "AnimationFramerate" or "ScorebarManiaPos"
+                        or "CursorCentre" or "CursorRotate" or "CursorTrailRotate") continue;
                     AddUnsupported(result, property);
                     continue;
                 }

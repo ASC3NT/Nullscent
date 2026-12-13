@@ -57,8 +57,13 @@ namespace Nullscent.Gameplay
 
         private readonly List<ManiaMod> _activeMods = new();
         private bool _isPaused;
+        private bool _settingsSuspended;
+        private double _firstNoteTime;
+        public bool ShowsMenuCursor => _isPaused || _isFailed;
+        public bool NeedsGameplayPolling => !ShowsMenuCursor && _loadingScreen?.IsActive != true;
         private bool _isInitialized;
         private bool _wasEscapePressed;
+        private KeyboardState _previousLaneKeyboard;
         private double _currentTime;
         private double? _endDelayTimer;
         private string? _scrollNotificationText;
@@ -133,7 +138,7 @@ namespace Nullscent.Gameplay
             );
 
             // Initialize loading screen
-            _loadingScreen = new LoadingScreen(_graphicsDevice, _spriteBatch, _game.FontRenderer, 1200);
+            _loadingScreen = new LoadingScreen(_graphicsDevice, _spriteBatch, _game.FontRenderer, 150);
             _loadingScreen.SetScreenDimensions(_game.WindowWidth, _game.WindowHeight);
 
             // ==========================================
@@ -178,7 +183,7 @@ namespace Nullscent.Gameplay
             // Componentes de interfaz (HUD, Pausa y Fallo)
             _fontRenderer = _game.FontRenderer;
             _hud = new ManiaHUD(_graphicsDevice, _spriteBatch, _fontRenderer, _maniaConfig);
-            _pauseOverlay = new ManiaPauseOverlay(_graphicsDevice, _spriteBatch, _fontRenderer);
+            _pauseOverlay = new ManiaPauseOverlay(_game, _fontRenderer);
             _failOverlay = new ManiaFailOverlay(_graphicsDevice, _spriteBatch, _fontRenderer);
 
             // Keep collecting samples even when the user hides the meter.
@@ -205,12 +210,15 @@ namespace Nullscent.Gameplay
                 Console.WriteLine($"[ManiaGameplayScreen] ERROR CRÍTICO: Archivo de audio no encontrado en la ruta {audioPath}");
             }
 
-            // Setup gameplay clock with lead-in (defaulting to AudioLeadIn, fallback to 1500ms)
-            double leadIn = _originalBeatmap?.Metadata?.AudioLeadIn ?? 1500;
+            _firstNoteTime = _maniaBeatmap.HitObjects.Count > 0 ? _maniaBeatmap.HitObjects.Min(note => note.StartTime) : 0;
+            double leadIn = CalculateLeadIn(_originalBeatmap.Metadata.AudioLeadIn, _firstNoteTime,
+                ManiaModRate.From(_activeMods), _audioEngine.GlobalOffsetMs);
             _gameplayClock = new GameplayClock(_audioEngine, leadIn);
             _gameplayClock.Start();
+            _currentTime = _gameplayClock.CurrentTime;
 
             _previousKeyboardState = Keyboard.GetState();
+            _previousLaneKeyboard = _previousKeyboardState;
             Core.SettingsService.Instance.SettingChanged += OnSettingChanged; 
 
             // Cargar fondo de pantalla del mapa
@@ -220,6 +228,27 @@ namespace Nullscent.Gameplay
             _game.IsMouseVisible = false;
             
             _isInitialized = true;
+        }
+
+        internal const double MinimumReadyTimeMs = 2200;
+
+        internal static double CalculateLeadIn(double authoredLeadIn, double firstNote, double rate, double offset = 0)
+        {
+            double earliestHit = Math.Min(firstNote, Math.Max(0, firstNote - Math.Max(0, offset)));
+            return Math.Max(Math.Max(0, authoredLeadIn), MinimumReadyTimeMs * rate - earliestHit);
+        }
+
+        public void SetSettingsSuspended(bool suspended)
+        {
+            _settingsSuspended = suspended;
+            if (_isPaused || _isFailed || _gameplayClock == null) return;
+            if (suspended)
+                _gameplayClock.Pause();
+            else
+            {
+                _wasEscapePressed = Keyboard.GetState().IsKeyDown(Keys.Escape);
+                _gameplayClock.Resume();
+            }
         }
 
         private void ApplyMods()
@@ -334,32 +363,11 @@ namespace Nullscent.Gameplay
 
             var keyboardState = Keyboard.GetState();
 
-            // Permitir cambio de scroll speed (F3/F4) en cualquier momento, incluso cargando
             HandleScrollSpeedInput(keyboardState);
 
-            if (_loadingScreen != null && _loadingScreen.IsActive)
-            {
-                _loadingScreen.Update(gameTime);
-                if (!_loadingScreen.IsFadingOut)
-                {
-                    _previousKeyboardState = keyboardState;
-                    return;
-                }
-            }
-
-            _gameplayClock?.Update(gameTime.ElapsedGameTime.TotalMilliseconds);
-            _currentTime = _gameplayClock?.CurrentTime ?? 0.0;
-
-            double runtimeScrollSpeed = Core.SettingsService.Instance.ScrollSpeed;
-            _maniaConfig.ScrollSpeed = runtimeScrollSpeed;
-
             bool escapePressed = keyboardState.IsKeyDown(Keys.Escape);
-
-            if (escapePressed && !_wasEscapePressed && !_isPaused)
-            {
+            if (escapePressed && !_wasEscapePressed && !_isPaused && !_isFailed)
                 Pause();
-            }
-
             _wasEscapePressed = escapePressed;
 
             if (_isPaused && _pauseOverlay != null)
@@ -385,6 +393,18 @@ namespace Nullscent.Gameplay
                 return;
             }
 
+            if (_loadingScreen?.IsActive == true)
+            {
+                _loadingScreen.Update(gameTime);
+                _previousKeyboardState = keyboardState;
+                return;
+            }
+            if (_settingsSuspended) return;
+
+            _gameplayClock?.Update(gameTime.ElapsedGameTime.TotalMilliseconds);
+            _currentTime = _gameplayClock?.CurrentTime ?? 0;
+            _maniaConfig.ScrollSpeed = Core.SettingsService.Instance.ScrollSpeed;
+
             // Age the HUD in real milliseconds while leaving offsets in beatmap
             // time, the same domain as the hit windows.
             _hitErrorBar?.Update(_currentTime / (_gameplayClock?.Rate ?? 1));
@@ -400,7 +420,7 @@ namespace Nullscent.Gameplay
 
             float? receptorPositionOverride = _maniaConfig.UseSkinReceptorPosition ? null : (float)_maniaConfig.ReceptorPosition;
             _playfield.Update(_currentTime, _scoreProcessor, _maniaConfig.ScrollSpeed, receptorPositionOverride, EffectiveDownScroll,
-                _settings.SkinNoteHeightScale, _settings.SkinReceptorHeightScale);
+                _settings.SkinNoteHeightScale, _settings.SkinReceptorHeightScale, _game.WindowWidth, _game.WindowHeight);
 
             if (_scrollNotificationTimer > 0)
             {
@@ -442,7 +462,7 @@ namespace Nullscent.Gameplay
 
             foreach (var (column, key) in _columnBindings)
             {
-                bool wasPressed = _previousKeyboardState.IsKeyDown(key);
+                bool wasPressed = _previousLaneKeyboard.IsKeyDown(key);
                 bool isPressed = keyboardState.IsKeyDown(key);
 
                 if (isPressed && !wasPressed)
@@ -455,6 +475,7 @@ namespace Nullscent.Gameplay
                     _playfield.HandleKeyRelease(column, _currentTime, _scoreProcessor);
                 }
             }
+            _previousLaneKeyboard = keyboardState;
         }
 
         private void HandleScrollSpeedInput(KeyboardState keyboardState)
@@ -495,17 +516,14 @@ namespace Nullscent.Gameplay
 
             _graphicsDevice.Clear(Color.Black);
 
-            _spriteBatch.Begin();
-            if (_bgTexture != null)
+            float brightness = 1f - Math.Clamp(_settings.BackgroundDim, 0f, 1f);
+            if (_bgTexture != null && brightness > 0)
             {
-                // Dibujar el fondo del beatmap
-                _spriteBatch.Draw(_bgTexture, new Rectangle(0, 0, _game.WindowWidth, _game.WindowHeight), Color.White);
+                _spriteBatch.Begin();
+                _spriteBatch.Draw(_bgTexture, new Rectangle(0, 0, _game.WindowWidth, _game.WindowHeight),
+                    new Color(brightness, brightness, brightness, 1f));
+                _spriteBatch.End();
             }
-            // Dibujar capa de oscurecimiento (dim)
-            double dimAmount = Math.Clamp((double)_settings.BackgroundDim, 0.0, 1.0);
-            if (_bgTexture == null) dimAmount = 1.0; // Negro absoluto si no hay fondo
-            _spriteBatch.Draw(_whitePixel!, new Rectangle(0, 0, _game.WindowWidth, _game.WindowHeight), Color.Black * (float)dimAmount);
-            _spriteBatch.End();
 
             float? receptorPositionOverride = _maniaConfig.UseSkinReceptorPosition ? null : (float)_maniaConfig.ReceptorPosition;
             _playfield.Draw(_currentTime, _maniaConfig.ScrollSpeed, receptorPositionOverride, EffectiveDownScroll,
@@ -523,7 +541,22 @@ namespace Nullscent.Gameplay
             // Draw loading screen overlay on top of everything if active
             if (_loadingScreen != null && _loadingScreen.IsActive)
             {
+                _loadingScreen.SetScreenDimensions(_game.WindowWidth, _game.WindowHeight);
                 _loadingScreen.Draw();
+            }
+            else if (!_isPaused && !_isFailed && !_settingsSuspended && _fontRenderer != null)
+            {
+                double remaining = (_firstNoteTime - _currentTime) / (_gameplayClock?.Rate ?? 1);
+                if (remaining > 300)
+                {
+                    int x = _playfield.StageBounds?.Center.X ?? _game.WindowWidth / 2;
+                    int y = _game.WindowHeight / 2;
+                    float alpha = (float)Math.Clamp((remaining - 300) / 250, 0, 1);
+                    _spriteBatch.Begin();
+                    _fontRenderer.SetFontSize(28);
+                    _fontRenderer.DrawTextCentered("Get ready", x, y, Color.White * alpha);
+                    _spriteBatch.End();
+                }
             }
 
             // Draw scroll speed notification (ALWAYS draw on top of everything!)
@@ -567,7 +600,6 @@ namespace Nullscent.Gameplay
         {
             _isPaused = false;
             _gameplayClock?.Resume();
-            _pauseOverlay?.Hide();
             _previousKeyboardState = Keyboard.GetState(); 
         }
 
@@ -679,7 +711,7 @@ namespace Nullscent.Gameplay
             {
                 try
                 {
-                    _game.IsMouseVisible = true;
+                    _game.IsMouseVisible = false;
                 }
                 catch (Exception ex)
                 {

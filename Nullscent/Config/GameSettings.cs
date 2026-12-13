@@ -58,7 +58,7 @@ namespace Nullscent.Config
         /// <summary>
         /// Volumen global del juego (0.0 - 1.0).
         /// </summary>
-        public float MasterVolume { get; set; } = 1.0f;
+        public float MasterVolume { get; set; } = 0.30f;
 
         /// <summary>
         /// Volumen de la música (0.0 - 1.0).

@@ -267,11 +267,11 @@ namespace Nullscent.Rulesets.Mania.UI
         private void OnSkinChanged(long version) => _layoutDirty = true;
 
         public void Update(double currentTime, ManiaScoreProcessor scoreProcessor, double scrollSpeed, float? receptorPosition, bool downScroll,
-            float noteHeightScale = 1f, float receptorHeightScale = 1f)
+            float noteHeightScale = 1f, float receptorHeightScale = 1f, int? viewportWidth = null, int? viewportHeight = null)
         {
             _currentCombo = scoreProcessor.Combo;
-            int currentWidth = _graphicsDevice.Viewport.Width;
-            int currentHeight = _graphicsDevice.Viewport.Height;
+            int currentWidth = viewportWidth ?? _graphicsDevice.Viewport.Width;
+            int currentHeight = viewportHeight ?? _graphicsDevice.Viewport.Height;
 
             // Check if window was resized and update layout
             if (_layoutDirty || _screenHeight != currentHeight || _screenWidth != currentWidth || _layoutDownScroll != downScroll
@@ -1036,7 +1036,6 @@ namespace Nullscent.Rulesets.Mania.UI
                 AddExplosion(result, currentTime);
             }
 
-            Console.WriteLine($"[Columna {_index}] Juicio: {result} a los {currentTime:F2}ms");
         }
 
         private Color GetLaneColor(int index)

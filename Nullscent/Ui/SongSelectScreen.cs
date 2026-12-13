@@ -13,7 +13,6 @@ using Nullscent.Rulesets.Mania.Mods;
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Text;
 using System.Threading.Tasks;
 
 namespace Nullscent.UI
@@ -49,38 +48,11 @@ namespace Nullscent.UI
         private double _starRate = 1;
         private float _entranceProgress = 0f;
         private float EaseOutCubic(float x) => 1f - (float)Math.Pow(1f - x, 3);
-        private readonly List<(BeatmapSet Set, BeatmapDifficulty Difficulty, int SetIndex, int DifficultyIndex)> _flatDifficulties = new();
-        private int _selectedFlatIndex = 0;
-
-        private void RebuildFlatDifficulties()
-        {
-            _flatDifficulties.Clear();
-            if (_songList == null) return;
-            var filteredSets = _songList.FilteredBeatmapSets;
-            for (int i = 0; i < filteredSets.Count; i++)
-            {
-                var set = filteredSets[i];
-                for (int d = 0; d < set.Difficulties.Count; d++)
-                {
-                    _flatDifficulties.Add((set, set.Difficulties[d], i, d));
-                }
-            }
-        }
-
-        private void SyncFlatIndex()
-        {
-            _selectedFlatIndex = 0;
-            if (_songList == null) return;
-            for (int i = 0; i < _flatDifficulties.Count; i++)
-            {
-                if (_flatDifficulties[i].SetIndex == _songList.SelectedSetIndex && _flatDifficulties[i].DifficultyIndex == _songList.SelectedDifficultyIndex)
-                {
-                    _selectedFlatIndex = i;
-                    break;
-                }
-            }
-        }
-
+        private Task<Beatmap.Beatmap>? _pendingGameplay;
+        private float _outgoingFade;
+        private string? _loadError;
+        private const int CarouselItemHeight = 60;
+        private const int CarouselTop = 80;
         private void ScrollToSelected()
         {
             if (_songList == null) return;
@@ -96,10 +68,10 @@ namespace Nullscent.UI
             }
             if (targetIndex != -1)
             {
-                int pHeight = _graphicsDevice.Viewport.Height - 120;
+                int pHeight = _game.WindowHeight - 120;
                 int iHeight = 60;
-                int vItems = pHeight / iHeight;
-                _scrollOffset = Math.Max(0, targetIndex - vItems / 2);
+                int vItems = Math.Max(1, pHeight / iHeight);
+                _scrollOffset = Math.Clamp(targetIndex - vItems / 2, 0, MaxCarouselScroll);
             }
         }
 
@@ -149,6 +121,34 @@ namespace Nullscent.UI
 
         // Audio preview, background images and sorting
         private string? _lastSelectedDifficultyPath;
+        private string? _previewAudioPath;
+        private BeatmapSet? _previewSet;
+        private double _previewStart;
+        private List<LocalScore> _selectedScores = new();
+
+        private int MaxCarouselScroll => Math.Max(0, _carouselItems.Count -
+            Math.Max(1, (_game.WindowHeight - CarouselTop - 40) / CarouselItemHeight));
+
+        private Rectangle CarouselBounds(CarouselItem item, int index)
+        {
+            int panelWidth = (int)(_game.WindowWidth * 0.45f);
+            int panelHeight = _game.WindowHeight - CarouselTop - 40;
+            int y = CarouselTop + (int)((index - _smoothScrollOffset) * CarouselItemHeight);
+            int centreY = CarouselTop + panelHeight / 2;
+            float distance = Math.Abs(y + CarouselItemHeight / 2 - centreY) / (float)Math.Max(1, centreY);
+            int x = _game.WindowWidth - panelWidth + (int)(150f * (1f - EaseOutCubic(_entranceProgress)))
+                + 10 + (int)(distance * distance * 40f);
+            if (!item.IsSetHeader) x += 25;
+            if (IsCarouselSelected(item)) x -= item.IsSetHeader ? 10 : 15;
+            return new Rectangle(x, y, panelWidth - (item.IsSetHeader ? 20 : 45), CarouselItemHeight);
+        }
+
+        private bool IsCarouselSelected(CarouselItem item) => item.SetIndex == _songList!.SelectedSetIndex &&
+            (item.IsSetHeader || item.DifficultyIndex == _songList.SelectedDifficultyIndex);
+
+        private int FirstVisibleCard => Math.Max(0, (int)MathF.Floor(_smoothScrollOffset));
+        private int EndVisibleCard => Math.Min(_carouselItems.Count, FirstVisibleCard +
+            Math.Max(1, (_game.WindowHeight - CarouselTop) / CarouselItemHeight) + 2);
         private Texture2D? _currentBackgroundTexture;
         private string? _currentBackgroundImagePath;
         public enum SortMode { Artist, Title, Stars, BPM, Length }
@@ -189,7 +189,7 @@ namespace Nullscent.UI
             _songList = new SongList();
 
             _previousKeyboardState = Keyboard.GetState();
-            _prevMouseState = Mouse.GetState();
+            _prevMouseState = _game.GetUiMouseState();
 
             _isScanning = true;
 
@@ -225,12 +225,11 @@ namespace Nullscent.UI
                     return;
                 }
 
+                if (_songList == null) return;
                 _songList.LoadBeatmapSets(beatmapSets);
                 _isScanning = false;
                 _game.Window.TextInput += OnTextInput;
-                RebuildFlatDifficulties();
-                SyncFlatIndex();
-                RebuildCarouselItems();
+                ApplySorting(preserveSelection: false);
 
                 Console.WriteLine($"[SongSelectScreen] Scan complete: {beatmapSets.Count} sets loaded");
             }
@@ -254,35 +253,65 @@ namespace Nullscent.UI
             _entranceProgress = Math.Min(1.0f, _entranceProgress + (float)gameTime.ElapsedGameTime.TotalSeconds * 3.0f);
 
             var currentKeyboardState = Keyboard.GetState();
-            var currentMouseState = Mouse.GetState();
+            var currentMouseState = _game.GetUiMouseState();
+            UpdateInput(gameTime, currentKeyboardState, currentMouseState, _game.IsActive);
+        }
+
+        internal void UpdateInput(GameTime gameTime, KeyboardState currentKeyboardState, MouseState currentMouseState, bool windowActive)
+        {
+            if (_isScanning || _songList == null) return;
+
+            if (_pendingGameplay != null)
+            {
+                UpdateGameplayTransition(gameTime, currentKeyboardState);
+                _previousKeyboardState = currentKeyboardState;
+                _prevMouseState = currentMouseState;
+                return;
+            }
 
             // Detectar cambio de selección para reproducir preview de audio y cargar fondo
             var selectedDiff = _songList.SelectedDifficulty;
-            if (selectedDiff != null && selectedDiff.FilePath != _lastSelectedDifficultyPath)
+            if (selectedDiff?.FilePath != _lastSelectedDifficultyPath)
             {
-                _lastSelectedDifficultyPath = selectedDiff.FilePath;
-                PlaySongPreview(selectedDiff);
-                LoadBackgroundTexture(selectedDiff);
-                SyncFlatIndex();
-                RebuildCarouselItems();
-            }
-
-            // Interpolate smooth scroll
-            _smoothScrollOffset = MathHelper.Lerp(_smoothScrollOffset, _scrollOffset, 0.15f);
-
-            // Actualizar reloj maestro de audio para permitir bucle de preview
-            if (_audioEngine.IsPlaying)
-            {
-                _audioEngine.Update();
-                if (selectedDiff != null && _audioEngine.LengthMs > 0 && _audioEngine.CurrentPositionMs >= _audioEngine.LengthMs - 100)
+                _lastSelectedDifficultyPath = selectedDiff?.FilePath;
+                if (selectedDiff != null)
                 {
-                    double previewStart = selectedDiff.PreviewTime;
-                    if (previewStart <= 0) previewStart = _audioEngine.LengthMs * 0.4;
-                    _audioEngine.Seek(previewStart);
+                    if (!ReferenceEquals(_previewSet, _songList.SelectedBeatmapSet))
+                    {
+                        _previewSet = _songList.SelectedBeatmapSet;
+                        PlaySongPreview(selectedDiff);
+                    }
+                    LoadBackgroundTexture(selectedDiff);
+                    _selectedScores = LocalScoreManager.GetScores(selectedDiff.FilePath, selectedDiff.Hash);
+                }
+                else
+                {
+                    _audioEngine.Stop();
+                    _previewAudioPath = null;
+                    _previewSet = null;
+                    _selectedScores.Clear();
                 }
             }
 
-            if (!_game.IsActive)
+            // Interpolate smooth scroll
+            _scrollOffset = Math.Clamp(_scrollOffset, 0, MaxCarouselScroll);
+            _smoothScrollOffset = Math.Clamp(_smoothScrollOffset, 0, MaxCarouselScroll);
+            _smoothScrollOffset = MathHelper.Lerp(_smoothScrollOffset, _scrollOffset,
+                1f - MathF.Exp(-20f * (float)gameTime.ElapsedGameTime.TotalSeconds));
+            if (Math.Abs(_smoothScrollOffset - _scrollOffset) < 0.01f) _smoothScrollOffset = _scrollOffset;
+
+            // Actualizar reloj maestro de audio para permitir bucle de preview
+            if (_previewAudioPath != null)
+            {
+                _audioEngine.Update();
+                if (!_audioEngine.IsPlaying || _audioEngine.CurrentPositionMs >= _audioEngine.LengthMs - 50)
+                {
+                    _audioEngine.Seek(_previewStart);
+                    if (!_audioEngine.IsPlaying && !_audioEngine.Play()) _previewAudioPath = null;
+                }
+            }
+
+            if (!windowActive)
             {
                 _prevMouseState = currentMouseState;
                 _previousKeyboardState = currentKeyboardState;
@@ -296,30 +325,12 @@ namespace Nullscent.UI
                 ApplySorting();
             }
 
-            int pHeight = _graphicsDevice.Viewport.Height - 120;
-            int iHeight = 60;
-            int vItems = pHeight / iHeight;
             int mouseScrollDelta = currentMouseState.ScrollWheelValue - _prevMouseState.ScrollWheelValue;
-            if (mouseScrollDelta != 0)
+            if (!_showModsOverlay && mouseScrollDelta != 0 && currentMouseState.X >= _game.WindowWidth * 0.55f &&
+                !currentKeyboardState.IsKeyDown(Keys.LeftAlt) && !currentKeyboardState.IsKeyDown(Keys.RightAlt))
             {
-                int scrollDirection = mouseScrollDelta > 0 ? -1 : 1;
-                
-                // Si el puntero está en el panel derecho (carrusel de canciones)
-                if (currentMouseState.X > _graphicsDevice.Viewport.Width * 0.52f)
-                {
-                    if (_carouselItems.Count > 0)
-                    {
-                        if (_flatDifficulties.Count > 0)
-                        {
-                            _selectedFlatIndex = Math.Clamp(_selectedFlatIndex + scrollDirection, 0, _flatDifficulties.Count - 1);
-                            var flat = _flatDifficulties[_selectedFlatIndex];
-                            _songList.SelectedSetIndex = flat.SetIndex;
-                            _songList.SelectedDifficultyIndex = flat.DifficultyIndex;
-                            RebuildCarouselItems();
-                            ScrollToSelected();
-                        }
-                    }
-                }
+                int steps = Math.Max(1, Math.Abs(mouseScrollDelta) / 120);
+                _scrollOffset = Math.Clamp(_scrollOffset - Math.Sign(mouseScrollDelta) * steps, 0, MaxCarouselScroll);
             }
 
             if (_showModsOverlay)
@@ -333,8 +344,8 @@ namespace Nullscent.UI
                 // Check clics en cerrar
                 int panelW = 600;
                 int panelH = 420;
-                int panelX = (_graphicsDevice.Viewport.Width - panelW) / 2;
-                int panelY = (_graphicsDevice.Viewport.Height - panelH) / 2;
+                int panelX = (_game.WindowWidth - panelW) / 2;
+                int panelY = (_game.WindowHeight - panelH) / 2;
                 var closeBtnRect = new Rectangle(panelX + (panelW - 150) / 2, panelY + panelH - 50, 150, 36);
                 if (closeBtnRect.Contains(currentMouseState.X, currentMouseState.Y) &&
                     currentMouseState.LeftButton == ButtonState.Pressed && _prevMouseState.LeftButton == ButtonState.Released)
@@ -396,7 +407,7 @@ namespace Nullscent.UI
             else
             {
                 // Detectar click en el botón de Importar (.osz)
-                var importButtonRect = new Rectangle(160, 12, 160, 36);
+                var importButtonRect = new Rectangle(160,  12 + (int)(-80f * (1f - EaseOutCubic(_entranceProgress))), 160, 36);
                 bool isImportHovered = currentMouseState.X >= importButtonRect.X && currentMouseState.X < importButtonRect.X + importButtonRect.Width &&
                                        currentMouseState.Y >= importButtonRect.Y && currentMouseState.Y < importButtonRect.Y + importButtonRect.Height;
 
@@ -406,7 +417,7 @@ namespace Nullscent.UI
                 }
 
                 // Detectar click en el botón de Mods
-                var modsButtonRect = new Rectangle(330, 12, 120, 36);
+                var modsButtonRect = new Rectangle(330,  12 + (int)(-80f * (1f - EaseOutCubic(_entranceProgress))), 120, 36);
                 bool isModsHovered = currentMouseState.X >= modsButtonRect.X && currentMouseState.X < modsButtonRect.X + modsButtonRect.Width &&
                                      currentMouseState.Y >= modsButtonRect.Y && currentMouseState.Y < modsButtonRect.Y + modsButtonRect.Height;
 
@@ -421,31 +432,12 @@ namespace Nullscent.UI
                     _showModsOverlay = true;
                 }
 
-                // Click en elementos de la lista de canciones (carrusel cilíndrico de CarouselItems)
-                int panelWidth = (int)(_graphicsDevice.Viewport.Width * 0.45f);
-                int panelHeight = _graphicsDevice.Viewport.Height - 120;
-                int panelY = 80;
-                int itemHeight = 60;
-                int visibleItems = panelHeight / itemHeight;
-                int startIndex = Math.Max(0, _scrollOffset - 2);
-                int endIndex = Math.Min(startIndex + visibleItems + 4, _carouselItems.Count);
-
-                int screenWidth = _graphicsDevice.Viewport.Width;
-                int listPanelX = screenWidth - panelWidth;
-                int centerY = panelY + panelHeight / 2;
-
-                for (int i = startIndex; i < endIndex; i++)
+                // El carrusel se dibuja y se prueba con los mismos límites.
+                for (int i = FirstVisibleCard; i < EndVisibleCard; i++)
                 {
                     var item = _carouselItems[i];
-                    int yItem = panelY + (int)((i - _smoothScrollOffset) * itemHeight);
-                    if (yItem < panelY - itemHeight || yItem > panelY + panelHeight) continue;
-
-                    float dist = Math.Abs(yItem + itemHeight / 2 - centerY);
-                    int slantX = (int)(Math.Pow(dist / centerY, 2) * 40.0f);
-                    int hitX = listPanelX + 10 + slantX;
-                    if (!item.IsSetHeader) hitX += 25; // Indentación
-
-                    var itemRect = new Rectangle(hitX, yItem, panelWidth - (item.IsSetHeader ? 20 : 45), itemHeight);
+                    var itemRect = Rectangle.Intersect(CarouselBounds(item, i),
+                        new Rectangle(0, CarouselTop, _game.WindowWidth, _game.WindowHeight - CarouselTop - 40));
                     if (itemRect.Contains(currentMouseState.X, currentMouseState.Y))
                     {
                         if (currentMouseState.LeftButton == ButtonState.Pressed && _prevMouseState.LeftButton == ButtonState.Released)
@@ -467,8 +459,7 @@ namespace Nullscent.UI
                                     _songList.SelectedDifficultyIndex = item.DifficultyIndex;
                                 }
                             }
-                            SyncFlatIndex();
-                            RebuildCarouselItems();
+                            if (item.IsSetHeader) RebuildCarouselItems();
                             break;
                         }
                     }
@@ -493,54 +484,25 @@ namespace Nullscent.UI
 
         private void HandleInput(KeyboardState keyboardState)
         {
-            if (_songList == null || _carouselItems.Count == 0)
-                return;
+            if (_songList == null) return;
 
-            // Navegación
-            if (IsKeyPressed(keyboardState, Keys.Down))
+            if (IsKeyPressed(keyboardState, Keys.Right) || IsKeyPressed(keyboardState, Keys.Left))
             {
-                if (_flatDifficulties.Count > 0)
-                {
-                    _selectedFlatIndex = (_selectedFlatIndex + 1) % _flatDifficulties.Count;
-                    var flat = _flatDifficulties[_selectedFlatIndex];
-                    _songList.SelectedSetIndex = flat.SetIndex;
-                    _songList.SelectedDifficultyIndex = flat.DifficultyIndex;
-                    RebuildCarouselItems();
-                    ScrollToSelected();
-                }
-            }
-
-            if (IsKeyPressed(keyboardState, Keys.Up))
-            {
-                if (_flatDifficulties.Count > 0)
-                {
-                    _selectedFlatIndex = (_selectedFlatIndex - 1 + _flatDifficulties.Count) % _flatDifficulties.Count;
-                    var flat = _flatDifficulties[_selectedFlatIndex];
-                    _songList.SelectedSetIndex = flat.SetIndex;
-                    _songList.SelectedDifficultyIndex = flat.DifficultyIndex;
-                    RebuildCarouselItems();
-                    ScrollToSelected();
-                }
-            }
-
-            if (IsKeyPressed(keyboardState, Keys.Right))
-            {
-                _songList.SelectNextDifficulty();
-                SyncFlatIndex();
+                if (IsKeyPressed(keyboardState, Keys.Right)) _songList.SelectNext();
+                else _songList.SelectPrevious();
                 RebuildCarouselItems();
                 ScrollToSelected();
             }
-
-            if (IsKeyPressed(keyboardState, Keys.Left))
+            else if (IsKeyPressed(keyboardState, Keys.Up) || IsKeyPressed(keyboardState, Keys.Down))
             {
-                _songList.SelectPreviousDifficulty();
-                SyncFlatIndex();
-                RebuildCarouselItems();
+                if (IsKeyPressed(keyboardState, Keys.Down)) _songList.SelectNextDifficulty();
+                else _songList.SelectPreviousDifficulty();
                 ScrollToSelected();
             }
 
             // Enter para iniciar beatmap
-            if (IsKeyPressed(keyboardState, Keys.Enter))
+            if (IsKeyPressed(keyboardState, Keys.Enter) &&
+                keyboardState.IsKeyUp(Keys.LeftAlt) && keyboardState.IsKeyUp(Keys.RightAlt))
             {
                 StartSelectedBeatmap();
             }
@@ -551,8 +513,7 @@ namespace Nullscent.UI
                 if (_searchText.Length > 0)
                 {
                     _searchText = string.Empty;
-                    _songList.SearchQuery = _searchText;
-                    RebuildCarouselItems();
+                    UpdateSearch();
                 }
                 else
                 {
@@ -566,98 +527,62 @@ namespace Nullscent.UI
             if (IsKeyPressed(keyboardState, Keys.Back) && _searchText.Length > 0)
             {
                 _searchText = _searchText[..^1];
-                _songList.SearchQuery = _searchText;
-                RebuildCarouselItems();
+                UpdateSearch();
             }
         }
 
         private void OnTextInput(object? sender, TextInputEventArgs e)
         {
-            if (_isScanning || _showModsOverlay || _songList == null)
+            if (_isScanning || _showModsOverlay || _songList == null || _pendingGameplay != null ||
+                _game.SettingsOwnInput || char.IsControl(e.Character))
                 return;
 
-            // Enter inicia el beatmap seleccionado inmediatamente
-            if (e.Key == Keys.Enter || e.Character == '\r' || e.Character == '\n')
-            {
-                StartSelectedBeatmap();
-                return;
-            }
+            _searchText += e.Character;
+            UpdateSearch();
+        }
 
-            if (e.Key == Keys.Back || e.Character == '\b')
-            {
-                if (_searchText.Length > 0)
-                {
-                    _searchText = _searchText[..^1];
-                    _songList.SearchQuery = _searchText;
-                    RebuildFlatDifficulties();
-                    _selectedFlatIndex = 0;
-                    if (_flatDifficulties.Count > 0)
-                    {
-                        var flat = _flatDifficulties[0];
-                        _songList.SelectedSetIndex = flat.SetIndex;
-                        _songList.SelectedDifficultyIndex = flat.DifficultyIndex;
-                    }
-                    RebuildCarouselItems();
-                    ScrollToSelected();
-                }
-                return;
-            }
-
-            // Ignorar otras teclas de control para evitar interferencias
-            if (e.Key == Keys.Escape || e.Key == Keys.Tab)
-                return;
-
-            if (!char.IsControl(e.Character))
-            {
-                _searchText += e.Character;
-                _songList.SearchQuery = _searchText;
-                RebuildFlatDifficulties();
-                _selectedFlatIndex = 0;
-                if (_flatDifficulties.Count > 0)
-                {
-                    var flat = _flatDifficulties[0];
-                    _songList.SelectedSetIndex = flat.SetIndex;
-                    _songList.SelectedDifficultyIndex = flat.DifficultyIndex;
-                }
-                RebuildCarouselItems();
-                ScrollToSelected();
-            }
+        private void UpdateSearch()
+        {
+            if (_songList == null) return;
+            _songList.SearchQuery = _searchText;
+            _songList.SelectedSetIndex = 0;
+            _songList.SelectedDifficultyIndex = 0;
+            RebuildCarouselItems();
+            ScrollToSelected();
         }
 
         private void StartSelectedBeatmap()
         {
-            if (_songList?.SelectedDifficulty == null)
+            if (_pendingGameplay != null || _songList?.SelectedDifficulty is not BeatmapDifficulty difficulty)
+                return;
+
+            _loadError = null;
+            _outgoingFade = 0f;
+            _pendingGameplay = Task.Run(() => BeatmapParser.Parse(difficulty.FilePath));
+        }
+
+        private void UpdateGameplayTransition(GameTime gameTime, KeyboardState keyboard)
+        {
+            var load = _pendingGameplay!;
+            _outgoingFade = Math.Min(1f, _outgoingFade + (float)gameTime.ElapsedGameTime.TotalSeconds / 0.24f);
+            if (IsKeyPressed(keyboard, Keys.Escape))
             {
-                Console.WriteLine("[SongSelectScreen] No beatmap selected");
+                _ = load.ContinueWith(task => { _ = task.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
+                _pendingGameplay = null;
                 return;
             }
+            if (!load.IsCompleted || _outgoingFade < 1f) return;
 
+            _pendingGameplay = null;
             try
             {
-                var difficulty = _songList.SelectedDifficulty;
-                Console.WriteLine($"[SongSelectScreen] Loading: {difficulty.FilePath}");
-
-                // Parsear beatmap completo
-                var beatmap = BeatmapParser.Parse(difficulty.FilePath);
-
-                // Crear ManiaGameplayScreen (nueva implementación)
-                var gameplayScreen = new ManiaGameplayScreen(
-                    _game,
-                    _graphicsDevice,
-                    _spriteBatch,
-                    _stateManager,
-                    _audioEngine,
-                    _inputManager,
-                    _hitSoundPlayer,
-                    _settings,
-                    beatmap,
-                    _activeMods
-                );
-
-                _stateManager.ChangeState(GameState.Gameplay, gameplayScreen);
+                var gameplay = new ManiaGameplayScreen(_game, _graphicsDevice, _spriteBatch, _stateManager,
+                    _audioEngine, _inputManager, _hitSoundPlayer, _settings, load.GetAwaiter().GetResult(), _activeMods);
+                _stateManager.ChangeState(GameState.Gameplay, gameplay);
             }
             catch (Exception ex)
             {
+                _loadError = "The beatmap could not be loaded.";
                 Console.WriteLine($"[SongSelectScreen] Failed to load beatmap: {ex.Message}");
             }
         }
@@ -720,8 +645,6 @@ namespace Nullscent.UI
                 }
 
                 _isScanning = false;
-                RebuildFlatDifficulties();
-                SyncFlatIndex();
                 RebuildCarouselItems();
                 ScrollToSelected();
                 Console.WriteLine($"[SongSelectScreen] Rescan complete: {beatmapSets.Count} sets loaded");
@@ -786,9 +709,11 @@ namespace Nullscent.UI
         {
             try
             {
-                _audioEngine.Stop();
                 string audioDir = System.IO.Path.GetDirectoryName(diff.FilePath) ?? string.Empty;
                 string audioPath = System.IO.Path.Combine(audioDir, diff.AudioFilename);
+                if (string.Equals(audioPath, _previewAudioPath, StringComparison.OrdinalIgnoreCase)) return;
+                _audioEngine.Stop();
+                _previewAudioPath = null;
 
                 if (System.IO.File.Exists(audioPath))
                 {
@@ -800,7 +725,9 @@ namespace Nullscent.UI
                             previewStart = _audioEngine.LengthMs * 0.4;
                         }
                         
-                        _audioEngine.Seek(previewStart);
+                        _previewAudioPath = audioPath;
+                        _previewStart = Math.Clamp(previewStart, 0, Math.Max(0, _audioEngine.LengthMs - 100));
+                        _audioEngine.Seek(_previewStart);
                         _audioEngine.Play();
                         Console.WriteLine($"[SongSelectScreen] Playing preview for: {diff.DifficultyName} starting at {previewStart:F0}ms");
                     }
@@ -812,16 +739,17 @@ namespace Nullscent.UI
             }
         }
 
-        private void ApplySorting()
+        private void ApplySorting(bool preserveSelection = true)
         {
             if (_songList == null) return;
-            var selectedDiffPath = _songList.SelectedDifficulty?.FilePath;
+            var selectedDiffPath = preserveSelection ? _songList.SelectedDifficulty?.FilePath : null;
 
             var sets = new List<BeatmapSet>(_songList.AllBeatmapSets);
             switch (_currentSortMode)
             {
                 case SortMode.Artist:
-                    sets.Sort((a, b) => string.Compare(a.DisplayArtist, b.DisplayArtist, StringComparison.OrdinalIgnoreCase));
+                    sets = sets.OrderBy(set => set.DisplayArtist, StringComparer.OrdinalIgnoreCase)
+                        .ThenBy(set => set.DisplayTitle, StringComparer.OrdinalIgnoreCase).ToList();
                     break;
                 case SortMode.Title:
                     sets.Sort((a, b) => string.Compare(a.DisplayTitle, b.DisplayTitle, StringComparison.OrdinalIgnoreCase));
@@ -851,8 +779,6 @@ namespace Nullscent.UI
             {
                 _songList.TrySelectDifficultyByPath(selectedDiffPath);
             }
-            RebuildFlatDifficulties();
-            SyncFlatIndex();
             RebuildCarouselItems();
             ScrollToSelected();
         }
@@ -900,8 +826,21 @@ namespace Nullscent.UI
 
                 if (_showModsOverlay)
                 {
-                    DrawModsOverlay(_graphicsDevice.Viewport.Width, _graphicsDevice.Viewport.Height);
+                    DrawModsOverlay(_game.WindowWidth, _game.WindowHeight);
                 }
+            }
+
+            if (_pendingGameplay != null)
+            {
+                _fontRenderer.DrawBox(new Rectangle(0, 0, _game.WindowWidth, _game.WindowHeight), Color.Black * _outgoingFade);
+                _fontRenderer.SetFontSize(24);
+                _fontRenderer.DrawTextCentered("Preparing beatmap…", _game.WindowWidth / 2,
+                    _game.WindowHeight / 2, Color.White * _outgoingFade);
+            }
+            else if (_loadError != null)
+            {
+                _fontRenderer.SetFontSize(18);
+                _fontRenderer.DrawTextCentered(_loadError, _game.WindowWidth / 2, 64, Color.White);
             }
 
             _spriteBatch.End();
@@ -912,8 +851,8 @@ namespace Nullscent.UI
             if (_fontRenderer == null)
                 return;
 
-            int centerX = _graphicsDevice.Viewport.Width / 2;
-            int centerY = _graphicsDevice.Viewport.Height / 2;
+            int centerX = _game.WindowWidth / 2;
+            int centerY = _game.WindowHeight / 2;
 
             _fontRenderer.DrawTextCentered("Scanning beatmaps...", centerX, centerY, _textColor);
         }
@@ -923,8 +862,8 @@ namespace Nullscent.UI
             if (_fontRenderer == null || _songList == null)
                 return;
 
-            int screenWidth = _graphicsDevice.Viewport.Width;
-            int screenHeight = _graphicsDevice.Viewport.Height;
+            int screenWidth = _game.WindowWidth;
+            int screenHeight = _game.WindowHeight;
 
             // Dibujar fondo de pantalla de la canción con opacidad oscura (estilo osu!)
             if (_currentBackgroundTexture != null)
@@ -934,12 +873,11 @@ namespace Nullscent.UI
 
             float ease = EaseOutCubic(_entranceProgress);
             int leftOffset = (int)(-150f * (1f - ease));
-            int rightOffset = (int)(150f * (1f - ease));
             int topOffset = (int)(-80f * (1f - ease));
             int bottomOffset = (int)(80f * (1f - ease));
 
             // Panel derecho: Lista de beatmaps (desliza desde la derecha)
-            DrawBeatmapList(screenWidth, screenHeight, rightOffset);
+            DrawBeatmapList();
 
             // Panel izquierdo: Metadata (desliza desde la izquierda)
             DrawMetadataPanel(screenWidth, screenHeight, leftOffset);
@@ -951,45 +889,19 @@ namespace Nullscent.UI
             DrawFooter(screenWidth, screenHeight, bottomOffset);
         }
 
-        private void DrawBeatmapList(int screenWidth, int screenHeight, int offsetX)
+        private void DrawBeatmapList()
         {
-            if (_fontRenderer == null || _songList == null)
-                return;
-
-            int panelWidth = (int)(screenWidth * 0.45f);
-            int panelHeight = screenHeight - 120;
-            int panelY = 80;
-            int panelX = screenWidth - panelWidth + offsetX;
-
-            int itemHeight = 60;
-            int visibleItems = panelHeight / itemHeight;
-            int startIndex = Math.Max(0, _scrollOffset - 2);
-            int endIndex = Math.Min(startIndex + visibleItems + 4, _carouselItems.Count);
-
-            int centerY = panelY + panelHeight / 2;
-
-            for (int i = startIndex; i < endIndex; i++)
+            if (_fontRenderer == null || _songList == null) return;
+            for (int i = FirstVisibleCard; i < EndVisibleCard; i++)
             {
                 var item = _carouselItems[i];
-                int y = panelY + (int)((i - _smoothScrollOffset) * itemHeight);
-
-                if (y < panelY - itemHeight || y > panelY + panelHeight) continue;
-
-                float dist = Math.Abs(y + itemHeight / 2 - centerY);
-                int slantX = (int)(Math.Pow(dist / centerY, 2) * 40.0f);
-
-                int x = panelX + 10 + slantX;
-                if (!item.IsSetHeader) x += 25; // Indentar dificultades
-                
-                bool isSelected = !item.IsSetHeader
-                    ? (item.SetIndex == _songList.SelectedSetIndex && item.DifficultyIndex == _songList.SelectedDifficultyIndex)
-                    : (item.SetIndex == _songList.SelectedSetIndex);
-                if (isSelected) x -= (item.IsSetHeader ? 10 : 15);
-
-                if (!item.IsSetHeader)
-                    DrawCarouselDifficultyItem(item.Difficulty!, x, y, panelWidth - 45, itemHeight, isSelected);
+                var bounds = CarouselBounds(item, i);
+                if (bounds.Y >= _game.WindowHeight - 40) break;
+                bool selected = IsCarouselSelected(item);
+                if (item.IsSetHeader)
+                    DrawCarouselSetHeader(item.Set, bounds.X, bounds.Y, bounds.Width, bounds.Height, selected);
                 else
-                    DrawCarouselSetHeader(item.Set, x, y, panelWidth - 20, itemHeight, isSelected);
+                    DrawCarouselDifficultyItem(item.Difficulty!, bounds.X, bounds.Y, bounds.Width, bounds.Height, selected);
             }
         }
 
@@ -1136,7 +1048,7 @@ namespace Nullscent.UI
                 _fontRenderer.DrawText("LOCAL RANKINGS:", x, y, _accentColor);
                 y += 20;
 
-                var localScores = Nullscent.Core.LocalScoreManager.GetScores(selectedDiff.FilePath, selectedDiff.Hash);
+                var localScores = _selectedScores;
                 if (localScores.Count == 0)
                 {
                     _fontRenderer.SetFontSize(12);
@@ -1175,7 +1087,7 @@ namespace Nullscent.UI
             // Logo/título
             _fontRenderer.DrawText("Nullscent", 20, 15 + offsetY, _accentColor);
 
-            var mouseState = Mouse.GetState();
+            var mouseState = _game.GetUiMouseState();
 
             // Botón de Importar (.osz)
             var importButtonRect = new Rectangle(160, 12 + offsetY, 160, 36);
@@ -1215,7 +1127,7 @@ namespace Nullscent.UI
             var footerRect = new Rectangle(0, footerY, screenWidth, 40);
             _fontRenderer.DrawBox(footerRect, new Color(15, 15, 20));
 
-            string controls = "Enter: Play  |  Arrows: Navigate  |  Esc: Exit";
+            string controls = "← / → Songs   ↑ / ↓ Difficulties   Enter Play   Esc Back";
             _fontRenderer.DrawTextCentered(controls, screenWidth / 2, footerY + 12, _dimTextColor);
         }
 
@@ -1224,42 +1136,13 @@ namespace Nullscent.UI
             return current.IsKeyDown(key) && _previousKeyboardState.IsKeyUp(key);
         }
 
-        private char? GetCharFromKey(Keys key, bool shift)
+        private static string TruncateString(string text, int maxLength)
         {
-            // Letras
-            if (key >= Keys.A && key <= Keys.Z)
-            {
-                char c = (char)('a' + (key - Keys.A));
-                return shift ? char.ToUpper(c) : c;
-            }
-
-            // Números
-            if (key >= Keys.D0 && key <= Keys.D9)
-                return (char)('0' + (key - Keys.D0));
-
-            // Espacio
-            if (key == Keys.Space)
-                return ' ';
-
-            // Símbolos comunes
-            if (key == Keys.OemMinus) return shift ? '_' : '-';
-            if (key == Keys.OemPeriod) return shift ? '>' : '.';
-            if (key == Keys.OemComma) return shift ? '<' : ',';
-            if (key == Keys.OemPlus) return shift ? '+' : '=';
-            if (key == Keys.OemQuestion) return shift ? '?' : '/';
-
-            return null;
-        }
-
-        private string TruncateString(string text, int maxLength)
-        {
-            if (string.IsNullOrEmpty(text))
-                return string.Empty;
-
+            if (string.IsNullOrEmpty(text)) return string.Empty;
             return text.Length > maxLength ? text[..(maxLength - 3)] + "..." : text;
         }
 
-        private string FormatTime(int milliseconds)
+        private static string FormatTime(int milliseconds)
         {
             int totalSeconds = milliseconds / 1000;
             int minutes = totalSeconds / 60;
@@ -1323,7 +1206,7 @@ namespace Nullscent.UI
             int startX = panelX + (panelW - (cols * btnW + (cols - 1) * 20)) / 2;
             int startY = panelY + 80;
 
-            var mouseState = Mouse.GetState();
+            var mouseState = _game.GetUiMouseState();
 
             for (int i = 0; i < AvailableMods.Length; i++)
             {
@@ -1364,6 +1247,9 @@ namespace Nullscent.UI
         {
             Console.WriteLine("[SongSelectScreen] Cleanup");
             _isDisposed = true;
+            if (_pendingGameplay is { } load)
+                _ = load.ContinueWith(task => { _ = task.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
+            _pendingGameplay = null;
             if (_game?.Window != null)
             {
                 _game.Window.TextInput -= OnTextInput;

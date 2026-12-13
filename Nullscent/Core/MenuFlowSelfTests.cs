@@ -1,0 +1,107 @@
+#nullable enable
+
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using Microsoft.Xna.Framework;
+using Nullscent.Config;
+using Nullscent.Gameplay;
+using Nullscent.Rulesets.Mania.Objects;
+using Nullscent.UI;
+
+namespace Nullscent.Core
+{
+    internal static class MenuFlowSelfTests
+    {
+        public static void RunAll()
+        {
+            Check(new GameSettings().MasterVolume == .30f, "fresh master volume");
+            Check(Game1.MapClientToViewport(new Point(960, 540), new Point(1920, 1080), new Point(1280, 720)) ==
+                new Point(640, 360), "fullscreen scaled pointer");
+            Check(Game1.MapClientToViewport(new Point(-1, 0), new Point(1920, 1080), new Point(1280, 720)).X == -1,
+                "pointer outside cannot enter leftmost button");
+            Check(Game1.MapClientToViewport(new Point(960, 540), Point.Zero, new Point(1280, 720)) ==
+                new Point(-1, -1), "minimized pointer");
+
+            var list = new SongList();
+            list.LoadBeatmapSets(new()
+            {
+                new BeatmapSet { Difficulties = { new BeatmapDifficulty(), new BeatmapDifficulty() } },
+                new BeatmapSet { Difficulties = { new BeatmapDifficulty() } }
+            });
+            list.SelectNextDifficulty();
+            Check(list.SelectedSetIndex == 0 && list.SelectedDifficultyIndex == 1, "next difficulty stays in set");
+            list.SelectNext();
+            Check(list.SelectedSetIndex == 1 && list.SelectedDifficultyIndex == 0, "next song resets difficulty");
+            list.SelectPrevious();
+            list.SelectPreviousDifficulty();
+            Check(list.SelectedSetIndex == 0 && list.SelectedDifficultyIndex == 1, "previous difficulty wraps within set");
+
+            foreach (double rate in new[] { .75, 1, 1.5 })
+            foreach (double onset in new[] { -150d, 0d, 100d, 3000d, 8000d })
+            foreach (double offset in new[] { -250d, 0d, 250d })
+            {
+                double lead = ManiaGameplayScreen.CalculateLeadIn(0, onset, rate, offset);
+                double firstReachable = onset < 0 ? onset : Math.Max(0, onset - Math.Max(0, offset));
+                Check((lead + firstReachable) / rate >= ManiaGameplayScreen.MinimumReadyTimeMs - 0.001,
+                    "real-time preparation independent of mod rate or clock offset");
+            }
+
+            Check(ManiaGameplayScreen.CalculateLeadIn(4500, 1000, 1) == 4500, "authored lead-in retained");
+            Check(ManiaGameplayScreen.CalculateLeadIn(0, 8000, 1) == 0, "late chart does not add silence");
+
+            var auto = new ManiaAutoplay(new ManiaHitObject[]
+            {
+                new HoldNote { Column = 0, StartTime = 100, EndTime = 200 },
+                new Note { Column = 0, StartTime = 200 }
+            }, 4);
+            var edges = new List<(int Column, double Time, bool Pressed)>();
+            void Capture(int col, double time, bool pressed) => edges.Add((col, time, pressed));
+            auto.Advance(-50, Capture);
+            Check(edges.Count == 0, "Auto emits nothing in prelude");
+            auto.Advance(300, Capture);
+            Check(edges.SequenceEqual(new[] { (0, 100d, true), (0, 200d, false), (0, 200d, true), (0, 280d, false) }),
+                "Auto preserves event time and release-before-press under a late frame");
+
+            TestScoreStorage();
+            Console.WriteLine("[MenuFlowTests] Volume, pointer, song navigation, prelude, Auto and score storage checks passed.");
+        }
+
+        private static void TestScoreStorage()
+        {
+            string directory = Path.Combine(Path.GetTempPath(), $"nullscent-scores-{Guid.NewGuid():N}");
+            Directory.CreateDirectory(directory);
+            try
+            {
+                string path = Path.Combine(directory, "scores.json");
+                var store = new LocalScoreManager.Store(path);
+                const string map = "fixture.osu";
+                const string hash = "abc123";
+                const string initial = """{"abc123":[{"Score":1000000,"Mods":"DT, AT"}],"fixture.osu":[{"Score":400}]}""";
+                File.WriteAllText(path, initial);
+                Check(store.GetScores(map, hash).Single().Score == 400, "legacy manual score shown if hash holds only Auto");
+                Check(!store.AddScore(map, new LocalScore { Mods = "AT", Score = 999999 }, hash), "new Auto rejected");
+                Check(File.ReadAllText(path) == initial, "Auto never writes");
+                Check(store.AddScore(map, new LocalScore { Score = 800 }, hash), "manual score saved");
+                Check(new LocalScoreManager.Store(path).GetScores(map, hash).Single().Score == 800, "manual score reloads");
+                Check(File.ReadAllText(path).Contains("DT, AT"), "historical Auto kept on disk");
+
+                const string corrupt = "{ partial";
+                File.WriteAllText(path, corrupt);
+                Check(!store.AddScore(map, new LocalScore { Score = 900 }, hash), "invalid database not overwritten");
+                Check(File.ReadAllText(path) == corrupt, "invalid database preserved");
+                Check(!Directory.EnumerateFiles(directory, "*.tmp").Any(), "no temporary writes left");
+            }
+            finally
+            {
+                Directory.Delete(directory, recursive: true);
+            }
+        }
+
+        private static void Check(bool condition, string scenario)
+        {
+            if (!condition) throw new InvalidOperationException($"Menu regression: {scenario}");
+        }
+    }
+}

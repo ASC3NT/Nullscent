@@ -60,15 +60,7 @@ namespace Nullscent.Audio
         /// <summary>
         /// Longitud total del stream actual en milisegundos.
         /// </summary>
-        public double LengthMs
-        {
-            get
-            {
-                if (_currentStream == 0 || !_isInitialized) return 0.0;
-                long lengthBytes = Bass.ChannelGetLength(_currentStream);
-                return Bass.ChannelBytes2Seconds(_currentStream, lengthBytes) * 1000.0;
-            }
-        }
+        public double LengthMs { get; private set; }
 
         /// <summary>
         /// Volumen global (0.0 - 1.0).
@@ -107,11 +99,7 @@ namespace Nullscent.Audio
                     float clampedVolume = Math.Clamp(value, 0f, 1f);
                     //Bass.ChannelSetAttribute retorna bool (exito)
                     bool success = Bass.ChannelSetAttribute(_currentStream, ChannelAttribute.Volume, clampedVolume);
-                    if (success)
-                    {
-                        Console.WriteLine($"[AudioEngine] Stream volume set to {clampedVolume:F2}");
-                    }
-                    else
+                    if (!success)
                     {
                         Console.WriteLine($"[AudioEngine] Failed to set stream volume");
                     }
@@ -180,6 +168,8 @@ namespace Nullscent.Audio
                 _currentStream = 0;
             }
 
+            LengthMs = 0;
+
             // Crear stream con prescan para seeking preciso y float para mejor calidad
             _currentStream = Bass.CreateStream(audioPath, 0, 0, BassFlags.Prescan | BassFlags.Float);
 
@@ -189,6 +179,9 @@ namespace Nullscent.Audio
                 Console.WriteLine($"[AudioEngine] Failed to load track: {error}");
                 return false;
             }
+
+            long lengthBytes = Bass.ChannelGetLength(_currentStream);
+            LengthMs = lengthBytes >= 0 ? Bass.ChannelBytes2Seconds(_currentStream, lengthBytes) * 1000 : 0;
 
             // Aplicar rate si no es 1.0x
             if (Math.Abs(_rateMultiplier - 1.0) > 0.001)
@@ -362,21 +355,14 @@ namespace Nullscent.Audio
             if (key == nameof(Core.SettingsService.MasterVolume) && value is float masterVol)
             {
                 Volume = masterVol;
-                Console.WriteLine($"[AudioEngine] Master volume changed to {masterVol:F2} (0-1 scale)");
             }
 
             // Volumen de música - aplicar al stream actual
             if (key == nameof(Core.SettingsService.MusicVolume) && value is float musicVol)
             {
                 StreamVolume = musicVol;
-                Console.WriteLine($"[AudioEngine] Music volume changed to {musicVol:F2} (0-1 scale)");
             }
 
-            // Volumen de hitsounds - se aplicará en HitSoundPlayer
-            if (key == nameof(Core.SettingsService.HitsoundVolume) && value is float hitVol)
-            {
-                Console.WriteLine($"[AudioEngine] Hitsound volume changed to {hitVol:F2} (0-1 scale)");
-            }
 
             // Offset de audio (backwards compatibility)
             if (key == nameof(Core.SettingsService.Volume) && value is float vol)

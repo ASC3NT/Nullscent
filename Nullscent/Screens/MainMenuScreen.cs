@@ -71,7 +71,7 @@ namespace Nullscent.Screens
 
             _selectedButtonIndex = 0;
             _previousKeyState = Keyboard.GetState();
-            _prevMouseState = Mouse.GetState();
+            _prevMouseState = _game.GetUiMouseState();
             _entranceProgress = 0f;
 
             // Inicializar partículas de fondo flotantes
@@ -102,7 +102,7 @@ namespace Nullscent.Screens
         public void Update(GameTime gameTime)
         {
             var currentKeyState = Keyboard.GetState();
-            var currentMouseState = Mouse.GetState();
+            var currentMouseState = _game.GetUiMouseState();
 
             if (!_game.IsActive)
             {
@@ -120,7 +120,7 @@ namespace Nullscent.Screens
                 {
                     _showExitConfirmation = false;
                 }
-                else if (IsKeyPressed(currentKeyState, Keys.Enter) || IsKeyPressed(currentKeyState, Keys.Y))
+                else if (IsConfirmPressed(currentKeyState) || IsKeyPressed(currentKeyState, Keys.Y))
                 {
                     _game.Exit();
                 }
@@ -369,7 +369,7 @@ namespace Nullscent.Screens
                 
                 // Botón YES
                 var yesRect = new Rectangle(centerX - 130, centerY + 15, 105, 34);
-                var mouseState = Mouse.GetState();
+                var mouseState = _game.GetUiMouseState();
                 bool yesHover = yesRect.Contains(mouseState.X, mouseState.Y);
                 Color yesBg = yesHover ? Color.HotPink * 0.3f : new Color(35, 35, 45) * 0.7f;
                 _fontRenderer.DrawBox(yesRect, yesBg * _exitOverlayAlpha);
@@ -394,6 +394,9 @@ namespace Nullscent.Screens
             _buttons.Clear();
             _particles.Clear();
         }
+
+        private bool IsConfirmPressed(KeyboardState keyboard) => IsKeyPressed(keyboard, Keys.Enter) &&
+            keyboard.IsKeyUp(Keys.LeftAlt) && keyboard.IsKeyUp(Keys.RightAlt);
 
         private bool IsKeyPressed(KeyboardState currentState, Keys key)
         {

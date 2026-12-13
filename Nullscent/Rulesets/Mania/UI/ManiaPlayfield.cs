@@ -1187,6 +1187,7 @@ namespace Nullscent.Rulesets.Mania.UI
                     float keyWidth = Math.Max(1f, _width * metrics.WidthRatio);
                     float keyHeight = metrics.HeightMode switch
                     {
+                        SpriteHeightMode.LogicalTextureHeight => keySize.Y * LayoutScale,
                         SpriteHeightMode.ReferenceWidthAspect when metrics.ReferenceWidth > 0f => metrics.ReferenceWidth * LayoutScale * keySize.Y / keySize.X,
                         SpriteHeightMode.LaneWidthFraction => _width * metrics.HeightValue,
                         _ => keyWidth * keySize.Y / keySize.X

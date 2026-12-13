@@ -20,6 +20,7 @@ namespace Nullscent.Rulesets.Mania.UI.Drawables
             float aspect = logicalHeight / logicalWidth;
             float height = metrics.HeightMode switch
             {
+                SpriteHeightMode.LogicalTextureHeight => logicalHeight * layoutScale,
                 SpriteHeightMode.ReferenceWidthAspect when metrics.ReferenceWidth > 0f =>
                     metrics.ReferenceWidth * layoutScale * aspect,
                 SpriteHeightMode.LaneWidthFraction => columnWidth * metrics.HeightValue,

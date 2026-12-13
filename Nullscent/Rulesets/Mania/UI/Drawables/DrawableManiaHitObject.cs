@@ -237,6 +237,7 @@ namespace Nullscent.Rulesets.Mania.UI.Drawables
                 float noteWidth = Math.Max(1f, columnWidth * metrics.WidthRatio);
                 float noteHeight = metrics.HeightMode switch
                 {
+                    SpriteHeightMode.LogicalTextureHeight => noteSize.Y * layoutScale,
                     SpriteHeightMode.ReferenceWidthAspect when metrics.ReferenceWidth > 0f => metrics.ReferenceWidth * layoutScale * aspect,
                     SpriteHeightMode.LaneWidthFraction => columnWidth * metrics.HeightValue,
                     _ => noteWidth * aspect

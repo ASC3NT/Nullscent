@@ -59,9 +59,9 @@ namespace Nullscent.Screens
             Console.WriteLine("[MainMenuScreen] Initializing main menu...");
 
             _buttons.Clear();
-            _buttons.Add(new MenuButton("PLAY", Rectangle.Empty, OnPlayClicked));
-            _buttons.Add(new MenuButton("SETTINGS", Rectangle.Empty, OnSettingsClicked));
-            _buttons.Add(new MenuButton("EXIT", Rectangle.Empty, OnExitClicked));
+            _buttons.Add(new MenuButton("PLAY", OnPlayClicked));
+            _buttons.Add(new MenuButton("SETTINGS", OnSettingsClicked));
+            _buttons.Add(new MenuButton("EXIT", OnExitClicked));
 
             _buttonHoverProgress.Clear();
             for (int i = 0; i < _buttons.Count; i++)
@@ -169,34 +169,13 @@ namespace Nullscent.Screens
                 _particles[i] = p;
             }
 
-            float ease = EaseOutCubic(_entranceProgress);
-            int rightOffset = (int)(200f * (1f - ease));
-
-            // Actualizar posiciones de los botones en base a resolución y arco
-            int panelCenterX = (int)(_game.WindowWidth * 0.72f) + rightOffset;
-            int baseHeight = 70;
-            int baseWidth = 320;
-
-            for (int i = 0; i < _buttons.Count; i++)
-            {
-                float angle = (i - 1) * 0.35f;
-                int arcOffsetX = (int)(Math.Cos(angle) * 45.0f);
-                int x = panelCenterX - baseWidth / 2 + arcOffsetX;
-                int y = _game.WindowHeight / 2 - 120 + i * 90;
-
-                _buttons[i].Bounds = new Rectangle(x, y, baseWidth, baseHeight);
-            }
-
             // Interactividad de mouse
             if (!_game.SettingsOverlay.IsOpen)
             {
                 for (int i = 0; i < _buttons.Count; i++)
                 {
                     var button = _buttons[i];
-                    float progress = _buttonHoverProgress[i];
-                    // Ajustar rectángulo de click considerando la animación de hover (desplazamiento a la izquierda)
-                    int xAnim = button.Bounds.X - (int)(progress * 25);
-                    var activeBounds = new Rectangle(xAnim, button.Bounds.Y, button.Bounds.Width, button.Bounds.Height);
+                    var activeBounds = ButtonBounds(i);
 
                     if (activeBounds.Contains(currentMouseState.X, currentMouseState.Y))
                     {
@@ -253,6 +232,16 @@ namespace Nullscent.Screens
             _inputManager.Update(gameTime.TotalGameTime.TotalMilliseconds);
         }
 
+        private Rectangle ButtonBounds(int index)
+        {
+            float progress = _buttonHoverProgress[index];
+            int padding = (int)(progress * 4);
+            int entranceOffset = (int)(200f * (1f - EaseOutCubic(_entranceProgress)));
+            int arcOffset = (int)(Math.Cos((index - 1) * 0.35f) * 45f);
+            return new Rectangle((int)(_game.WindowWidth * .72f) + entranceOffset + arcOffset - 160 - (int)(progress * 30) - padding,
+                _game.WindowHeight / 2 - 120 + index * 90 - padding, 320 + 2 * padding, 70 + 2 * padding);
+        }
+
         public void Draw(GameTime gameTime)
         {
             var spriteBatch = _game.SpriteBatch;
@@ -299,15 +288,7 @@ namespace Nullscent.Screens
                 var button = _buttons[i];
                 float progress = _buttonHoverProgress[i];
 
-                // El botón se desliza hacia la izquierda y se expande en hover
-                int xOffset = (int)(progress * -30);
-                int padding = (int)(progress * 4);
-                var animBounds = new Rectangle(
-                    button.Bounds.X + xOffset - padding,
-                    button.Bounds.Y - padding,
-                    button.Bounds.Width + padding * 2,
-                    button.Bounds.Height + padding * 2
-                );
+                var animBounds = ButtonBounds(i);
 
                 // Colores estilizados
                 Color bgNormal = new Color(25, 25, 35, 180);
@@ -438,13 +419,11 @@ namespace Nullscent.Screens
     internal class MenuButton
     {
         public string Text { get; }
-        public Rectangle Bounds { get; set; }
         public Action? OnClick { get; }
 
-        public MenuButton(string text, Rectangle bounds, Action? onClick = null)
+        public MenuButton(string text, Action? onClick = null)
         {
             Text = text;
-            Bounds = bounds;
             OnClick = onClick;
         }
     }

@@ -262,7 +262,8 @@ namespace Nullscent.Screens
                 (1360, 768),
                 (1280, 720)
             };
-            string[] resNames = new string[predefined.Length];
+            string[] resNames = new string[predefined.Length + 1];
+            resNames[^1] = "Custom";
             for (int i = 0; i < predefined.Length; i++)
             {
                 resNames[i] = $"{predefined[i].Width}x{predefined[i].Height}";
@@ -279,7 +280,7 @@ namespace Nullscent.Screens
                             return i;
                         }
                     }
-                    return 0;
+                    return predefined.Length;
                 },
                 (index) => {
                     if (index >= 0 && index < predefined.Length)
@@ -296,16 +297,13 @@ namespace Nullscent.Screens
                 () => { _settings.ShowFPS = !_settings.ShowFPS; _settings.Save(); }
             ));
 
-            _settingItems.Add(OverlaySettingItem.CreateToggle(
-                "VSync",
-                () => _settings.VSync ? "ON" : "OFF",
-                () => { 
-                    _settings.VSync = !_settings.VSync; 
-                    _settings.Save(); 
-                    _game.Graphics.SynchronizeWithVerticalRetrace = _settings.VSync;
-                    _game.Graphics.ApplyChanges();
-                }
-            ));
+            var limiter = OverlaySettingItem.CreateSelector(
+                "Frame limiter",
+                new[] { "VSync", "VSync (VRR)", "2× refresh rate", "4× refresh rate", "8× refresh rate",
+                    "Basically unlimited (1000)", "Uncapped" },
+                () => (int)_settings.EffectiveFrameLimiter,
+                index => _game.SetFrameLimiter((FrameLimiterMode)index));
+            _settingItems.Add(limiter);
 
             // Selector de Skins
             _skinSelector = OverlaySettingItem.CreateSelector(
@@ -851,7 +849,7 @@ namespace Nullscent.Screens
                     _fontRenderer.DrawBoxBorder(selectorRect, progress > 0.5f || item.IsSelectorOpen ? Color.HotPink : Color.White * 0.3f, 1);
 
                     _fontRenderer.SetFontSize(12);
-                    _fontRenderer.DrawTextCentered(FitSelectorText(item.GetValue(), selectorRect.Width - 24), selectorRect.X + (selectorRect.Width - 16) / 2, selectorRect.Y + selectorRect.Height / 2, Color.White);
+                    _fontRenderer.DrawTextCentered(FitSelectorText(item.Name == "Resolution" ? $"{_game.WindowWidth}×{_game.WindowHeight}" : item.GetValue(), selectorRect.Width - 24), selectorRect.X + (selectorRect.Width - 16) / 2, selectorRect.Y + selectorRect.Height / 2, Color.White);
 
                     int arrowX = selectorRect.X + selectorRect.Width - 14;
                     int arrowY = selectorRect.Y + (selectorRect.Height - 10) / 2;

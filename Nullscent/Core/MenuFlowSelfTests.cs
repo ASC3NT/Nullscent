@@ -64,6 +64,33 @@ namespace Nullscent.Core
             Check(edges.SequenceEqual(new[] { (0, 100d, true), (0, 200d, false), (0, 200d, true), (0, 280d, false) }),
                 "Auto preserves event time and release-before-press under a late frame");
 
+            Check(SongSelectScreen.MoveCarouselFocus(2, 4, 1) == 3 &&
+                SongSelectScreen.MoveCarouselFocus(3, 4, 1) == 0, "carousel focus crosses song rows without changing the song");
+            float hovered = SongSelectScreen.SmoothHighlight(0, true, .05f);
+            Check(hovered > .5f && hovered < 1 && SongSelectScreen.SmoothHighlight(hovered, false, .1f) < hovered,
+                "carousel hover eases in and out");
+
+            Check(FramePacing.Limit(FrameLimiterMode.Refresh2x, 144, true) == 288 &&
+                FramePacing.Limit(FrameLimiterMode.Refresh4x, 144, true) == 576 &&
+                FramePacing.Limit(FrameLimiterMode.Refresh8x, 144, true) == 1000 &&
+                FramePacing.Limit(FrameLimiterMode.Uncapped, 144, false) == 30 &&
+                FramePacing.Limit(FrameLimiterMode.Uncapped, 144, true) == 0 &&
+                FramePacing.Limit(FrameLimiterMode.VSyncVrr, 144, true) < 144, "frame limiter modes");
+            var pacer = new FramePacing();
+            const int desiredFrames = 30;
+            int rendered = 0;
+            for (int millisecond = 0; millisecond < 1000; millisecond++)
+            {
+                if (pacer.ShouldDraw(millisecond * System.Diagnostics.Stopwatch.Frequency / 1000, desiredFrames))
+                    rendered++;
+            }
+            Check(rendered == desiredFrames, "background pacing is 30 frames each second");
+
+            var hit = Rulesets.Mania.UI.JudgementDisplayManager.HitBurstTransform(120, false);
+            var fade = Rulesets.Mania.UI.JudgementDisplayManager.HitBurstTransform(200, false);
+            Check(Math.Abs(hit.Scale - .7f) < .001f && fade.Scale < hit.Scale && fade.Alpha < hit.Alpha,
+                "judgement sprite keeps the native burst transform and fade");
+
             TestScoreStorage();
             Console.WriteLine("[MenuFlowTests] Volume, pointer, song navigation, prelude, Auto and score storage checks passed.");
         }

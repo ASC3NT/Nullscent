@@ -60,7 +60,6 @@ namespace Nullscent.Gameplay
         private bool _settingsSuspended;
         private double _firstNoteTime;
         public bool ShowsMenuCursor => _isPaused || _isFailed;
-        public bool NeedsGameplayPolling => !ShowsMenuCursor && _loadingScreen?.IsActive != true;
         private bool _isInitialized;
         private bool _wasEscapePressed;
         private KeyboardState _previousLaneKeyboard;

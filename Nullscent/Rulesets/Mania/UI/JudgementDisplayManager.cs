@@ -131,7 +131,7 @@ namespace Nullscent.Rulesets.Mania.UI
                         // Desplazamiento vertical hacia arriba (drift de 40px)
                         float driftY = (float)(age / DISPLAY_LIFETIME) * 40.0f;
                         int textY = (int)(Position.Y + 15 - driftY);
-                        if (reducedEffects || legacyHud)
+                        if (legacyHud)
                         {
                             scale = 1f;
                             textY = (int)Position.Y;
@@ -144,20 +144,7 @@ namespace Nullscent.Rulesets.Mania.UI
                             // Legacy hitbursts have their own short animation and are
                             // centred on ScorePosition. General HUD drift/pop is internal.
                             float skinScale = skinManager!.GetLegacyHudScale(LayoutScale);
-                            float hitScale;
-                            if (_activeJudgement.Result == HitResult.Miss)
-                                hitScale = age < 100 ? MathHelper.Lerp(1.2f, 1f, (float)(age / 100d)) : 1f;
-                            else if (age < 40)
-                                hitScale = MathHelper.Lerp(0.8f, 1f, (float)(age / 40d));
-                            else if (age < 80)
-                                hitScale = MathHelper.Lerp(0.85f, 0.7f, (float)((age - 40d) / 40d));
-                            else if (age < 180)
-                                hitScale = 0.7f;
-                            else
-                                hitScale = MathHelper.Lerp(0.7f, 0.4f, (float)Math.Clamp((age - 180d) / 40d, 0, 1));
-                            float hitAlpha = age < 20 ? (float)(age / 20d)
-                                : age < 180 ? 1f : (float)Math.Clamp((220d - age) / 40d, 0, 1);
-                            if (reducedEffects) hitScale = 1f;
+                            var (hitScale, hitAlpha) = HitBurstTransform(age, _activeJudgement.Result == HitResult.Miss);
                             Vector2 logicalSize = skinManager!.GetLogicalSize(judgementTexture);
                             int texW = (int)(logicalSize.X * skinScale * hitScale);
                             int texH = (int)(logicalSize.Y * skinScale * hitScale);
@@ -248,6 +235,25 @@ namespace Nullscent.Rulesets.Mania.UI
                     }
                 }
             }
+        }
+
+        // A scale/alpha change on the existing sprite costs no additional draw call.
+        // Reduced effects may skip extra combo/lighting layers, not the hit feedback itself.
+        internal static (float Scale, float Alpha) HitBurstTransform(double age, bool miss)
+        {
+            float scale;
+            if (miss)
+                scale = MathHelper.Lerp(1.2f, 1f, 1f - MathF.Pow(1f - (float)Math.Clamp(age / 100, 0, 1), 2));
+            else if (age < 40)
+                scale = MathHelper.Lerp(.8f, 1f, (float)(age / 40));
+            else if (age < 80)
+                scale = MathHelper.Lerp(.85f, .7f, (float)((age - 40) / 40));
+            else
+                scale = MathHelper.Lerp(.7f, .4f, MathF.Pow((float)Math.Clamp((age - 180) / 40, 0, 1), 2));
+
+            float fadeIn = (float)Math.Clamp(age / 20, 0, 1);
+            float fadeOut = (float)Math.Clamp((age - 180) / 40, 0, 1);
+            return (scale, (1f - (1f - fadeIn) * (1f - fadeIn)) * (1f - fadeOut * fadeOut));
         }
 
         private string GetTextForResult(HitResult result)

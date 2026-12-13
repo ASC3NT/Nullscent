@@ -551,7 +551,9 @@ namespace Nullscent.Gameplay
                 return;
 
             _rawEventBuffer.Clear();
-            if (_rawKeyboardInput.DrainTo(_rawEventBuffer) == 0)
+            // Enforce strict frame watermark: only drain events whose arrival timestamp is <= the
+            // current clock snapshot; newer events belong strictly to the next frame's time slice.
+            if (_rawKeyboardInput.DrainUpTo(_gameplayClock.LastUpdateTicks, _rawEventBuffer) == 0)
                 return;
 
             _scheduledInputs.Clear();

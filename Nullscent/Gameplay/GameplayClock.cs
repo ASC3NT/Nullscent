@@ -43,7 +43,8 @@ namespace Nullscent.Gameplay
     /// </summary>
     public class GameplayClock
     {
-        public const double DriftResyncThresholdMs = 25.0;
+        /// <summary>Maximum real-time drift (ms) before resyncing directly to the audio stream.</summary>
+        public const double DriftResyncThresholdRealMs = 20.0;
         private static readonly double TicksToMs = 1000.0 / Stopwatch.Frequency;
 
         private readonly IAudioClockSource _source;
@@ -73,6 +74,9 @@ namespace Nullscent.Gameplay
 
         /// <summary>Current playback rate multiplier (e.g. 1.0 NM, 1.5 DT, 0.75 HT).</summary>
         public double Rate => _rateMultiplier;
+
+        /// <summary>Stopwatch timestamp captured on the latest Update/Seek/Start call (frame watermark).</summary>
+        public long LastUpdateTicks => _lastUpdateTicks;
 
         public bool IsPlaying => _isPlaying;
 
@@ -220,11 +224,12 @@ namespace Nullscent.Gameplay
                 // Interpolate forward first using high-resolution Stopwatch delta
                 double interpolated = _currentTimeMs + realDeltaMs * _rateMultiplier;
                 double drift = audioPos - interpolated;
+                double realDriftMs = Math.Abs(drift) / _rateMultiplier;
 
-                if (Math.Abs(drift) >= DriftResyncThresholdMs)
+                if (realDriftMs >= DriftResyncThresholdRealMs)
                 {
-                    // Large discontinuity (e.g. audio stall recovery or external seek): resync directly
-                    _currentTimeMs = audioPos;
+                    // Large discontinuity (e.g. audio stall recovery or external seek): resync while preserving monotonicity
+                    _currentTimeMs = Math.Max(_previousTimeMs, audioPos);
                 }
                 else
                 {

@@ -251,6 +251,10 @@ namespace Nullscent.UI
         /// </summary>
         private void ApplyFilter()
         {
+            BeatmapDifficulty? previousDifficulty = SelectedDifficulty;
+            BeatmapSet? previousSet = SelectedBeatmapSet;
+            int previousDifficultyIndex = _selectedDifficultyIndex;
+
             if (string.IsNullOrWhiteSpace(_searchQuery))
             {
                 _filteredBeatmapSets = new List<BeatmapSet>(_allBeatmapSets);
@@ -268,8 +272,39 @@ namespace Nullscent.UI
                     .ToList();
             }
 
-            // Resetear selección si está fuera de rango
-            _selectedSetIndex = Math.Clamp(_selectedSetIndex, 0, Math.Max(0, _filteredBeatmapSets.Count - 1));
+            if (previousDifficulty != null)
+            {
+                for (int setIdx = 0; setIdx < _filteredBeatmapSets.Count; setIdx++)
+                {
+                    var set = _filteredBeatmapSets[setIdx];
+                    for (int diffIdx = 0; diffIdx < set.Difficulties.Count; diffIdx++)
+                    {
+                        if (ReferenceEquals(set.Difficulties[diffIdx], previousDifficulty) ||
+                            (!string.IsNullOrEmpty(previousDifficulty.FilePath) &&
+                             string.Equals(set.Difficulties[diffIdx].FilePath, previousDifficulty.FilePath, StringComparison.OrdinalIgnoreCase)))
+                        {
+                            _selectedSetIndex = setIdx;
+                            _selectedDifficultyIndex = diffIdx;
+                            return;
+                        }
+                    }
+                }
+            }
+
+            if (previousSet != null)
+            {
+                int setIdx = _filteredBeatmapSets.IndexOf(previousSet);
+                if (setIdx >= 0)
+                {
+                    _selectedSetIndex = setIdx;
+                    _selectedDifficultyIndex = Math.Clamp(previousDifficultyIndex, 0, Math.Max(0, _filteredBeatmapSets[setIdx].Difficulties.Count - 1));
+                    return;
+                }
+            }
+
+            // Solo volver al inicio si la selección previa dejó de estar en los resultados
+            _selectedSetIndex = 0;
+            _selectedDifficultyIndex = 0;
         }
 
         /// <summary>
@@ -331,6 +366,25 @@ namespace Nullscent.UI
                 for (int diffIdx = 0; diffIdx < set.Difficulties.Count; diffIdx++)
                 {
                     if (string.Equals(set.Difficulties[diffIdx].FilePath, filePath, StringComparison.OrdinalIgnoreCase))
+                    {
+                        _selectedSetIndex = setIdx;
+                        _selectedDifficultyIndex = diffIdx;
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        public bool TrySelectDifficultyByHash(string hash)
+        {
+            if (string.IsNullOrEmpty(hash)) return false;
+            for (int setIdx = 0; setIdx < _filteredBeatmapSets.Count; setIdx++)
+            {
+                var set = _filteredBeatmapSets[setIdx];
+                for (int diffIdx = 0; diffIdx < set.Difficulties.Count; diffIdx++)
+                {
+                    if (string.Equals(set.Difficulties[diffIdx].Hash, hash, StringComparison.OrdinalIgnoreCase))
                     {
                         _selectedSetIndex = setIdx;
                         _selectedDifficultyIndex = diffIdx;

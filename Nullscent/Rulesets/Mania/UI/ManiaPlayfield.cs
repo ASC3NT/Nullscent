@@ -320,6 +320,18 @@ namespace Nullscent.Rulesets.Mania.UI
             }
         }
 
+        /// <summary>
+        /// Advances hit-object expiry/hold-completion logic up to <paramref name="eventTime"/> before
+        /// evaluating a timestamped input event, preserving strict chronological ordering independent of FPS.
+        /// </summary>
+        public void AdvanceLogicTo(int columnIndex, double eventTime, ManiaScoreProcessor scoreProcessor)
+        {
+            if (columnIndex >= 0 && columnIndex < _columns.Count)
+            {
+                _columns[columnIndex].AdvanceLogicTo(eventTime, scoreProcessor);
+            }
+        }
+
         public void Draw(double currentTime, double scrollSpeed, float? receptorPosition, bool downScroll,
             float noteHeightScale = 1f, float receptorHeightScale = 1f, double playbackRate = 1.0)
         {
@@ -844,6 +856,65 @@ namespace Nullscent.Rulesets.Mania.UI
                 {
                     _explosions.RemoveAt(i);
                     i--;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Evaluates pending hold updates and auto-misses up to <paramref name="eventTime"/>
+        /// without mutating presentation state, ensuring deterministic temporal ordering between
+        /// timestamped input events and note/tail expirations regardless of frame rate.
+        /// </summary>
+        internal void AdvanceLogicTo(double eventTime, ManiaScoreProcessor scoreProcessor)
+        {
+            double missWindow = _hitWindows.WindowFor(HitResult.Miss);
+            for (int i = 0; i < _drawableHitObjects.Count; i++)
+            {
+                var drawable = _drawableHitObjects[i];
+                if (drawable.HitObject.StartTime > eventTime + missWindow)
+                    break;
+
+                if (drawable is DrawableLongNote drawableLN)
+                {
+                    drawableLN.UpdateHold(eventTime, _isPressed, _hitWindows.Ruleset);
+                    drawableLN.CheckAutoMiss(eventTime, _hitWindows);
+
+                    if (drawableLN.HitObject is LongNote ln)
+                    {
+                        if (ln.HeadJudged && !drawableLN.IsHeadApplied)
+                        {
+                            scoreProcessor.ApplyResult(ln.HeadResult, isHoldPart: true);
+                            if (ln.HeadResult != HitResult.Miss) AddExplosion(ln.HeadResult, eventTime);
+                            _judgementDisplayManager?.EnqueueJudgement(ln.HeadResult, _index, ln.HeadHitTime - ln.StartTime, scoreProcessor.Combo, eventTime);
+                            drawableLN.IsHeadApplied = true;
+                        }
+                        if (ln.TailJudged && !drawableLN.IsTailApplied)
+                        {
+                            scoreProcessor.ApplyResult(ln.TailResult, isHoldPart: true);
+                            if (ln.TailResult != HitResult.Miss) AddExplosion(ln.TailResult, eventTime);
+                            _judgementDisplayManager?.EnqueueJudgement(ln.TailResult, _index, ln.TailReleaseTime - ln.EndTime, scoreProcessor.Combo, eventTime);
+                            drawableLN.IsTailApplied = true;
+                        }
+                        if (drawableLN.IsJudged)
+                        {
+                            _drawableHitObjects.RemoveAt(i);
+                            drawable.Dispose();
+                            i--;
+                        }
+                    }
+                }
+                else
+                {
+                    drawable.CheckForResult(eventTime, _hitWindows);
+                    if (drawable.HasResult)
+                    {
+                        if (drawable.Result.HasValue && drawable.Result.Value == HitResult.Miss)
+                            _judgementDisplayManager?.EnqueueJudgement(drawable.Result.Value, _index, 0, scoreProcessor.Combo, eventTime);
+                        OnHitObjectJudged(drawable, eventTime, scoreProcessor);
+                        _drawableHitObjects.RemoveAt(i);
+                        drawable.Dispose();
+                        i--;
+                    }
                 }
             }
         }

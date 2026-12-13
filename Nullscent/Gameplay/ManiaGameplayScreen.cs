@@ -83,6 +83,9 @@ namespace Nullscent.Gameplay
         // Registro de estado de teclas
         private KeyboardState _previousKeyboardState;
         private readonly Dictionary<int, Keys> _columnBindings = new();
+        private Core.RawKeyboardInput? _rawKeyboardInput;
+        private readonly List<Core.RawKeyEvent> _rawEventBuffer = new(32);
+        private readonly List<(int Column, double Time, bool Pressed, long Sequence)> _scheduledInputs = new(32);
 
         private readonly PreparedManiaMap _prepared;
 
@@ -230,6 +233,9 @@ namespace Nullscent.Gameplay
 
             _previousKeyboardState = Keyboard.GetState();
             _previousLaneKeyboard = _previousKeyboardState;
+            _rawKeyboardInput = Core.RawKeyboardInput.TryAttach(_game.Window.Handle);
+            if (_rawKeyboardInput != null)
+                Console.WriteLine("[ManiaGameplayScreen] High-resolution Win32 WM_INPUT keyboard capture attached.");
             Core.SettingsService.Instance.SettingChanged += OnSettingChanged; 
 
             // Cargar fondo de pantalla del mapa
@@ -454,6 +460,7 @@ namespace Nullscent.Gameplay
                 _skipIdleSeconds = 0.0;
                 _lastSkipBounds = Rectangle.Empty;
                 _previousLaneKeyboard = keyboardState;
+                _rawKeyboardInput?.ClearPending();
                 skippedThisFrame = true;
             }
 
@@ -466,11 +473,20 @@ namespace Nullscent.Gameplay
 
             if (_autoplay != null)
             {
+                _rawKeyboardInput?.ClearPending();
                 _autoplay.Advance(_currentTime, HandleAutoplayInput);
             }
             else if (!skippedThisFrame)
             {
-                HandleInput(keyboardState);
+                if (_rawKeyboardInput is { IsAttached: true })
+                {
+                    HandleRawInput();
+                    _previousLaneKeyboard = keyboardState;
+                }
+                else
+                {
+                    HandleInput(keyboardState);
+                }
             }
 
             float? receptorPositionOverride = _maniaConfig.UseSkinReceptorPosition ? null : (float)_maniaConfig.ReceptorPosition;
@@ -527,6 +543,58 @@ namespace Nullscent.Gameplay
             }
 
             _previousKeyboardState = keyboardState;
+        }
+
+        private void HandleRawInput()
+        {
+            if (_playfield == null || _scoreProcessor == null || _gameplayClock == null || _rawKeyboardInput == null)
+                return;
+
+            _rawEventBuffer.Clear();
+            if (_rawKeyboardInput.DrainTo(_rawEventBuffer) == 0)
+                return;
+
+            _scheduledInputs.Clear();
+            for (int i = 0; i < _rawEventBuffer.Count; i++)
+            {
+                var ev = _rawEventBuffer[i];
+                int column = FindBoundColumn(ev.Key);
+                if (column < 0) continue;
+
+                double eventTime = _gameplayClock.MapStopwatchTicksToMapTime(ev.StopwatchTicks);
+                _scheduledInputs.Add((column, eventTime, ev.Pressed, ev.Sequence));
+            }
+
+            if (_scheduledInputs.Count == 0)
+                return;
+
+            // Strict deterministic temporal ordering: earliest timestamp first; on exact tie, release before press, then capture sequence.
+            _scheduledInputs.Sort((a, b) =>
+            {
+                int cmp = a.Time.CompareTo(b.Time);
+                if (cmp != 0) return cmp;
+                cmp = a.Pressed.CompareTo(b.Pressed);
+                return cmp != 0 ? cmp : a.Sequence.CompareTo(b.Sequence);
+            });
+
+            for (int i = 0; i < _scheduledInputs.Count; i++)
+            {
+                var input = _scheduledInputs[i];
+                _playfield.AdvanceLogicTo(input.Column, input.Time, _scoreProcessor);
+                if (input.Pressed)
+                    _playfield.HandleKeyPress(input.Column, input.Time, _scoreProcessor);
+                else
+                    _playfield.HandleKeyRelease(input.Column, input.Time, _scoreProcessor);
+            }
+        }
+
+        private int FindBoundColumn(Keys key)
+        {
+            foreach (var (column, boundKey) in _columnBindings)
+            {
+                if (boundKey == key) return column;
+            }
+            return -1;
         }
 
         private void HandleInput(KeyboardState keyboardState)
@@ -785,7 +853,9 @@ namespace Nullscent.Gameplay
         {
             _isPaused = false;
             _gameplayClock?.Resume();
-            _previousKeyboardState = Keyboard.GetState(); 
+            _previousKeyboardState = Keyboard.GetState();
+            _previousLaneKeyboard = _previousKeyboardState;
+            _rawKeyboardInput?.ResetKeyStates();
         }
 
         private Task<PreparedManiaMap>? _retry;
@@ -933,7 +1003,14 @@ namespace Nullscent.Gameplay
                 Console.WriteLine($"[ManiaGameplayScreen] Error al detener audio engine: {ex.Message}");
             }
 
-            // 3. Limpiar listeners
+            // 3. Limpiar listeners y raw input
+            try
+            {
+                _rawKeyboardInput?.Dispose();
+                _rawKeyboardInput = null;
+            }
+            catch { }
+
             if (_inputManager != null)
             {
                 try

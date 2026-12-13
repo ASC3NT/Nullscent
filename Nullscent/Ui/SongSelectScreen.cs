@@ -45,8 +45,15 @@ namespace Nullscent.UI
         private SongList? _songList;
         private bool _isScanning = true;
         private string _searchText = string.Empty;
-        private int _scrollOffset;
+        private float _scrollOffset;
         private float _smoothScrollOffset;
+        private bool _leftPressedInCarousel;
+        private bool _leftDragging;
+        private Point _leftDragAnchor;
+        private float _leftDragStartScroll;
+        private int _leftPressedCard = -1;
+        private bool _rightScrolling;
+        private const int DragThresholdPx = 6;
         private KeyboardState _previousKeyboardState;
         private MouseState _prevMouseState;
         private bool _needsRescan;
@@ -87,6 +94,19 @@ namespace Nullscent.UI
             if (count == 0) return -1;
             if (index < 0) return direction > 0 ? 0 : count - 1;
             return (index + direction + count) % count;
+        }
+
+        internal static float ComputeAbsoluteScroll(int mouseY, int carouselTop, int carouselBottom, int maxScroll)
+        {
+            if (maxScroll <= 0 || carouselBottom <= carouselTop) return 0f;
+            float fraction = Math.Clamp((mouseY - carouselTop) / (float)(carouselBottom - carouselTop), 0f, 1f);
+            return fraction * maxScroll;
+        }
+
+        internal static float ApplyDragScroll(float startScroll, int deltaY, int itemHeight, int maxScroll)
+        {
+            if (maxScroll <= 0 || itemHeight <= 0) return 0f;
+            return Math.Clamp(startScroll - deltaY / (float)itemHeight, 0f, maxScroll);
         }
 
         private class CarouselItem
@@ -352,6 +372,10 @@ namespace Nullscent.UI
                 _prevMouseState = currentMouseState;
                 _previousKeyboardState = currentKeyboardState;
                 _repeatingArrow = Keys.None;
+                _leftPressedInCarousel = false;
+                _leftDragging = false;
+                _leftPressedCard = -1;
+                _rightScrolling = false;
                 AnimateCarousel((float)gameTime.ElapsedGameTime.TotalSeconds, -1);
                 return;
             }
@@ -476,12 +500,67 @@ namespace Nullscent.UI
                 int hovered = _showModsOverlay ? -1 : HitCarouselCard(currentMouseState.Position);
                 if (!_showModsOverlay)
                 {
-                    bool clicked = currentMouseState.LeftButton == ButtonState.Pressed &&
+                    int carouselBottom = _game.WindowHeight - 40;
+                    bool inCarousel = currentMouseState.X >= _game.WindowWidth * 0.55f &&
+                        currentMouseState.Y >= CarouselTop && currentMouseState.Y < carouselBottom;
+
+                    // Right-click hold/drag: absolute scroll through the beatmap list (osu!stable style)
+                    bool rightPressed = currentMouseState.RightButton == ButtonState.Pressed &&
+                        _prevMouseState.RightButton == ButtonState.Released;
+                    if (rightPressed && inCarousel)
+                        _rightScrolling = true;
+                    if (currentMouseState.RightButton == ButtonState.Released)
+                        _rightScrolling = false;
+                    if (_rightScrolling)
+                        _scrollOffset = ComputeAbsoluteScroll(currentMouseState.Y, CarouselTop, carouselBottom, MaxCarouselScroll);
+
+                    // Left-click: click selects/starts, hold+drag scrolls the carousel
+                    bool leftPressed = currentMouseState.LeftButton == ButtonState.Pressed &&
                         _prevMouseState.LeftButton == ButtonState.Released;
-                    if (clicked && hovered >= 0)
-                        ActivateItem(_carouselItems[hovered], playIfAlreadySelected: true);
-                    else
-                        HandleInput(currentKeyboardState, gameTime.ElapsedGameTime.TotalSeconds);
+                    bool leftReleased = currentMouseState.LeftButton == ButtonState.Released &&
+                        _prevMouseState.LeftButton == ButtonState.Pressed;
+
+                    if (leftPressed && inCarousel)
+                    {
+                        _leftPressedInCarousel = true;
+                        _leftDragging = false;
+                        _leftDragAnchor = currentMouseState.Position;
+                        _leftDragStartScroll = _scrollOffset;
+                        _leftPressedCard = hovered;
+                    }
+                    else if (_leftPressedInCarousel && currentMouseState.LeftButton == ButtonState.Pressed)
+                    {
+                        int deltaY = currentMouseState.Y - _leftDragAnchor.Y;
+                        if (!_leftDragging && Math.Abs(deltaY) >= DragThresholdPx)
+                            _leftDragging = true;
+                        if (_leftDragging)
+                            _scrollOffset = ApplyDragScroll(_leftDragStartScroll, deltaY, CarouselItemHeight, MaxCarouselScroll);
+                    }
+                    else if (leftReleased && _leftPressedInCarousel)
+                    {
+                        bool wasDragging = _leftDragging;
+                        int cardToActivate = hovered >= 0 ? hovered : _leftPressedCard;
+                        _leftPressedInCarousel = false;
+                        _leftDragging = false;
+                        _leftPressedCard = -1;
+                        if (!wasDragging && cardToActivate >= 0 && cardToActivate < _carouselItems.Count)
+                            ActivateItem(_carouselItems[cardToActivate], playIfAlreadySelected: true);
+                    }
+                    else if (currentMouseState.LeftButton == ButtonState.Released)
+                    {
+                        _leftPressedInCarousel = false;
+                        _leftDragging = false;
+                        _leftPressedCard = -1;
+                    }
+
+                    HandleInput(currentKeyboardState, gameTime.ElapsedGameTime.TotalSeconds);
+                }
+                else
+                {
+                    _leftPressedInCarousel = false;
+                    _leftDragging = false;
+                    _leftPressedCard = -1;
+                    _rightScrolling = false;
                 }
                 AnimateCarousel((float)gameTime.ElapsedGameTime.TotalSeconds, hovered);
             }

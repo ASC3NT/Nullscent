@@ -90,6 +90,13 @@ namespace Nullscent.Core
 
             Check(SongSelectScreen.MoveCarouselFocus(2, 4, 1) == 3 &&
                 SongSelectScreen.MoveCarouselFocus(3, 4, 1) == 0, "carousel focus crosses song rows without changing the song");
+            Check(Math.Abs(SongSelectScreen.ComputeAbsoluteScroll(80, 80, 680, 100) - 0f) < 0.001f &&
+                Math.Abs(SongSelectScreen.ComputeAbsoluteScroll(380, 80, 680, 100) - 50f) < 0.001f &&
+                Math.Abs(SongSelectScreen.ComputeAbsoluteScroll(680, 80, 680, 100) - 100f) < 0.001f,
+                "right-click absolute scroll maps carousel Y across full range");
+            Check(Math.Abs(SongSelectScreen.ApplyDragScroll(10f, -120, 60, 100) - 12f) < 0.001f &&
+                Math.Abs(SongSelectScreen.ApplyDragScroll(10f, 1200, 60, 100) - 0f) < 0.001f,
+                "left-click drag scrolls proportionally and clamps");
             float hovered = SongSelectScreen.SmoothHighlight(0, true, .05f);
             Check(hovered > .5f && hovered < 1 && SongSelectScreen.SmoothHighlight(hovered, false, .1f) < hovered,
                 "carousel hover eases in and out");

@@ -133,8 +133,11 @@ namespace Nullscent.Gameplay
 
             Console.WriteLine($"[ManiaGameplayScreen] Iniciando mapa: {_originalBeatmap.Metadata.Title} [{_originalBeatmap.Metadata.Version}]");
 
+            var initSw = System.Diagnostics.Stopwatch.StartNew();
             _maniaBeatmap = _prepared.Converted;
             _autoplay = _prepared.Auto;
+            // Ensure active keymode textures are ready before the first Draw frame (no lazy decode in Draw).
+            _game.SkinManager.GetResolvedKeymode(_maniaBeatmap.KeyCount);
 
             var gameplayRuleset = _settings.GameplayRuleset;
             double speedMultiplier = ManiaModRate.From(_activeMods);
@@ -238,8 +241,11 @@ namespace Nullscent.Gameplay
                 Console.WriteLine("[ManiaGameplayScreen] High-resolution Win32 WM_INPUT keyboard capture attached.");
             Core.SettingsService.Instance.SettingChanged += OnSettingChanged; 
 
-            // Cargar fondo de pantalla del mapa
+            // Cargar fondo de pantalla del mapa (subida rápida desde buffer pre-decodificado en segundo plano)
+            long bgStart = System.Diagnostics.Stopwatch.GetTimestamp();
             LoadBackgroundTexture();
+            double bgMs = (System.Diagnostics.Stopwatch.GetTimestamp() - bgStart) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+            Console.WriteLine($"[Perf] ManiaGameplayScreen.Initialize({_maniaBeatmap.KeyCount}K): bgUpload={bgMs:0.0}ms, total={initSw.Elapsed.TotalMilliseconds:0.0}ms");
             
             // Ocultar el cursor del mouse durante el gameplay
             _game.IsMouseVisible = false;
@@ -1064,6 +1070,22 @@ namespace Nullscent.Gameplay
 
         private void LoadBackgroundTexture()
         {
+            // Fast path: upload background pre-decoded on background thread inside PreparedManiaMap.
+            if (_prepared.Background is { } decoded)
+            {
+                try
+                {
+                    var tex = new Texture2D(_graphicsDevice, decoded.Width, decoded.Height, false, SurfaceFormat.Color);
+                    tex.SetData(decoded.Pixels);
+                    _bgTexture = tex;
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"[ManiaGameplayScreen] Failed to upload pre-decoded bg: {ex.Message}");
+                }
+            }
+
             if (string.IsNullOrEmpty(_originalBeatmap!.Directory) || !System.IO.Directory.Exists(_originalBeatmap.Directory))
                 return;
 

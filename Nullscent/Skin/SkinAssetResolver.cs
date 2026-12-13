@@ -2,8 +2,11 @@
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
+using System.Threading.Tasks;
 
 namespace Nullscent.Skin
 {
@@ -29,12 +32,23 @@ namespace Nullscent.Skin
         private readonly GraphicsDevice graphics;
         private readonly string? root;
         private readonly Dictionary<string, ResolvedSkinAsset> cache = new(StringComparer.OrdinalIgnoreCase);
+        private readonly ConcurrentDictionary<string, DecodedSkinPayload> predecoded = new(StringComparer.OrdinalIgnoreCase);
         private readonly Texture2D blank;
         private readonly bool preferHd;
         private readonly long maxVramBytes;
+        private readonly int maxTextureLimit;
         public long UploadedVramBytes { get; private set; }
         public long MaxVramBytes => maxVramBytes;
         public List<string> Warnings { get; } = new();
+
+        internal sealed record DecodedSkinPayload(
+            byte[] Pixels,
+            int UploadWidth,
+            int UploadHeight,
+            Vector2 LogicalSize,
+            Vector2 SourcePixelSize,
+            string ResolvedPath,
+            bool IsHighResolution);
 
         public SkinAssetResolver(GraphicsDevice graphics, string? directory, bool preferHd, long maxVramBytes = DefaultMaxVramBytes)
         {
@@ -42,8 +56,100 @@ namespace Nullscent.Skin
             root = directory == null ? null : Path.GetFullPath(directory);
             this.preferHd = preferHd;
             this.maxVramBytes = maxVramBytes > 0 ? maxVramBytes : DefaultMaxVramBytes;
+            maxTextureLimit = graphics.GraphicsProfile == GraphicsProfile.Reach ? 2048 : 8192;
             blank = new Texture2D(graphics, 1, 1);
             blank.SetData(new[] { Color.Transparent });
+        }
+
+        /// <summary>
+        /// Decodes and resizes the specified skin asset names in parallel on worker threads (pure CPU work).
+        /// Subsequent Resolve() calls on the main thread consume the decoded RGBA buffer directly for fast GPU upload.
+        /// </summary>
+        public bool HasAnyCandidateFile(string name)
+        {
+            if (root == null || string.IsNullOrWhiteSpace(name)) return false;
+            foreach (var candidate in CandidatePaths(name))
+            {
+                if (File.Exists(candidate.Path)) return true;
+            }
+            return false;
+        }
+
+        public void PredecodeParallel(IEnumerable<string> assetNames, int maxDimensionOverride = 0, bool preferStandardOverHd = false)
+        {
+            if (root == null) return;
+            int effectiveLimit = maxDimensionOverride > 0
+                ? Math.Min(maxTextureLimit, maxDimensionOverride)
+                : maxTextureLimit;
+
+            var uniqueNames = assetNames
+                .Where(n => !string.IsNullOrWhiteSpace(n) && !n.Equals("_blank", StringComparison.OrdinalIgnoreCase))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .Where(n => !cache.ContainsKey(n) && !predecoded.ContainsKey(n))
+                .ToArray();
+
+            if (uniqueNames.Length == 0) return;
+
+            Parallel.ForEach(uniqueNames, name =>
+            {
+                var payload = TryDecodeCpuPayload(name, effectiveLimit, preferStandardOverHd);
+                if (payload != null)
+                    predecoded.TryAdd(name, payload);
+            });
+        }
+
+        internal DecodedSkinPayload? TryDecodeCpuPayload(string name, int dimensionLimit, bool preferStandardOverHd = false)
+        {
+            if (root == null) return null;
+            IEnumerable<(string Path, bool Hd)> candidates = CandidatePaths(name);
+            if (preferStandardOverHd)
+                candidates = candidates.OrderBy(c => c.Hd ? 1 : 0);
+
+            foreach (var candidate in candidates)
+            {
+                try
+                {
+                    if (!File.Exists(candidate.Path)) continue;
+                    using var stream = File.OpenRead(candidate.Path);
+                    Vector2? pairedStandardSize = null;
+                    if (candidate.Hd && TryGetStandardLogicalSize(name, out Vector2 standardSize))
+                    {
+                        var highResolutionInfo = StbImageSharp.ImageInfo.FromStream(stream);
+                        if (highResolutionInfo is { Width: > 0, Height: > 0 } dimensions)
+                        {
+                            var highResolutionSize = new Vector2(dimensions.Width, dimensions.Height);
+                            if (!HasExpectedHighResolutionDimensions(standardSize, highResolutionSize))
+                                continue;
+                            pairedStandardSize = standardSize;
+                        }
+                        stream.Position = 0;
+                    }
+
+                    var image = StbImageSharp.ImageResult.FromStream(stream, StbImageSharp.ColorComponents.RedGreenBlueAlpha);
+                    if (image.Width <= 0 || image.Height <= 0) continue;
+
+                    float resizeScale = Math.Min(1f, dimensionLimit / (float)Math.Max(image.Width, image.Height));
+                    int uploadWidth = Math.Max(1, (int)MathF.Round(image.Width * resizeScale));
+                    int uploadHeight = Math.Max(1, (int)MathF.Round(image.Height * resizeScale));
+                    byte[] pixels = uploadWidth == image.Width && uploadHeight == image.Height
+                        ? image.Data
+                        : ResizeBilinear(image.Data, image.Width, image.Height, uploadWidth, uploadHeight);
+
+                    return new DecodedSkinPayload(
+                        pixels,
+                        uploadWidth,
+                        uploadHeight,
+                        ResolveLogicalSize(new Vector2(image.Width, image.Height), candidate.Hd, pairedStandardSize),
+                        new Vector2(image.Width, image.Height),
+                        candidate.Path,
+                        candidate.Hd);
+                }
+                catch
+                {
+                    // Fall through to normal Resolve error/warning path on main thread if needed.
+                }
+            }
+            return null;
         }
 
         internal static bool CanAllocateWithinBudget(long currentBytes, int uploadWidth, int uploadHeight, long budgetBytes, out long textureBytes)
@@ -66,6 +172,44 @@ namespace Nullscent.Skin
             if (cache.TryGetValue(name, out var cached)) return cached;
 
             var result = new ResolvedSkinAsset { Origin = SkinAssetOrigin.Internal };
+
+            // Fast path: consume parallel pre-decoded RGBA buffer directly on main thread (GPU upload only).
+            if (predecoded.TryRemove(name, out var payload))
+            {
+                if (CanAllocateWithinBudget(UploadedVramBytes, payload.UploadWidth, payload.UploadHeight, maxVramBytes, out long preBytes))
+                {
+                    Texture2D? texture = null;
+                    try
+                    {
+                        texture = new Texture2D(graphics, payload.UploadWidth, payload.UploadHeight, false, SurfaceFormat.Color);
+                        texture.SetData(payload.Pixels);
+                        UploadedVramBytes += preBytes;
+                        result = new ResolvedSkinAsset
+                        {
+                            Texture = texture,
+                            ResolvedPath = payload.ResolvedPath,
+                            LogicalSize = payload.LogicalSize,
+                            SourcePixelSize = payload.SourcePixelSize,
+                            TexturePixelSize = new Vector2(payload.UploadWidth, payload.UploadHeight),
+                            Origin = SkinAssetOrigin.Skin,
+                            IsHighResolution = payload.IsHighResolution
+                        };
+                        cache[name] = result;
+                        return result;
+                    }
+                    catch
+                    {
+                        texture?.Dispose();
+                    }
+                }
+                else
+                {
+                    Warnings.Add($"Skin VRAM budget ({maxVramBytes / (1024 * 1024)} MiB) exceeded while loading {name} ({payload.UploadWidth}x{payload.UploadHeight}); texture skipped.");
+                    cache[name] = result;
+                    return result;
+                }
+            }
+
             if (root != null)
             {
                 foreach (var candidate in CandidatePaths(name))
@@ -286,6 +430,7 @@ namespace Nullscent.Skin
         {
             foreach (var asset in cache.Values) asset.Texture?.Dispose();
             cache.Clear();
+            predecoded.Clear();
             UploadedVramBytes = 0;
             blank.Dispose();
         }

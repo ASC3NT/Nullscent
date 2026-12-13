@@ -4,6 +4,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Nullscent.Beatmap;
 using Nullscent.Rulesets.Mania.Beatmaps;
@@ -37,9 +38,14 @@ internal sealed record PreparedManiaMap(Beatmap.Beatmap Original, ManiaBeatmap C
     public static Task<PreparedManiaMap> Load(string path, IReadOnlyList<ManiaMod> mods) =>
         Task.Run(() => From(BeatmapParser.Parse(path), mods.ToArray()));
 
-    internal static DecodedBackground? TryDecodeBackgroundOffThread(string? directory)
+    internal static DecodedBackground? TryDecodeBackgroundOffThread(
+        string? directory,
+        int maxDimension = 1920,
+        CancellationToken cancellationToken = default)
     {
-        if (string.IsNullOrWhiteSpace(directory) || !Directory.Exists(directory))
+        if (cancellationToken.IsCancellationRequested ||
+            string.IsNullOrWhiteSpace(directory) ||
+            !Directory.Exists(directory))
             return null;
 
         try
@@ -47,6 +53,7 @@ internal sealed record PreparedManiaMap(Beatmap.Beatmap Original, ManiaBeatmap C
             string? bgPath = null;
             foreach (string ext in new[] { "*.jpg", "*.jpeg", "*.png" })
             {
+                if (cancellationToken.IsCancellationRequested) return null;
                 var files = Directory.GetFiles(directory, ext);
                 if (files.Length > 0)
                 {
@@ -54,19 +61,19 @@ internal sealed record PreparedManiaMap(Beatmap.Beatmap Original, ManiaBeatmap C
                     break;
                 }
             }
-            if (bgPath == null) return null;
+            if (bgPath == null || cancellationToken.IsCancellationRequested) return null;
 
             using var stream = File.OpenRead(bgPath);
             var img = StbImageSharp.ImageResult.FromStream(stream, StbImageSharp.ColorComponents.RedGreenBlueAlpha);
-            if (img.Width <= 0 || img.Height <= 0) return null;
+            if (cancellationToken.IsCancellationRequested || img.Width <= 0 || img.Height <= 0) return null;
 
-            const int maxBgDim = 1920;
-            if (Math.Max(img.Width, img.Height) > maxBgDim)
+            if (maxDimension > 0 && Math.Max(img.Width, img.Height) > maxDimension)
             {
-                float scale = maxBgDim / (float)Math.Max(img.Width, img.Height);
+                float scale = maxDimension / (float)Math.Max(img.Width, img.Height);
                 int w = Math.Max(1, (int)MathF.Round(img.Width * scale));
                 int h = Math.Max(1, (int)MathF.Round(img.Height * scale));
                 byte[] resized = SkinAssetResolver.ResizeBilinear(img.Data, img.Width, img.Height, w, h);
+                if (cancellationToken.IsCancellationRequested) return null;
                 return new DecodedBackground(resized, w, h);
             }
 

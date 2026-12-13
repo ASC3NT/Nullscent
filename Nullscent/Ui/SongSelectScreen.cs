@@ -13,6 +13,7 @@ using Nullscent.Rulesets.Mania.Mods;
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace Nullscent.UI
@@ -221,7 +222,17 @@ namespace Nullscent.UI
         private int EndVisibleCard => Math.Min(_carouselItems.Count, FirstVisibleCard +
             Math.Max(1, (_game.WindowHeight - CarouselTop) / CarouselItemHeight) + 2);
         private Texture2D? _currentBackgroundTexture;
-        private string? _currentBackgroundImagePath;
+        private string? _currentBackgroundDirectory;
+        private const double BackgroundDebounceMs = 75.0;
+        private const double AudioPreviewDebounceMs = 110.0;
+        private const int MaxCachedBackgrounds = 16;
+        private const int SongSelectMaxBgDim = 1280;
+        private readonly BoundedLruCache<string, Texture2D?> _backgroundCache;
+        private readonly SelectionDebounce<string> _backgroundDebounce = new();
+        private readonly SelectionDebounce<BeatmapDifficulty> _audioPreviewDebounce = new();
+        private CancellationTokenSource? _backgroundDecodeCts;
+        private readonly object _bgResultGate = new();
+        private (int Generation, string Directory, DecodedBackground? Decoded)? _completedBackground;
         public enum SortMode { Artist, Title, Stars, BPM, Length }
         private SortMode _currentSortMode = SortMode.Artist;
 
@@ -250,6 +261,14 @@ namespace Nullscent.UI
             _inputManager = inputManager;
             _hitSoundPlayer = hitSoundPlayer;
             _settings = settings;
+            _backgroundCache = new BoundedLruCache<string, Texture2D?>(
+                MaxCachedBackgrounds,
+                StringComparer.OrdinalIgnoreCase,
+                onEvict: texture =>
+                {
+                    if (texture != null && !ReferenceEquals(texture, _currentBackgroundTexture))
+                        texture.Dispose();
+                });
         }
 
         public void Initialize()
@@ -325,7 +344,7 @@ namespace Nullscent.UI
                 return;
             }
 
-            // Detectar cambio de selección para reproducir preview de audio y cargar fondo
+            // Detectar cambio de selección para programar preview de audio y carga asíncrona de fondo
             var selectedDiff = _songList.SelectedDifficulty;
             if (selectedDiff?.FilePath != _lastSelectedDifficultyPath)
             {
@@ -335,19 +354,25 @@ namespace Nullscent.UI
                     if (!ReferenceEquals(_previewSet, _songList.SelectedBeatmapSet))
                     {
                         _previewSet = _songList.SelectedBeatmapSet;
-                        PlaySongPreview(selectedDiff);
+                        double audioDelay = _previewAudioPath == null ? 0.0 : AudioPreviewDebounceMs;
+                        _audioPreviewDebounce.Schedule(selectedDiff, audioDelay);
                     }
-                    LoadBackgroundTexture(selectedDiff);
+                    RequestBackgroundForDifficulty(selectedDiff);
                     _selectedScores = LocalScoreManager.GetScores(selectedDiff.FilePath, selectedDiff.Hash);
                 }
                 else
                 {
+                    CancelPendingMedia();
                     _audioEngine.Stop();
                     _previewAudioPath = null;
                     _previewSet = null;
+                    _currentBackgroundDirectory = null;
+                    _currentBackgroundTexture = null;
                     _selectedScores.Clear();
                 }
             }
+
+            UpdatePendingMedia(gameTime.ElapsedGameTime.TotalMilliseconds);
 
             // Interpolate smooth scroll
             _scrollOffset = Math.Clamp(_scrollOffset, 0, MaxCarouselScroll);
@@ -678,6 +703,7 @@ namespace Nullscent.UI
                 return;
 
             SaveSessionState();
+            CancelPendingMedia();
             _loadError = null;
             _outgoingFade = 0f;
             _pendingGameplay = PreparedManiaMap.Load(difficulty.FilePath, _activeMods.ToArray());
@@ -786,51 +812,130 @@ namespace Nullscent.UI
             }
         }
 
-        private string? FindBackgroundImage(string directory)
+        private void CancelPendingMedia()
         {
-            if (string.IsNullOrEmpty(directory) || !System.IO.Directory.Exists(directory))
-                return null;
-
-            var extensions = new[] { "*.jpg", "*.jpeg", "*.png" };
-            foreach (var ext in extensions)
+            _audioPreviewDebounce.Cancel();
+            _backgroundDebounce.Cancel();
+            CancelActiveBackgroundDecode();
+            lock (_bgResultGate)
             {
-                try
-                {
-                    var files = System.IO.Directory.GetFiles(directory, ext);
-                    if (files.Length > 0)
-                        return files[0];
-                }
-                catch
-                {
-                    // Ignorar errores de IO
-                }
+                _completedBackground = null;
             }
-            return null;
         }
 
-        private void LoadBackgroundTexture(BeatmapDifficulty diff)
+        private void CancelActiveBackgroundDecode()
         {
-            string? bgPath = FindBackgroundImage(System.IO.Path.GetDirectoryName(diff.FilePath)!);
-            if (bgPath != _currentBackgroundImagePath)
+            var cts = _backgroundDecodeCts;
+            _backgroundDecodeCts = null;
+            if (cts != null)
             {
-                _currentBackgroundImagePath = bgPath;
-                _currentBackgroundTexture?.Dispose();
-                _currentBackgroundTexture = null;
+                try { cts.Cancel(); } catch (ObjectDisposedException) { }
+                cts.Dispose();
+            }
+        }
 
-                if (bgPath != null && System.IO.File.Exists(bgPath))
+        private void RequestBackgroundForDifficulty(BeatmapDifficulty diff)
+        {
+            string? dir = System.IO.Path.GetDirectoryName(diff.FilePath);
+            if (string.IsNullOrEmpty(dir))
+            {
+                _backgroundDebounce.Cancel();
+                CancelActiveBackgroundDecode();
+                lock (_bgResultGate) _completedBackground = null;
+                _currentBackgroundDirectory = null;
+                _currentBackgroundTexture = null;
+                return;
+            }
+
+            if (string.Equals(dir, _currentBackgroundDirectory, StringComparison.OrdinalIgnoreCase))
+                return;
+
+            _currentBackgroundDirectory = dir;
+
+            if (_backgroundCache.TryGet(dir, out var cachedTexture))
+            {
+                _backgroundDebounce.Cancel();
+                CancelActiveBackgroundDecode();
+                lock (_bgResultGate) _completedBackground = null;
+                _currentBackgroundTexture = cachedTexture;
+                return;
+            }
+
+            CancelActiveBackgroundDecode();
+            lock (_bgResultGate) _completedBackground = null;
+            double delayMs = (_currentBackgroundTexture == null && _backgroundCache.Count == 0)
+                ? 0.0
+                : BackgroundDebounceMs;
+            _backgroundDebounce.Schedule(dir, delayMs);
+        }
+
+        private void StartBackgroundDecode(string directory, int generation)
+        {
+            CancelActiveBackgroundDecode();
+            var cts = new CancellationTokenSource();
+            _backgroundDecodeCts = cts;
+            CancellationToken token = cts.Token;
+
+            _ = Task.Run(() =>
+            {
+                DecodedBackground? decoded = PreparedManiaMap.TryDecodeBackgroundOffThread(
+                    directory,
+                    maxDimension: SongSelectMaxBgDim,
+                    cancellationToken: token);
+
+                if (token.IsCancellationRequested)
+                    return;
+
+                lock (_bgResultGate)
+                {
+                    if (!token.IsCancellationRequested)
+                        _completedBackground = (generation, directory, decoded);
+                }
+            }, token);
+        }
+
+        private void UpdatePendingMedia(double elapsedMs)
+        {
+            if (_audioPreviewDebounce.TryTakeDue(elapsedMs, out var pendingDiff, out _))
+            {
+                PlaySongPreview(pendingDiff);
+            }
+
+            if (_backgroundDebounce.TryTakeDue(elapsedMs, out string pendingDir, out int generation))
+            {
+                StartBackgroundDecode(pendingDir, generation);
+            }
+
+            (int Generation, string Directory, DecodedBackground? Decoded)? completed = null;
+            lock (_bgResultGate)
+            {
+                if (_completedBackground.HasValue)
+                {
+                    completed = _completedBackground;
+                    _completedBackground = null;
+                }
+            }
+
+            if (completed.HasValue && !_isDisposed && completed.Value.Generation == _backgroundDebounce.Generation)
+            {
+                Texture2D? texture = null;
+                if (completed.Value.Decoded is { } decoded)
                 {
                     try
                     {
-                        using (var stream = new System.IO.FileStream(bgPath, System.IO.FileMode.Open, System.IO.FileAccess.Read))
-                        {
-                            _currentBackgroundTexture = Texture2D.FromStream(_graphicsDevice, stream);
-                        }
+                        texture = new Texture2D(_graphicsDevice, decoded.Width, decoded.Height, false, SurfaceFormat.Color);
+                        texture.SetData(decoded.Pixels);
                     }
                     catch (Exception ex)
                     {
-                        Console.WriteLine($"[SongSelectScreen] Failed to load bg image: {ex.Message}");
+                        texture?.Dispose();
+                        texture = null;
+                        Console.WriteLine($"[SongSelectScreen] Failed to upload bg texture: {ex.Message}");
                     }
                 }
+
+                _currentBackgroundTexture = texture;
+                _backgroundCache.Put(completed.Value.Directory, texture);
             }
         }
 
@@ -846,7 +951,7 @@ namespace Nullscent.UI
 
                 if (System.IO.File.Exists(audioPath))
                 {
-                    if (_audioEngine.LoadTrack(audioPath))
+                    if (_audioEngine.LoadTrack(audioPath, prescan: false))
                     {
                         double previewStart = diff.PreviewTime;
                         if (previewStart <= 0)
@@ -1451,8 +1556,10 @@ namespace Nullscent.UI
             {
                 _game.Window.TextInput -= OnTextInput;
             }
-            _currentBackgroundTexture?.Dispose();
+            CancelPendingMedia();
             _currentBackgroundTexture = null;
+            _currentBackgroundDirectory = null;
+            _backgroundCache.Clear();
             _audioEngine.Stop();
         }
     }

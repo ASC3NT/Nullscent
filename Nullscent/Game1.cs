@@ -40,6 +40,7 @@ namespace Nullscent
         private SkinCatalog? _skinCatalog;
         private StableLibrary? _stableLibrary;
         private readonly BeatmapLibraryIndex _libraryIndex = new();
+        internal SongSelectSessionState SongSelectState { get; } = new();
         private readonly ClientNotifications _notifications = new();
         private Task<StableLibrary?>? _openingLibrary;
         private bool _libraryChangeQueued;

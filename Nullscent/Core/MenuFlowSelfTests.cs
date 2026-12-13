@@ -38,6 +38,30 @@ namespace Nullscent.Core
             list.SelectPreviousDifficulty();
             Check(list.SelectedSetIndex == 0 && list.SelectedDifficultyIndex == 1, "previous difficulty wraps within set");
 
+            var searchList = new SongList();
+            searchList.LoadBeatmapSets(new()
+            {
+                new BeatmapSet { Title = "Alpha", Difficulties = { new BeatmapDifficulty { FilePath = "a.osu", Hash = "h1" } } },
+                new BeatmapSet { Title = "Beta Song", Difficulties = { new BeatmapDifficulty { FilePath = "b1.osu", Hash = "h2" }, new BeatmapDifficulty { FilePath = "b2.osu", Hash = "h3" } } },
+                new BeatmapSet { Title = "Gamma Beta", Difficulties = { new BeatmapDifficulty { FilePath = "g.osu", Hash = "h4" } } }
+            });
+            searchList.SearchQuery = "beta";
+            Check(searchList.FilteredBeatmapSets.Count == 2 && searchList.SelectedDifficulty?.FilePath == "b1.osu",
+                "search narrows to matching sets");
+            searchList.SelectNextDifficulty();
+            Check(searchList.SelectedDifficulty?.FilePath == "b2.osu", "select second difficulty under search");
+            searchList.SearchQuery = "bet";
+            Check(searchList.SelectedDifficulty?.FilePath == "b2.osu", "deleting search char preserves selected difficulty");
+            searchList.SearchQuery = "";
+            Check(searchList.SelectedSetIndex == 1 && searchList.SelectedDifficulty?.FilePath == "b2.osu",
+                "clearing search preserves selected difficulty instead of jumping to top");
+            searchList.SearchQuery = "alpha";
+            Check(searchList.SelectedSetIndex == 0 && searchList.SelectedDifficulty?.FilePath == "a.osu",
+                "narrowing past current selection falls back to first match");
+            searchList.SearchQuery = "";
+            Check(searchList.TrySelectDifficultyByHash("h3") && searchList.SelectedDifficulty?.FilePath == "b2.osu",
+                "restore selection by hash");
+
             foreach (double rate in new[] { .75, 1, 1.5 })
             foreach (double onset in new[] { -150d, 0d, 100d, 3000d, 8000d })
             foreach (double offset in new[] { -250d, 0d, 250d })

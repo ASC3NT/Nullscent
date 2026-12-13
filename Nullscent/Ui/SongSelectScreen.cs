@@ -17,6 +17,15 @@ using System.Threading.Tasks;
 
 namespace Nullscent.UI
 {
+    internal sealed class SongSelectSessionState
+    {
+        public string? SelectedDifficultyPath { get; set; }
+        public string? SelectedDifficultyHash { get; set; }
+        public string SearchText { get; set; } = string.Empty;
+        public SongSelectScreen.SortMode SortMode { get; set; } = SongSelectScreen.SortMode.Artist;
+        public List<Type> ActiveModTypes { get; } = new();
+    }
+
     /// <summary>
     /// Pantalla de song select (selección de beatmaps).
     /// Actualizada para usar TrueTypeFontRenderer.
@@ -57,19 +66,20 @@ namespace Nullscent.UI
         private int _lastHoverWindowStart, _lastHoverWindowEnd;
         private Keys _repeatingArrow;
         private double _repeatRemaining;
-        private void ScrollToSelected()
+        private void ScrollToSelected(bool snapSmooth = false)
         {
             _keyboardFocus = _carouselItems.FindIndex(IsSelectedDifficulty);
-            ScrollToFocus();
+            ScrollToFocus(snapSmooth);
         }
 
         private bool IsSelectedDifficulty(CarouselItem item) => !item.IsSetHeader && IsCarouselSelected(item);
 
-        private void ScrollToFocus()
+        private void ScrollToFocus(bool snapSmooth = false)
         {
             if (_keyboardFocus < 0) return;
             int visibleCards = Math.Max(1, (_game.WindowHeight - CarouselTop - 40) / CarouselItemHeight);
             _scrollOffset = Math.Clamp(_keyboardFocus - visibleCards / 2, 0, MaxCarouselScroll);
+            if (snapSmooth) _smoothScrollOffset = _scrollOffset;
         }
 
         internal static int MoveCarouselFocus(int index, int count, int direction)
@@ -229,6 +239,17 @@ namespace Nullscent.UI
             _fontRenderer?.SetFontSize(18);
             _songList = new SongList();
 
+            var session = _game.SongSelectState;
+            _searchText = session.SearchText;
+            _currentSortMode = session.SortMode;
+            _activeMods.Clear();
+            foreach (Type modType in session.ActiveModTypes)
+            {
+                if (typeof(ManiaMod).IsAssignableFrom(modType) && Activator.CreateInstance(modType) is ManiaMod mod)
+                    _activeMods.Add(mod);
+            }
+            _starRate = ManiaModRate.From(_activeMods);
+
             _previousKeyboardState = Keyboard.GetState();
             _prevMouseState = _game.GetUiMouseState();
 
@@ -237,6 +258,19 @@ namespace Nullscent.UI
 
             // Iniciar tarea asíncrona de carga de forma segura
             _ = InitializeAsync();
+        }
+
+        private void SaveSessionState()
+        {
+            if (_isScanning || _songList == null) return;
+            var session = _game.SongSelectState;
+            session.SelectedDifficultyPath = _songList.SelectedDifficulty?.FilePath;
+            session.SelectedDifficultyHash = _songList.SelectedDifficulty?.Hash;
+            session.SearchText = _searchText;
+            session.SortMode = _currentSortMode;
+            session.ActiveModTypes.Clear();
+            foreach (var mod in _activeMods)
+                session.ActiveModTypes.Add(mod.GetType());
         }
 
         private Task InitializeAsync() => RescanBeatmapsAsync(null);
@@ -554,10 +588,9 @@ namespace Nullscent.UI
         {
             if (_songList == null) return;
             _songList.SearchQuery = _searchText;
-            _songList.SelectedSetIndex = 0;
-            _songList.SelectedDifficultyIndex = 0;
             RebuildCarouselItems();
             ScrollToSelected();
+            SaveSessionState();
         }
 
         private void StartSelectedBeatmap()
@@ -565,6 +598,7 @@ namespace Nullscent.UI
             if (_pendingGameplay != null || _songList?.SelectedDifficulty is not BeatmapDifficulty difficulty)
                 return;
 
+            SaveSessionState();
             _loadError = null;
             _outgoingFade = 0f;
             _pendingGameplay = PreparedManiaMap.Load(difficulty.FilePath, _activeMods.ToArray());
@@ -621,7 +655,8 @@ namespace Nullscent.UI
         {
             try
             {
-                string? selectedDifficultyPath = _songList!.SelectedDifficulty?.FilePath;
+                string? selectedDifficultyPath = _songList!.SelectedDifficulty?.FilePath ?? _game.SongSelectState.SelectedDifficultyPath;
+                string? selectedDifficultyHash = _songList!.SelectedDifficulty?.Hash ?? _game.SongSelectState.SelectedDifficultyHash;
                 Console.WriteLine($"[SongSelectScreen] Rescanning {_settings.SongsDirectory}...");
 
                 var beatmapSets = await _game.LoadBeatmapIndex();
@@ -651,14 +686,17 @@ namespace Nullscent.UI
                     }
                 }
 
-                if (!selectedNew && selectedDifficultyPath != null)
+                if (!selectedNew)
                 {
-                    _songList.TrySelectDifficultyByPath(selectedDifficultyPath);
+                    bool restored = selectedDifficultyPath != null && _songList.TrySelectDifficultyByPath(selectedDifficultyPath);
+                    if (!restored && !string.IsNullOrEmpty(selectedDifficultyHash))
+                        _songList.TrySelectDifficultyByHash(selectedDifficultyHash);
                 }
 
                 _isScanning = false;
                 RebuildCarouselItems();
-                ScrollToSelected();
+                ScrollToSelected(snapSmooth: true);
+                SaveSessionState();
                 Console.WriteLine($"[SongSelectScreen] Rescan complete: {beatmapSets.Count} sets loaded");
             }
             catch (Exception ex)
@@ -1325,6 +1363,7 @@ namespace Nullscent.UI
         public void Cleanup()
         {
             Console.WriteLine("[SongSelectScreen] Cleanup");
+            SaveSessionState();
             _isDisposed = true;
             if (_pendingGameplay is { } load)
                 _ = load.ContinueWith(task => { _ = task.Exception; }, TaskContinuationOptions.OnlyOnFaulted);

@@ -58,9 +58,11 @@ namespace Nullscent.Skin
             if (viewportWidth <= 0 || viewportHeight <= 0)
                 throw new ArgumentOutOfRangeException(nameof(viewportWidth), "Viewport dimensions must be positive.");
 
-            float scale = Math.Min(viewportWidth / DesignWidth, viewportHeight / DesignHeight);
-            float offsetX = (viewportWidth - DesignWidth * scale) / 2f;
-            float offsetY = (viewportHeight - DesignHeight * scale) / 2f;
+            // Scale from the 768-high logical canvas (osu!stable 480 * 1.6) to fill viewport height.
+            // On 16:9 this yields LogicalWidth = 1365.333 (DesignWidth); on 4:3 it yields 1024 without
+            // vertical letterboxing, matching osu!stable and osu!lazer coordinate spaces.
+            float scale = viewportHeight / DesignHeight;
+            float logicalWidth = viewportWidth / scale;
             float playfieldScale = ClampScale(overrides.PlayfieldScale);
             float laneScale = ClampScale(overrides.LaneScale);
             float noteScale = ClampScale(overrides.NoteScale);
@@ -79,20 +81,31 @@ namespace Nullscent.Skin
             for (int i = 0; i < keyCount; i++) totalWidth += widths[i] + gaps[i];
             totalWidth = Math.Max(1f, totalWidth);
 
+            // Only shrink horizontally if the playfield itself would exceed the viewport width
+            // (e.g. ultra-narrow windows or wide high-keycount skins).
+            if (totalWidth > logicalWidth)
+            {
+                scale = viewportWidth / totalWidth;
+                logicalWidth = totalWidth;
+            }
+
+            float offsetX = (viewportWidth - logicalWidth * scale) / 2f;
+            float offsetY = (viewportHeight - DesignHeight * scale) / 2f;
+
             string placement = profile?.Placement ?? "center";
             float left;
             if (placement.Equals("legacy", StringComparison.OrdinalIgnoreCase))
             {
                 left = Math.Max(0, FiniteOr(profile?.ColumnStart ?? 136f * LegacyManiaSkinAdapter.StableScale, 136f * LegacyManiaSkinAdapter.StableScale));
                 // ColumnRight is a maximum usable right edge, measured inward from
-                // the design canvas edge. It constrains placement without changing
+                // the logical viewport edge. It constrains placement without changing
                 // lane geometry or using image dimensions as layout input.
-                float maximumRight = DesignWidth - Math.Max(0, FiniteOr(profile?.ColumnRight ?? 19f * LegacyManiaSkinAdapter.StableScale, 19f * LegacyManiaSkinAdapter.StableScale));
+                float maximumRight = logicalWidth - Math.Max(0, FiniteOr(profile?.ColumnRight ?? 19f * LegacyManiaSkinAdapter.StableScale, 19f * LegacyManiaSkinAdapter.StableScale));
                 left = Math.Min(left, Math.Max(0, maximumRight - totalWidth));
             }
             else if (placement.Equals("right", StringComparison.OrdinalIgnoreCase))
             {
-                left = DesignWidth - totalWidth;
+                left = logicalWidth - totalWidth;
             }
             else if (placement.Equals("left", StringComparison.OrdinalIgnoreCase))
             {
@@ -100,7 +113,7 @@ namespace Nullscent.Skin
             }
             else
             {
-                left = (DesignWidth - totalWidth) / 2f;
+                left = (logicalWidth - totalWidth) / 2f;
             }
 
             var lanes = new List<SkinRect>(keyCount);
@@ -150,7 +163,7 @@ namespace Nullscent.Skin
                 OffsetX = offsetX,
                 OffsetY = offsetY,
                 LogicalHeight = DesignHeight,
-                LogicalWidth = DesignWidth,
+                LogicalWidth = logicalWidth,
                 NoteScale = noteScale,
                 ReceptorScale = receptorScale
             };

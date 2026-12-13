@@ -141,7 +141,7 @@ namespace Nullscent.Rulesets.Mania.UI
 
             int screenWidth = _graphicsDevice.Viewport.Width;
             int screenHeight = _graphicsDevice.Viewport.Height;
-            float uiScale = Math.Clamp(screenHeight / 768f, 0.7f, 1.8f);
+            float uiScale = Math.Clamp(Math.Min(screenWidth / 1024f, screenHeight / 768f), 0.68f, 1.8f);
 
             _graphicsDevice.Clear(new Color(12, 12, 18));
 
@@ -191,10 +191,12 @@ namespace Nullscent.Rulesets.Mania.UI
 
             _fontRenderer.SetFontSize(Math.Max(14, (int)MathF.Round(18f * uiScale)));
             string modsLabel = _activeMods.Count > 0 ? $"  +{string.Join("", _activeMods.Select(m => m.Acronym))}" : "";
-            _fontRenderer.DrawTextCentered($"{_beatmap.Metadata.Title} - {_beatmap.Metadata.Artist}",
+            string titleLine = _fontRenderer.FitText($"{_beatmap.Metadata.Title} - {_beatmap.Metadata.Artist}", Math.Max(120, screenWidth - 60));
+            _fontRenderer.DrawTextCentered(titleLine,
                 screenWidth / 2, (int)MathF.Round(84f * uiScale) + headerOffsetY, WithAlpha(Color.White, headerP), 1.0f);
             _fontRenderer.SetFontSize(Math.Max(13, (int)MathF.Round(15f * uiScale)));
-            _fontRenderer.DrawTextCentered($"[{_beatmap.Metadata.Version}]  {_maniaBeatmap.KeyCount}K{modsLabel}",
+            string diffLine = _fontRenderer.FitText($"[{_beatmap.Metadata.Version}]  {_maniaBeatmap.KeyCount}K{modsLabel}", Math.Max(120, screenWidth - 60));
+            _fontRenderer.DrawTextCentered(diffLine,
                 screenWidth / 2, (int)MathF.Round(108f * uiScale) + headerOffsetY, WithAlpha(new Color(185, 185, 210), headerP), 1.0f);
 
             // Left/center block: Animated score, accuracy, max combo, and judgement counts

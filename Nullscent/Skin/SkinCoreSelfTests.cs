@@ -913,21 +913,45 @@ namespace Nullscent.Skin
             var lanes = new System.Collections.Generic.List<ManiaLaneDefinition>();
             for (int i = 0; i < 7; i++) lanes.Add(new ManiaLaneDefinition { Width = 48 + (i == 3 ? 14 : 0), GapAfter = i == 2 ? 8 : 2 });
             var profile = new ManiaKeymodeDefinition { KeyCount = 7, Placement = "center", Lanes = lanes, HitPosition = 640 };
-            foreach ((int width, int height) in new[] { (1920, 1080), (1366, 768), (1280, 800), (2560, 1440) })
+            foreach ((int width, int height) in new[] { (1920, 1080), (1366, 768), (1280, 800), (2560, 1440), (1024, 768), (800, 600) })
             {
                 ManiaLayoutResult down = ManiaLayoutEngine.Calculate(profile, 7, width, height, true,
                     new ManiaLayoutOverrides(NoteScale: 1.25f, ReceptorScale: 0.75f));
                 ManiaLayoutResult up = ManiaLayoutEngine.Calculate(profile, 7, width, height, false);
                 Assert(down.Lanes.Count == 7, "Layout must preserve arbitrary keycount data.");
                 Assert(down.Playfield.X >= 0 && down.Playfield.Right <= width + .1f, $"Playfield must fit {width}x{height}.");
+                AssertNear(down.OffsetY, 0f,
+                    $"4:3 and 16:9 viewports ({width}x{height}) should fill full vertical height without letterboxing.");
                 AssertNear(down.Lanes[0].Y, down.OffsetY,
-                    "Lane backgrounds and scroll bounds should begin at the centered logical canvas offset.");
-                AssertNear(down.Lanes[0].Bottom, down.OffsetY + ManiaLayoutEngine.DesignHeight * down.Scale,
-                    "The logical playfield height should remain consistent across aspect ratios.");
+                    "Lane backgrounds and scroll bounds should begin at the logical canvas top.");
+                AssertNear(down.Lanes[0].Bottom, height,
+                    $"Playfield height should span the full viewport height on {width}x{height}.");
                 AssertNear(down.ReceptorY + up.ReceptorY, height, "Upscroll and downscroll receptor positions should mirror around the viewport center.");
                 AssertNear(down.NoteScale, 1.25f, "Note height scale should travel through the layout snapshot.");
                 AssertNear(down.ReceptorScale, 0.75f, "Receptor height scale should remain independent.");
             }
+
+            // Verify 4:3 (800x600) maps to 1024x768 logical space (exact osu!stable 4:3) and legacy placement fits without clipping.
+            var legacy4k = new ManiaKeymodeDefinition
+            {
+                KeyCount = 4,
+                Placement = "legacy",
+                ColumnStart = 136f * LegacyManiaSkinAdapter.StableScale,
+                ColumnRight = 19f * LegacyManiaSkinAdapter.StableScale,
+                Lanes = new System.Collections.Generic.List<ManiaLaneDefinition>
+                {
+                    new() { Width = 60 }, new() { Width = 60 }, new() { Width = 60 }, new() { Width = 60 }
+                }
+            };
+            ManiaLayoutResult layout800 = ManiaLayoutEngine.Calculate(legacy4k, 4, 800, 600, true);
+            AssertNear(layout800.Scale, 600f / 768f, "800x600 should scale from height (600/768), not letterbox from 16:9 width.");
+            AssertNear(layout800.LogicalWidth, 1024f, "4:3 viewport should expose 1024 logical width (osu!stable 4:3 space).");
+            Assert(layout800.Playfield.X >= 0 && layout800.Playfield.Right <= 800f + 0.1f, "Legacy 4K playfield must fit inside 800x600.");
+
+            // Ultra-narrow window guard: shrinks horizontally only when playfield exceeds viewport width.
+            ManiaLayoutResult narrow = ManiaLayoutEngine.Calculate(profile, 7, 240, 600, true);
+            Assert(narrow.Playfield.X >= -0.1f && narrow.Playfield.Right <= 240f + 0.1f,
+                "Ultra-narrow viewport should shrink horizontally so lanes never clip off-screen.");
 
             var circles = new ManiaKeymodeDefinition
             {

@@ -46,6 +46,12 @@ namespace Nullscent.Core
             Check(taggedList.SelectedDifficulty?.FilePath == "b.osu", "search includes the difficulty name");
             var flashlight = Rulesets.Mania.UI.ManiaPlayfield.GetFlashlightOpening(100, 600);
             Check(flashlight == (300, 400), "Flashlight opening is narrow and centered independently of receptor direction");
+            foreach (int w in new[] { 800, 1024, 1280, 1920 })
+            {
+                var (importBtn, modsBtn, sortX, searchX) = SongSelectScreen.GetTopBarLayout(w, 0);
+                Check(importBtn.Right < modsBtn.X && modsBtn.Right < sortX && sortX < searchX && searchX < w - 80,
+                    $"SongSelect top bar elements do not overlap at width {w}");
+            }
 
             var list = new SongList();
             list.LoadBeatmapSets(new()

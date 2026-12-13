@@ -232,14 +232,23 @@ namespace Nullscent.Screens
             _inputManager.Update(gameTime.TotalGameTime.TotalMilliseconds);
         }
 
+        private float UiScale => Math.Clamp(Math.Min(_game.WindowWidth / 1280f, _game.WindowHeight / 720f), 0.65f, 1.0f);
+
         private Rectangle ButtonBounds(int index)
         {
+            float uiScale = UiScale;
             float progress = _buttonHoverProgress[index];
-            int padding = (int)(progress * 4);
-            int entranceOffset = (int)(200f * (1f - EaseOutCubic(_entranceProgress)));
-            int arcOffset = (int)(Math.Cos((index - 1) * 0.35f) * 45f);
-            return new Rectangle((int)(_game.WindowWidth * .72f) + entranceOffset + arcOffset - 160 - (int)(progress * 30) - padding,
-                _game.WindowHeight / 2 - 120 + index * 90 - padding, 320 + 2 * padding, 70 + 2 * padding);
+            int padding = (int)MathF.Round(progress * 4f * uiScale);
+            int entranceOffset = (int)MathF.Round(200f * uiScale * (1f - EaseOutCubic(_entranceProgress)));
+            int arcOffset = (int)MathF.Round((float)Math.Cos((index - 1) * 0.35f) * 45f * uiScale);
+            int btnW = (int)MathF.Round(320f * uiScale);
+            int btnH = (int)MathF.Round(70f * uiScale);
+            int rowStep = (int)MathF.Round(90f * uiScale);
+            int hoverShift = (int)MathF.Round(progress * 30f * uiScale);
+            int x = (int)MathF.Round(_game.WindowWidth * 0.72f) + entranceOffset + arcOffset - btnW / 2 - hoverShift - padding;
+            x = Math.Min(x, _game.WindowWidth - btnW - 2 * padding - 16);
+            int y = _game.WindowHeight / 2 - (int)MathF.Round(120f * uiScale) + index * rowStep - padding;
+            return new Rectangle(x, y, btnW + 2 * padding, btnH + 2 * padding);
         }
 
         public void Draw(GameTime gameTime)
@@ -263,24 +272,27 @@ namespace Nullscent.Screens
             float ease = EaseOutCubic(_entranceProgress);
             int leftOffset = (int)(-200f * (1f - ease));
 
+            float uiScale = UiScale;
             // LOGO CENTRAL (LADO IZQUIERDO)
-            Vector2 logoCenter = new Vector2(_game.WindowWidth * 0.28f + leftOffset, _game.WindowHeight / 2 - 20);
+            Vector2 logoCenter = new Vector2(_game.WindowWidth * 0.28f + leftOffset, _game.WindowHeight / 2 - (int)MathF.Round(20f * uiScale));
 
             // Cajas neón decorativas concéntricas en el logo
-            var ring1 = new Rectangle((int)logoCenter.X - 160, (int)logoCenter.Y - 160, 320, 320);
-            var ring2 = new Rectangle((int)logoCenter.X - 120, (int)logoCenter.Y - 120, 240, 240);
+            int ring1Half = (int)MathF.Round(160f * uiScale);
+            int ring2Half = (int)MathF.Round(120f * uiScale);
+            var ring1 = new Rectangle((int)logoCenter.X - ring1Half, (int)logoCenter.Y - ring1Half, ring1Half * 2, ring1Half * 2);
+            var ring2 = new Rectangle((int)logoCenter.X - ring2Half, (int)logoCenter.Y - ring2Half, ring2Half * 2, ring2Half * 2);
             
             _fontRenderer.DrawBoxBorder(ring1, Color.MediumVioletRed * 0.12f * pulse, 2);
             _fontRenderer.DrawBoxBorder(ring2, Color.DeepSkyBlue * 0.22f * (2.0f - pulse), 3);
 
             // Título principal con brillo neón
-            _fontRenderer.SetFontSize(80);
+            _fontRenderer.SetFontSize(Math.Max(42, (int)MathF.Round(80f * uiScale)));
             _fontRenderer.DrawTextCentered("NULLSCENT", logoCenter, Color.DeepSkyBlue * 0.15f, 1.0f); // Sombra de brillo
             _fontRenderer.DrawTextCentered("NULLSCENT", logoCenter - new Vector2(2, 2), Color.HotPink, pulse);
 
             // Subtítulo
-            _fontRenderer.SetFontSize(22);
-            _fontRenderer.DrawTextCentered("osu!mania Practice Client", logoCenter + new Vector2(0, 75), Color.Gray * 0.8f, 1.0f);
+            _fontRenderer.SetFontSize(Math.Max(14, (int)MathF.Round(22f * uiScale)));
+            _fontRenderer.DrawTextCentered("osu!mania Practice Client", logoCenter + new Vector2(0, 75f * uiScale), Color.Gray * 0.8f, 1.0f);
 
             // BOTONES EN ARCO (LADO DERECHO)
             for (int i = 0; i < _buttons.Count; i++)

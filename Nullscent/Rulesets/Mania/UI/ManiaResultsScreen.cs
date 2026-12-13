@@ -31,6 +31,7 @@ namespace Nullscent.Rulesets.Mania.UI
         private readonly Beatmap.Beatmap _beatmap;
         private readonly ManiaBeatmap _maniaBeatmap;
         private readonly List<ManiaMod> _activeMods;
+        private string? _scoreSaveNotice;
 
         private TrueTypeFontRenderer? _fontRenderer;
         private KeyboardState _previousKeyboardState;
@@ -66,6 +67,12 @@ namespace Nullscent.Rulesets.Mania.UI
             _fontRenderer = _game.FontRenderer;
             _previousKeyboardState = Keyboard.GetState();
 
+            if (_activeMods.Any(mod => mod is ManiaModAutoplay))
+            {
+                _scoreSaveNotice = "Autoplay · not saved to local records";
+                return;
+            }
+
             // Guardar puntuación localmente
             string modsText = "None";
             if (_activeMods != null && _activeMods.Count > 0)
@@ -84,14 +91,16 @@ namespace Nullscent.Rulesets.Mania.UI
                 Date = System.DateTime.Now
             };
 
-            LocalScoreManager.AddScore(_beatmap.FilePath, localScore, _beatmap.Hash);
+            if (!LocalScoreManager.AddScore(_beatmap.FilePath, localScore, _beatmap.Hash))
+                _scoreSaveNotice = "Unable to save this score locally";
         }
 
         public void Update(GameTime gameTime)
         {
             var currentKeyboardState = Keyboard.GetState();
 
-            if (IsKeyPressed(currentKeyboardState, Keys.Escape) || IsKeyPressed(currentKeyboardState, Keys.Enter))
+            if (IsKeyPressed(currentKeyboardState, Keys.Escape) || (IsKeyPressed(currentKeyboardState, Keys.Enter) &&
+                currentKeyboardState.IsKeyUp(Keys.LeftAlt) && currentKeyboardState.IsKeyUp(Keys.RightAlt)))
             {
                 ReturnToSongSelect();
             }
@@ -143,6 +152,13 @@ namespace Nullscent.Rulesets.Mania.UI
             //INSTRUCCIONES
             _fontRenderer.SetFontSize(16);
             _fontRenderer.DrawTextCentered("Enter/Esc: Return to Song Select  |  R: Retry", screenWidth / 2, screenHeight - 30, new Color(180, 180, 200), 1.0f);
+
+            if (_scoreSaveNotice != null)
+            {
+                _fontRenderer.SetFontSize(16);
+                _fontRenderer.DrawTextCentered(_scoreSaveNotice, _graphicsDevice.Viewport.Width / 2,
+                    _graphicsDevice.Viewport.Height - 65, Color.White);
+            }
 
             _spriteBatch.End();
         }

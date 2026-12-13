@@ -367,6 +367,15 @@ namespace Nullscent.Core
             Check(Math.Abs(t1 - 1012.0) < 0.05 && !drained[1].Pressed, "release at 1012 ms inside stall is not lost");
             Check(Math.Abs(t2 - 1020.0) < 0.05 && Math.Abs(t3 - 1030.0) < 0.05,
                 "multiple keys during stall retain distinct chronological timestamps instead of collapsing to 1040 ms");
+
+            // Skin VRAM budget accounting check
+            Check(Skin.SkinAssetResolver.CanAllocateWithinBudget(0, 1024, 1024, Skin.SkinAssetResolver.DefaultMaxVramBytes, out long texBytes)
+                  && texBytes == 4L * 1024 * 1024,
+                "1024x1024 RGBA texture accounts for 4 MiB within default 256 MiB budget");
+            Check(!Skin.SkinAssetResolver.CanAllocateWithinBudget(
+                      Skin.SkinAssetResolver.DefaultMaxVramBytes - 1024, 1024, 1024,
+                      Skin.SkinAssetResolver.DefaultMaxVramBytes, out _),
+                "skin texture upload exceeding global VRAM budget is rejected cleanly");
         }
 
         private static void TestScoreStorage()

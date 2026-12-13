@@ -24,20 +24,32 @@ namespace Nullscent.Skin
     // geometric/text fallback in the renderer is the internal Nullscent asset.
     public sealed class SkinAssetResolver : IDisposable
     {
+        public const long DefaultMaxVramBytes = 256L * 1024 * 1024; // 256 MiB per active skin
+
         private readonly GraphicsDevice graphics;
         private readonly string? root;
         private readonly Dictionary<string, ResolvedSkinAsset> cache = new(StringComparer.OrdinalIgnoreCase);
         private readonly Texture2D blank;
         private readonly bool preferHd;
+        private readonly long maxVramBytes;
+        public long UploadedVramBytes { get; private set; }
+        public long MaxVramBytes => maxVramBytes;
         public List<string> Warnings { get; } = new();
 
-        public SkinAssetResolver(GraphicsDevice graphics, string? directory, bool preferHd)
+        public SkinAssetResolver(GraphicsDevice graphics, string? directory, bool preferHd, long maxVramBytes = DefaultMaxVramBytes)
         {
             this.graphics = graphics;
             root = directory == null ? null : Path.GetFullPath(directory);
             this.preferHd = preferHd;
+            this.maxVramBytes = maxVramBytes > 0 ? maxVramBytes : DefaultMaxVramBytes;
             blank = new Texture2D(graphics, 1, 1);
             blank.SetData(new[] { Color.Transparent });
+        }
+
+        internal static bool CanAllocateWithinBudget(long currentBytes, int uploadWidth, int uploadHeight, long budgetBytes, out long textureBytes)
+        {
+            textureBytes = (long)Math.Max(0, uploadWidth) * Math.Max(0, uploadHeight) * 4L;
+            return textureBytes > 0 && currentBytes + textureBytes <= budgetBytes;
         }
 
         public ResolvedSkinAsset Resolve(string name)
@@ -95,6 +107,12 @@ namespace Nullscent.Skin
                             float resizeScale = Math.Min(1f, limit / (float)Math.Max(image.Width, image.Height));
                             int uploadWidth = Math.Max(1, (int)MathF.Round(image.Width * resizeScale));
                             int uploadHeight = Math.Max(1, (int)MathF.Round(image.Height * resizeScale));
+                            if (!CanAllocateWithinBudget(UploadedVramBytes, uploadWidth, uploadHeight, maxVramBytes, out long estimatedBytes))
+                            {
+                                Warnings.Add($"Skin VRAM budget ({maxVramBytes / (1024 * 1024)} MiB) exceeded while loading {name} ({uploadWidth}x{uploadHeight}); texture skipped.");
+                                Console.WriteLine($"[SkinAssetResolver] {name}: omitida por límite global de VRAM ({UploadedVramBytes / (1024 * 1024)}/{maxVramBytes / (1024 * 1024)} MiB).");
+                                break;
+                            }
                             byte[] pixels = uploadWidth == image.Width && uploadHeight == image.Height
                                 ? image.Data : ResizeBilinear(image.Data, image.Width, image.Height, uploadWidth, uploadHeight);
                             Texture2D? texture = null;
@@ -102,6 +120,7 @@ namespace Nullscent.Skin
                             {
                                 texture = new Texture2D(graphics, uploadWidth, uploadHeight, false, SurfaceFormat.Color);
                                 texture.SetData(pixels);
+                                UploadedVramBytes += estimatedBytes;
                                 if (pixels != image.Data)
                                     Console.WriteLine($"[SkinAssetResolver] {name}: textura {image.Width}x{image.Height} reducida a {uploadWidth}x{uploadHeight} para GPU.");
                                 result = new ResolvedSkinAsset
@@ -267,6 +286,7 @@ namespace Nullscent.Skin
         {
             foreach (var asset in cache.Values) asset.Texture?.Dispose();
             cache.Clear();
+            UploadedVramBytes = 0;
             blank.Dispose();
         }
     }

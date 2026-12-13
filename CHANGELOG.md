@@ -22,6 +22,7 @@
 - El selector conserva la posición al actualizar el índice, separa canciones distintas dentro de packs y elimina copias duplicadas.
 - Las importaciones en partida quedan en cola y el audio se prepara antes de iniciar el reloj de juego.
 - Ajustes al scroll con tempos extremos en Classic, a la máscara de Flashlight y al medidor de precisión, ahora hasta 3,0×.
+- Compatibilidad de escalado y layout en 800×600 y resoluciones 4:3 para el playfield (sin letterboxing vertical), skins legacy, menú principal, selector, HUD y resultados.
 
 ## [0.1.1-Alpha]
 

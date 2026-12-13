@@ -38,20 +38,22 @@ namespace Nullscent.Rulesets.Mania.UI
 
             _spriteBatch.Begin(SpriteSortMode.Deferred, BlendState.NonPremultiplied);
 
-            _fontRenderer.SetFontSize(24);
+            float hudScale = Math.Clamp(screenHeight / ManiaLayoutEngine.DesignHeight, 0.72f, 1.0f);
+            _fontRenderer.SetFontSize(Math.Max(16, (int)MathF.Round(24f * hudScale)));
             bool legacyHud = skinManager?.CurrentDefinition.UsesStableLegacyUnits == true;
             string scorePrefix = skinManager?.GetScorePrefix() ?? "score";
             float scoreOverlap = skinManager?.GetScoreOverlap() ?? 0;
-            int rightEdge = screenWidth - 20;
+            int rightEdge = screenWidth - (int)MathF.Round(20f * hudScale);
 
             if (_config.ShowScore)
             {
                 string scoreStr = scoreProcessor.Score.ToString("D8", CultureInfo.InvariantCulture);
-                bool drawn = skinManager != null && skinManager.DrawNumber(_spriteBatch, scoreStr, new Vector2(rightEdge, 30),
-                    scorePrefix, 0.75f, 1f, spacing: -scoreOverlap * 0.75f, rightAligned: true);
+                float scoreNumScale = 0.75f * hudScale;
+                bool drawn = skinManager != null && skinManager.DrawNumber(_spriteBatch, scoreStr, new Vector2(rightEdge, 30f * hudScale),
+                    scorePrefix, scoreNumScale, 1f, spacing: -scoreOverlap * scoreNumScale, rightAligned: true);
                 if (!drawn)
                 {
-                    _fontRenderer.DrawTextRight(legacyHud ? scoreStr : $"Score: {scoreProcessor.Score:N0}", rightEdge, 20, Color.White, 1.0f);
+                    _fontRenderer.DrawTextRight(legacyHud ? scoreStr : $"Score: {scoreProcessor.Score:N0}", rightEdge, (int)MathF.Round(20f * hudScale), Color.White, 1.0f);
                 }
             }
 
@@ -59,30 +61,32 @@ namespace Nullscent.Rulesets.Mania.UI
             {
                 string accStr = scoreProcessor.AccuracyPercent.ToString("F2", CultureInfo.InvariantCulture) + "%";
                 bool useTextPercent = skinManager != null && !skinManager.HasGlyph(scorePrefix, '%');
-                _fontRenderer.SetFontSize(16);
+                _fontRenderer.SetFontSize(Math.Max(12, (int)MathF.Round(16f * hudScale)));
                 float percentWidth = useTextPercent ? _fontRenderer.MeasureText("%").X : 0;
+                float accNumScale = 0.6f * hudScale;
                 bool drawn = skinManager != null && skinManager.DrawNumber(_spriteBatch, useTextPercent ? accStr[..^1] : accStr,
-                    new Vector2(rightEdge - percentWidth, 60), scorePrefix, 0.6f, 1f,
-                    spacing: -scoreOverlap * 0.6f, rightAligned: true);
+                    new Vector2(rightEdge - percentWidth, 60f * hudScale), scorePrefix, accNumScale, 1f,
+                    spacing: -scoreOverlap * accNumScale, rightAligned: true);
                 if (drawn && useTextPercent)
-                    _fontRenderer.DrawTextRight("%", rightEdge, 52, Color.White);
+                    _fontRenderer.DrawTextRight("%", rightEdge, (int)MathF.Round(52f * hudScale), Color.White);
                 if (!drawn)
                 {
-                    _fontRenderer.DrawTextRight(legacyHud ? accStr : $"Accuracy: {accStr}", rightEdge, 50,
+                    _fontRenderer.DrawTextRight(legacyHud ? accStr : $"Accuracy: {accStr}", rightEdge, (int)MathF.Round(50f * hudScale),
                         legacyHud ? Color.White : Color.Cyan);
                 }
             }
 
             if (_config.ShowCombo && !legacyHud)
             {
-                _fontRenderer.SetFontSize(24);
-                bool drawn = skinManager != null && skinManager.DrawNumber(_spriteBatch, combo.TextWithSuffix, new Vector2(rightEdge, 90),
-                    scorePrefix, 0.6f, 1f, spacing: -scoreOverlap * 0.6f, rightAligned: true, verticalStretch: combo.Stretch);
+                _fontRenderer.SetFontSize(Math.Max(16, (int)MathF.Round(24f * hudScale)));
+                float comboNumScale = 0.6f * hudScale;
+                bool drawn = skinManager != null && skinManager.DrawNumber(_spriteBatch, combo.TextWithSuffix, new Vector2(rightEdge, 90f * hudScale),
+                    scorePrefix, comboNumScale, 1f, spacing: -scoreOverlap * comboNumScale, rightAligned: true, verticalStretch: combo.Stretch);
                 if (!drawn)
                 {
                     string text = "Combo: " + combo.TextWithSuffix;
                     Vector2 size = _fontRenderer.MeasureText(text);
-                    _fontRenderer.DrawTextCentered(text, new Vector2(rightEdge - size.X / 2f, 80 + size.Y / 2f),
+                    _fontRenderer.DrawTextCentered(text, new Vector2(rightEdge - size.X / 2f, 80f * hudScale + size.Y / 2f),
                         Color.Yellow, new Vector2(1f, combo.Stretch));
                 }
             }

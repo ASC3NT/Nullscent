@@ -6,7 +6,6 @@ using Nullscent.Rulesets.Mania.Judgements;
 using Nullscent.UI;
 using Nullscent.Skin;
 using System;
-using System.Collections.Generic;
 
 namespace Nullscent.Rulesets.Mania.UI
 {
@@ -16,7 +15,6 @@ namespace Nullscent.Rulesets.Mania.UI
     /// </summary> 
     public class JudgementDisplayManager : IDisposable
     {
-        private readonly GraphicsDevice _graphicsDevice;
         private readonly SpriteBatch _spriteBatch;
         private readonly TrueTypeFontRenderer? _fontRenderer;
 
@@ -24,12 +22,6 @@ namespace Nullscent.Rulesets.Mania.UI
         private readonly QueuedJudgement _activeJudgement = new();
         private bool _hasActiveJudgement;
         private readonly object _lock = new(); // Objeto para control de concurrencia
-        private int _currentCombo;
-        private int _comboBreakValue;
-        private double _comboBreakTime = double.NegativeInfinity;
-        private int _cachedComboValue = -1;
-        private string _cachedComboString = "";
-        private double _lastJudgementTime;
 
         // Posición en pantalla (generalmente el centro del playfield)
         public Vector2 Position { get; set; }
@@ -47,9 +39,8 @@ namespace Nullscent.Rulesets.Mania.UI
         // =========================================================
         public event Action<HitResult, double, double>? JudgementOccurred;
 
-        public JudgementDisplayManager(GraphicsDevice graphicsDevice, SpriteBatch spriteBatch, TrueTypeFontRenderer? fontRenderer)
+        public JudgementDisplayManager(SpriteBatch spriteBatch, TrueTypeFontRenderer? fontRenderer)
         {
-            _graphicsDevice = graphicsDevice;
             _spriteBatch = spriteBatch;
             _fontRenderer = fontRenderer;
         }
@@ -57,21 +48,11 @@ namespace Nullscent.Rulesets.Mania.UI
         /// <summary>
         /// Encola un nuevo juicio para ser mostrado en pantalla y notifica a los suscriptores.
         /// </summary>
-        public void EnqueueJudgement(HitResult result, int column, double offsetMs, int combo, double time)
+        public void EnqueueJudgement(HitResult result, double offsetMs, double time)
         {
             lock (_lock)
             {
-                _currentCombo = combo;
-                if (combo == 0 && _activeJudgement.Combo > 0)
-                {
-                    _comboBreakValue = _activeJudgement.Combo;
-                    _comboBreakTime = time;
-                }
-                _lastJudgementTime = time;
                 _activeJudgement.Result = result;
-                _activeJudgement.Column = column;
-                _activeJudgement.Offset = offsetMs;
-                _activeJudgement.Combo = combo;
                 _activeJudgement.Time = time;
                 _hasActiveJudgement = true;
             }
@@ -91,9 +72,8 @@ namespace Nullscent.Rulesets.Mania.UI
             }
         }
 
-        public void Draw(double currentTime, SkinManager? skinManager, Color? holdComboColour = null)
+        internal void Draw(double currentTime, SkinManager? skinManager, ComboCounterPresentation combo, Color? holdComboColour)
         {
-            bool reducedEffects = Core.SettingsService.Instance.UseReducedGameplayEffects;
             bool legacyHud = skinManager?.CurrentDefinition.UsesStableLegacyUnits == true;
             // Dibujar el juicio activo
             lock (_lock)
@@ -164,16 +144,15 @@ namespace Nullscent.Rulesets.Mania.UI
             }
 
             // osu! shows the previous combo briefly when it breaks.
-            double breakAge = currentTime - _comboBreakTime;
-            if (!reducedEffects && _comboBreakValue > 0 && breakAge >= 0 && breakAge < 200)
+            if (combo.BreakProgress < 1f)
             {
-                float progress = (float)(breakAge / 200d);
+                float progress = combo.BreakProgress;
                 float breakAlpha = 0.8f * (1f - progress);
                 float breakScale = (1f + 3f * progress) * (skinManager?.GetLegacyHudScale(LayoutScale) ?? LayoutScale);
                 var configuredBreakColour = skinManager?.GetColourBreak(KeyCount);
                 Color breakColour = configuredBreakColour is { } custom
                     ? new Color(custom.R, custom.G, custom.B, custom.A) : Color.Red;
-                string breakText = _comboBreakValue.ToString();
+                string breakText = combo.BreakText;
 
                 _spriteBatch.End();
                 _spriteBatch.Begin(SpriteSortMode.Deferred, BlendState.Additive);
@@ -191,47 +170,22 @@ namespace Nullscent.Rulesets.Mania.UI
             }
 
             // The skin's hold colour applies while a long note is being held.
-            if (_currentCombo > 0)
+            if (combo.Displayed > 0)
             {
-                double timeSinceLastHit = currentTime - _lastJudgementTime;
-                float comboAlpha = 1.0f;
-                float comboScale = 1.0f;
-
-                // Animación de rebote de escala en combo
-                if (!reducedEffects && !legacyHud && timeSinceLastHit is >= 0 and < 100)
-                {
-                    float t = (float)(timeSinceLastHit / 100.0);
-                    comboScale = MathHelper.Lerp(1.3f, 1.0f, t);
-                }
-
-                // Desvanecer combo suave tras 1 segundo de inactividad
-                if (!legacyHud && timeSinceLastHit > 1000)
-                {
-                    float t = (float)((timeSinceLastHit - 1000.0) / 1000.0);
-                    comboAlpha = MathHelper.Lerp(1.0f, 0.0f, Math.Clamp(t, 0.0f, 1.0f));
-                }
+                float comboAlpha = legacyHud ? 1f : 1f - (float)Math.Clamp((combo.InactiveMs - 1000) / 1000, 0, 1);
 
                 if (comboAlpha > 0f)
                 {
-                    if (_cachedComboValue != _currentCombo)
-                    {
-                        _cachedComboValue = _currentCombo;
-                        _cachedComboString = _currentCombo.ToString();
-                    }
-
-                    float drawScale = comboScale * (skinManager?.GetLegacyHudScale(LayoutScale) ?? LayoutScale);
-                    float verticalStretch = legacyHud && !reducedEffects
-                        ? 1 + 0.4f * MathF.Pow(1 - Math.Clamp((float)(timeSinceLastHit / 300), 0, 1), 2)
-                        : 1f;
-                    bool drawn = skinManager != null && skinManager.DrawNumber(_spriteBatch, _cachedComboString,
+                    float drawScale = skinManager?.GetLegacyHudScale(LayoutScale) ?? LayoutScale;
+                    bool drawn = skinManager != null && skinManager.DrawNumber(_spriteBatch, combo.Text,
                         ComboPosition, skinManager.GetComboPrefix(), drawScale, comboAlpha,
                         spacing: -skinManager.GetComboOverlap() * drawScale, tint: holdComboColour ?? Color.White,
-                        verticalStretch: verticalStretch);
+                        verticalStretch: combo.Stretch);
                     if (!drawn && _fontRenderer != null)
                     {
                         _fontRenderer.SetFontSize(36);
-                        _fontRenderer.DrawTextCentered(_cachedComboString, (int)ComboPosition.X, (int)ComboPosition.Y,
-                            (holdComboColour ?? Color.White) * comboAlpha, comboScale);
+                        _fontRenderer.DrawTextCentered(combo.Text, ComboPosition,
+                            (holdComboColour ?? Color.White) * comboAlpha, new Vector2(1f, combo.Stretch));
                     }
                 }
             }
@@ -296,9 +250,6 @@ namespace Nullscent.Rulesets.Mania.UI
         private class QueuedJudgement
         {
             public HitResult Result { get; set; }
-            public int Column { get; set; }
-            public double Offset { get; set; }
-            public int Combo { get; set; }
             public double Time { get; set; }
         }
     }

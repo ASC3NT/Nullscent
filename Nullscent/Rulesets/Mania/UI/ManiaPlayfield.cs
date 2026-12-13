@@ -74,6 +74,7 @@ namespace Nullscent.Rulesets.Mania.UI
 
         // Propiedad expuesta para acceder al gestor de juicios desde el exterior
         public JudgementDisplayManager? JudgementDisplayManager => _judgementDisplayManager;
+        internal ComboCounterPresentation ComboCounter { get; } = new();
         internal Rectangle? StageBounds => _layoutResult is { } layout
             ? new Rectangle(_stageX, (int)MathF.Round(layout.OffsetY), _stageWidth,
                 (int)MathF.Round(ManiaLayoutEngine.DesignHeight * layout.Scale))
@@ -170,7 +171,7 @@ namespace Nullscent.Rulesets.Mania.UI
             }
 
             // Crear el gestor central de juicios
-            _judgementDisplayManager = new JudgementDisplayManager(_graphicsDevice, _spriteBatch, _fontRenderer);
+            _judgementDisplayManager = new JudgementDisplayManager(_spriteBatch, _fontRenderer);
             _judgementDisplayManager.KeyCount = _columnCount;
 
             // Calcular layout con anchos y espaciados de la skin
@@ -276,7 +277,6 @@ namespace Nullscent.Rulesets.Mania.UI
         {
             if (scoreProcessor.UsesScoreV1)
                 AdvanceClassicLogicTo(currentTime, scoreProcessor);
-            _currentCombo = scoreProcessor.Combo;
             int currentWidth = viewportWidth ?? _graphicsDevice.Viewport.Width;
             int currentHeight = viewportHeight ?? _graphicsDevice.Viewport.Height;
 
@@ -303,6 +303,8 @@ namespace Nullscent.Rulesets.Mania.UI
             }
 
             // Actualizar el visualizador de juicios
+            _currentCombo = scoreProcessor.Combo;
+            ComboCounter.Update(_currentCombo, currentTime / playbackRate, Core.SettingsService.Instance.UseReducedGameplayEffects);
             _judgementDisplayManager?.Update(currentTime);
         }
 
@@ -400,7 +402,7 @@ namespace Nullscent.Rulesets.Mania.UI
 
             // Dibujar el gestor de juicios por encima de la pista
             Color? holdComboColour = GetHoldComboColour();
-            _judgementDisplayManager?.Draw(currentTime, _skinManager, holdComboColour);
+            _judgementDisplayManager?.Draw(currentTime, _skinManager, ComboCounter, holdComboColour);
 
             // osu! places column hit explosions and active LN lighting in the
             // top-level container after the judgement layer.
@@ -833,7 +835,7 @@ namespace Nullscent.Rulesets.Mania.UI
                     {
                         if (drawable.Result.HasValue && drawable.Result.Value == HitResult.Miss)
                         {
-                            _judgementDisplayManager?.EnqueueJudgement(drawable.Result.Value, _index, 0, scoreProcessor.Combo, currentTime);
+                            _judgementDisplayManager?.EnqueueJudgement(drawable.Result.Value, 0, currentTime);
                         }
 
                         OnHitObjectJudged(drawable, currentTime, scoreProcessor);
@@ -893,7 +895,7 @@ namespace Nullscent.Rulesets.Mania.UI
                         AddExplosion(ln.TailResult, eventTime);
 
                     double tailOffset = ln.TailReleaseTime - ln.EndTime;
-                    _judgementDisplayManager?.EnqueueJudgement(ln.TailResult, _index, tailOffset, scoreProcessor.Combo, eventTime);
+                    _judgementDisplayManager?.EnqueueJudgement(ln.TailResult, tailOffset, eventTime);
                     drawableLN.IsTailApplied = true;
                 }
                 return;
@@ -907,7 +909,7 @@ namespace Nullscent.Rulesets.Mania.UI
                     AddExplosion(ln.HeadResult, eventTime);
 
                 double headOffset = ln.HeadHitTime - ln.StartTime;
-                _judgementDisplayManager?.EnqueueJudgement(ln.HeadResult, _index, headOffset, scoreProcessor.Combo, eventTime);
+                _judgementDisplayManager?.EnqueueJudgement(ln.HeadResult, headOffset, eventTime);
                 drawableLN.IsHeadApplied = true;
             }
 
@@ -918,7 +920,7 @@ namespace Nullscent.Rulesets.Mania.UI
                     AddExplosion(ln.TailResult, eventTime);
 
                 double tailOffset = ln.TailReleaseTime - ln.EndTime;
-                _judgementDisplayManager?.EnqueueJudgement(ln.TailResult, _index, tailOffset, scoreProcessor.Combo, eventTime);
+                _judgementDisplayManager?.EnqueueJudgement(ln.TailResult, tailOffset, eventTime);
                 drawableLN.IsTailApplied = true;
             }
         }
@@ -959,7 +961,7 @@ namespace Nullscent.Rulesets.Mania.UI
                     if (drawable.HasResult)
                     {
                         if (drawable.Result.HasValue && drawable.Result.Value == HitResult.Miss)
-                            _judgementDisplayManager?.EnqueueJudgement(drawable.Result.Value, _index, 0, scoreProcessor.Combo, eventTime);
+                            _judgementDisplayManager?.EnqueueJudgement(drawable.Result.Value, 0, eventTime);
                         OnHitObjectJudged(drawable, eventTime, scoreProcessor);
                         _drawableHitObjects.RemoveAt(i);
                         drawable.Dispose();
@@ -1129,7 +1131,7 @@ namespace Nullscent.Rulesets.Mania.UI
                     {
                         if (candidate.Result.HasValue)
                         {
-                            _judgementDisplayManager?.EnqueueJudgement(candidate.Result.Value, _index, offset, scoreProcessor.Combo, currentTime);
+                            _judgementDisplayManager?.EnqueueJudgement(candidate.Result.Value, offset, currentTime);
                         }
 
                         OnHitObjectJudged(candidate, currentTime, scoreProcessor);

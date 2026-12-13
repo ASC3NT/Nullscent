@@ -16,7 +16,8 @@ namespace Nullscent.Beatmap
             CheckTempoAndEffectMerging();
             CheckDominantTempo();
             CheckParsedProjectionAndPreference();
-            Console.WriteLine("[ScrollTests] 3 deterministic BPM/SV checks passed.");
+            CheckPlaybackRateScrollConsistency();
+            Console.WriteLine("[ScrollTests] 4 deterministic BPM/SV checks passed.");
         }
 
         private static void CheckTempoAndEffectMerging()
@@ -115,6 +116,24 @@ namespace Nullscent.Beatmap
             }
         }
 
+        private static void CheckPlaybackRateScrollConsistency()
+        {
+            var note = new LongNote(3000, 3600, 0);
+            var probe = new ProjectionProbe(note);
+            const double scrollSpeed = 28;
+            const double realTimeBeforeHit = 400;
+
+            foreach (bool down in new[] { true, false })
+            {
+                int receptor = down ? 600 : 120;
+                int nmY = probe.ProjectAtRate(3000, 3000 - realTimeBeforeHit * 1.0, scrollSpeed, receptor, down, 1.0);
+                int dtY = probe.ProjectAtRate(3000, 3000 - realTimeBeforeHit * 1.5, scrollSpeed, receptor, down, 1.5);
+                int htY = probe.ProjectAtRate(3000, 3000 - realTimeBeforeHit * 0.75, scrollSpeed, receptor, down, 0.75);
+                Near(nmY, dtY, $"DT visual scroll position matches NM ({(down ? "down" : "up")})");
+                Near(nmY, htY, $"HT visual scroll position matches NM ({(down ? "down" : "up")})");
+            }
+        }
+
         private static TimingPoint Red(double time, double length) => new() { Offset = time, BeatLength = length, Uninherited = true };
         private static TimingPoint Green(double time, double length) => new() { Offset = time, BeatLength = length };
 
@@ -130,8 +149,16 @@ namespace Nullscent.Beatmap
 
             public int Project(double noteTime, double now, int receptor, bool down)
             {
+                PlaybackRate = 1.0;
                 Update(now, 25, 0.8f, down, 720, receptor);
                 return CalculateYPosition(noteTime, now, 25, receptor, down, 720);
+            }
+
+            public int ProjectAtRate(double noteTime, double now, double scrollSpeed, int receptor, bool down, double rate)
+            {
+                PlaybackRate = rate;
+                Update(now, scrollSpeed, 0.8f, down, 720, receptor);
+                return CalculateYPosition(noteTime, now, scrollSpeed, receptor, down, 720);
             }
         }
     }

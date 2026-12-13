@@ -267,7 +267,7 @@ namespace Nullscent.Rulesets.Mania.UI
         private void OnSkinChanged(long version) => _layoutDirty = true;
 
         public void Update(double currentTime, ManiaScoreProcessor scoreProcessor, double scrollSpeed, float? receptorPosition, bool downScroll,
-            float noteHeightScale = 1f, float receptorHeightScale = 1f, int? viewportWidth = null, int? viewportHeight = null)
+            float noteHeightScale = 1f, float receptorHeightScale = 1f, int? viewportWidth = null, int? viewportHeight = null, double playbackRate = 1.0)
         {
             _currentCombo = scoreProcessor.Combo;
             int currentWidth = viewportWidth ?? _graphicsDevice.Viewport.Width;
@@ -292,7 +292,7 @@ namespace Nullscent.Rulesets.Mania.UI
             {
                 int scrollTop = (int)MathF.Round(_layoutResult?.OffsetY ?? 0);
                 int scrollBottom = (int)MathF.Round((_layoutResult?.OffsetY ?? 0) + ManiaLayoutEngine.DesignHeight * (_layoutResult?.Scale ?? 1f));
-                column.Update(currentTime, scoreProcessor, scrollSpeed, effectiveReceptorRatio, downScroll, ReceptorY, scrollTop, scrollBottom);
+                column.Update(currentTime, scoreProcessor, scrollSpeed, effectiveReceptorRatio, downScroll, ReceptorY, scrollTop, scrollBottom, playbackRate);
             }
 
             // Actualizar el visualizador de juicios
@@ -316,7 +316,7 @@ namespace Nullscent.Rulesets.Mania.UI
         }
 
         public void Draw(double currentTime, double scrollSpeed, float? receptorPosition, bool downScroll,
-            float noteHeightScale = 1f, float receptorHeightScale = 1f)
+            float noteHeightScale = 1f, float receptorHeightScale = 1f, double playbackRate = 1.0)
         {
             if (_whitePixel == null || _radialGlow == null || _linearGradient == null) return;
 
@@ -339,7 +339,7 @@ namespace Nullscent.Rulesets.Mania.UI
             foreach (var column in _columns)
             {
                 column.Draw(_spriteBatch, _whitePixel, currentTime, scrollSpeed, downScroll, ReceptorY, ReceptorSpriteY,
-                    _layoutResult?.Scale ?? 1f, (int)MathF.Round(_layoutResult?.OffsetY ?? 0));
+                    _layoutResult?.Scale ?? 1f, (int)MathF.Round(_layoutResult?.OffsetY ?? 0), playbackRate);
             }
 
             DrawStageBottom(downScroll, currentTime);
@@ -717,10 +717,9 @@ namespace Nullscent.Rulesets.Mania.UI
         }
 
         public void Update(double currentTime, ManiaScoreProcessor scoreProcessor, double scrollSpeed, float receptorPosition,
-            bool downScroll, int receptorY, int scrollTop, int scrollBottom)
+            bool downScroll, int receptorY, int scrollTop, int scrollBottom, double playbackRate = 1.0)
         {
-            double scrollTime = 2000.0 - (scrollSpeed - 1.0) * 45.0;
-            scrollTime = Math.Clamp(scrollTime, 150.0, 2000.0);
+            double scrollTime = DrawableManiaHitObject.CalculateScrollTime(scrollSpeed, playbackRate);
             _isHolding = false;
 
             for (int i = 0; i < _drawableHitObjects.Count; i++)
@@ -732,6 +731,7 @@ namespace Nullscent.Rulesets.Mania.UI
                     break;
                 }
 
+                drawable.PlaybackRate = playbackRate;
                 drawable.CurrentCombo = scoreProcessor.Combo;
 
                 // Manejo especial para el estado de presión de las notas largas (LN)
@@ -1095,7 +1095,7 @@ namespace Nullscent.Rulesets.Mania.UI
         }
 
         public void Draw(SpriteBatch spriteBatch, Texture2D pixel, double currentTime, double scrollSpeed,
-            bool downScroll, int receptorY, int receptorSpriteY, float layoutScale, int layoutOffsetY)
+            bool downScroll, int receptorY, int receptorSpriteY, float layoutScale, int layoutOffsetY, double playbackRate = 1.0)
         {
 
             // StageLight is part of the column background, below notes and keys.
@@ -1145,8 +1145,7 @@ namespace Nullscent.Rulesets.Mania.UI
             // Local function to draw Notes
             void DrawNotes()
             {
-                double scrollTime = 2000.0 - (scrollSpeed - 1.0) * 45.0;
-                scrollTime = Math.Clamp(scrollTime, 150.0, 2000.0);
+                double scrollTime = DrawableManiaHitObject.CalculateScrollTime(scrollSpeed, playbackRate);
                 int maxIndex = 0;
                 for (int i = 0; i < _drawableHitObjects.Count; i++)
                 {
@@ -1166,6 +1165,7 @@ namespace Nullscent.Rulesets.Mania.UI
                     {
                         continue;
                     }
+                    drawable.PlaybackRate = playbackRate;
                     drawable.Draw(spriteBatch, pixel, _skinManager, _totalColumnCount, _index, _x, currentTime, scrollSpeed,
                         receptorY, downScroll, _screenHeight, _width, LayoutScale, NoteHeightScale);
                 }

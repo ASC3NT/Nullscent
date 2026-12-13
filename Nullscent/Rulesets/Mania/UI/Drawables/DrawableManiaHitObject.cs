@@ -23,6 +23,14 @@ namespace Nullscent.Rulesets.Mania.UI.Drawables
         public HitResult? Result { get; protected set; }
         public bool HasResult => Result.HasValue;
         public Nullscent.Beatmap.Beatmap? Beatmap { get; set; }
+        public double PlaybackRate { get; set; } = 1.0;
+
+        internal static double CalculateScrollTime(double scrollSpeedSetting, double playbackRate = 1.0)
+        {
+            double baseScrollTime = Math.Clamp(2000.0 - (scrollSpeedSetting - 1.0) * 45.0, 150.0, 2000.0);
+            double safeRate = double.IsFinite(playbackRate) && playbackRate > 0 ? playbackRate : 1.0;
+            return baseScrollTime * safeRate;
+        }
         public bool IsHiddenActive { get; set; }
         public int CurrentCombo { get; set; }
 
@@ -48,8 +56,7 @@ namespace Nullscent.Rulesets.Mania.UI.Drawables
         {
             ScrollTop = scrollTop;
             ScrollBottom = scrollBottom ?? screenHeight;
-            double scrollTime = 2000.0 - (scrollSpeedSetting - 1.0) * 45.0;
-            scrollTime = Math.Clamp(scrollTime, 150.0, 2000.0);
+            double scrollTime = CalculateScrollTime(scrollSpeedSetting, PlaybackRate);
 
             TimePreempt = scrollTime;
             TimeFadeIn = Math.Min(200.0, scrollTime * 0.2);
@@ -163,8 +170,7 @@ namespace Nullscent.Rulesets.Mania.UI.Drawables
         /// </summary>
         protected int CalculateYPosition(double objectTime, double currentTime, double scrollSpeedSetting, int receptorY, bool downScroll, int screenHeight)
         {
-            double scrollTime = 2000.0 - (scrollSpeedSetting - 1.0) * 45.0;
-            scrollTime = Math.Clamp(scrollTime, 150.0, 2000.0);
+            double scrollTime = CalculateScrollTime(scrollSpeedSetting, PlaybackRate);
 
             double timeDiff;
             if (Beatmap != null)

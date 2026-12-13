@@ -25,6 +25,13 @@ namespace Nullscent.Config
         Lazer
     }
 
+    public enum WindowDisplayMode
+    {
+        Windowed,
+        Borderless,
+        ExclusiveFullscreen
+    }
+
     /// <summary>
     /// Configuración global del juego.
     /// Almacena preferencias del usuario, rutas, ajustes de audio/video/gameplay.
@@ -157,9 +164,18 @@ namespace Nullscent.Config
         public int WindowHeight { get; set; } = 720;
 
         /// <summary>
-        /// Indica si la ventana está en modo fullscreen.
+        /// Indica si la ventana está en modo fullscreen (campo legado sincronizado con DisplayMode).
         /// </summary>
         public bool Fullscreen { get; set; } = false;
+
+        /// <summary>
+        /// Modo de pantalla explícito: Windowed, Borderless (DWM) o ExclusiveFullscreen (DXGI hardware flip, menor latencia).
+        /// </summary>
+        public WindowDisplayMode? DisplayMode { get; set; }
+
+        [System.Text.Json.Serialization.JsonIgnore]
+        public WindowDisplayMode EffectiveDisplayMode =>
+            DisplayMode ?? (Fullscreen ? WindowDisplayMode.ExclusiveFullscreen : WindowDisplayMode.Windowed);
 
         /// <summary>
         /// Indica si VSync está habilitado.
@@ -449,6 +465,7 @@ namespace Nullscent.Config
             WindowWidth = defaults.WindowWidth;
             WindowHeight = defaults.WindowHeight;
             Fullscreen = defaults.Fullscreen;
+            DisplayMode = defaults.DisplayMode;
             VSync = defaults.VSync;
             ScaleScrollSpeedWithBPM = defaults.ScaleScrollSpeedWithBPM;
             FPSLimit = defaults.FPSLimit;

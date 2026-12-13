@@ -289,11 +289,21 @@ namespace Nullscent.Screens
             // --- CATEGORÍA: SYSTEM ---
             _settingItems.Add(OverlaySettingItem.CreateHeader("SYSTEM"));
 
-            _settingItems.Add(OverlaySettingItem.CreateToggle(
-                "Fullscreen",
-                () => _settings.Fullscreen ? "ON" : "OFF",
-                () => {
-                    _game.ApplyResolution(_settings.WindowWidth, _settings.WindowHeight, !_settings.Fullscreen);
+            var displayModes = new[]
+            {
+                WindowDisplayMode.Windowed,
+                WindowDisplayMode.Borderless,
+                WindowDisplayMode.ExclusiveFullscreen
+            };
+            _settingItems.Add(OverlaySettingItem.CreateSelector(
+                "Display Mode",
+                new[] { "Windowed", "Borderless", "Fullscreen (Exclusive)" },
+                () => Array.IndexOf(displayModes, _settings.EffectiveDisplayMode) is int idx and >= 0 ? idx : 0,
+                (index) => {
+                    if (index >= 0 && index < displayModes.Length)
+                    {
+                        _game.ApplyDisplayMode(_settings.WindowWidth, _settings.WindowHeight, displayModes[index]);
+                    }
                 }
             ));
 
@@ -334,7 +344,7 @@ namespace Nullscent.Screens
                     if (index >= 0 && index < predefined.Length)
                     {
                         var res = predefined[index];
-                        _game.ApplyResolution(res.Width, res.Height, _settings.Fullscreen);
+                        _game.ApplyDisplayMode(res.Width, res.Height, _settings.EffectiveDisplayMode);
                     }
                 }
             ));

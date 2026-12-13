@@ -124,6 +124,7 @@ namespace Nullscent.Core
 
             TestSkinPathResolution();
             TestGameplayRulesets();
+            TestScoreV1Fidelity();
             TestGameplaySkipRules();
             TestGameplayClockInterpolation();
             TestRawKeyboardInputAndFrameStall();
@@ -184,13 +185,22 @@ namespace Nullscent.Core
             Check(lazerOd10Hr.WindowFor(Rulesets.Mania.Judgements.HitResult.Perfect) < lazerOd10.WindowFor(Rulesets.Mania.Judgements.HitResult.Perfect),
                 "HR tightens windows even on OD10 charts");
 
-            // LN behavior: Stable drops immediately on early release; Lazer caps recovered tail to Meh
+            // LN behavior: both Stable ScoreV1 and Lazer break hold on early body release and cap recovered release to Meh
             var stableLn = new LongNote(1000, 1500, 0, 8);
             var stableWin = new Rulesets.Mania.Judgements.ManiaHitWindows(8, true, ManiaGameplayRuleset.Stable);
             Check(stableLn.TryJudgeHead(1000, stableWin), "Stable LN head hit");
             stableLn.UpdateHold(1200, isKeyHeld: false, ManiaGameplayRuleset.Stable);
-            Check(stableLn.TailJudged && stableLn.TailResult == Rulesets.Mania.Judgements.HitResult.Miss,
-                "Stable early LN release immediately misses tail");
+            Check(!stableLn.TailJudged && stableLn.IsBroken,
+                "Stable early LN release breaks hold without immediately ending LN");
+            stableLn.TryJudgeTail(1500, stableWin);
+            Check(stableLn.TailJudged && stableLn.TailResult == Rulesets.Mania.Judgements.HitResult.Meh,
+                "Stable broken LN released in tail window is capped to Meh (50)");
+
+            var stableAutoMissLn = new LongNote(1000, 1500, 0, 8);
+            Check(stableAutoMissLn.TryJudgeHead(1000, stableWin), "Stable LN head hit for auto-miss test");
+            stableAutoMissLn.CheckTailAutoMiss(1500 + stableWin.WindowFor(Rulesets.Mania.Judgements.HitResult.Ok) + 1.0, stableWin);
+            Check(stableAutoMissLn.TailJudged && stableAutoMissLn.TailResult == Rulesets.Mania.Judgements.HitResult.Miss,
+                "Stable LN held past late OK window auto-misses (late Meh impossible)");
 
             var lazerLn = new LongNote(1000, 1500, 0, 8);
             var lazerWin = new Rulesets.Mania.Judgements.ManiaHitWindows(8, true, ManiaGameplayRuleset.Lazer);
@@ -222,6 +232,152 @@ namespace Nullscent.Core
             Check(stableScore.Combo == 2, "Meh preserves combo in osu!mania");
             stableScore.ApplyResult(Rulesets.Mania.Judgements.HitResult.Miss);
             Check(stableScore.Combo == 0 && !stableScore.HasFailed, "Miss breaks combo and Practice mode does not fail");
+        }
+
+        private static void TestScoreV1Fidelity()
+        {
+            var noMods = new List<Rulesets.Mania.Mods.ManiaMod>();
+
+            // 1. Full MAX -> exact 1,000,000 across object counts (Base=500,000 + Bonus=500,000)
+            foreach (int count in new[] { 1, 10, 100, 1337 })
+            {
+                var p = new Rulesets.Mania.Scoring.ManiaScoreProcessor(count, 0, 5, false, noMods, isScoreV2: false, ManiaGameplayRuleset.Stable);
+                Check(p.UsesScoreV1 && Math.Abs(p.Bonus - 100.0) < 1e-9, $"ScoreV1 initializes Bonus=100 (N={count})");
+                long prev = -1;
+                for (int i = 0; i < count; i++)
+                {
+                    p.ApplyResult(Rulesets.Mania.Judgements.HitResult.Perfect);
+                    Check(p.Score >= prev, $"ScoreV1 progresses monotonically (N={count})");
+                    prev = p.Score;
+                }
+                Check(p.Score == 1_000_000, $"Full MAX produces exact 1,000,000 (N={count}, got {p.Score})");
+                Check(Math.Abs(p.BaseScoreAccumulated - 500_000.0) < 1e-6 &&
+                      Math.Abs(p.BonusScoreAccumulated - 500_000.0) < 1e-6,
+                    $"Full MAX splits 500k Base + 500k Bonus (N={count})");
+            }
+
+            // 2. Full 300 (Great) -> exact 968,750 across object counts (Base=468,750 + Bonus=500,000)
+            foreach (int count in new[] { 1, 10, 100, 1337 })
+            {
+                var p = new Rulesets.Mania.Scoring.ManiaScoreProcessor(count, 0, 5, false, noMods, isScoreV2: false, ManiaGameplayRuleset.Stable);
+                for (int i = 0; i < count; i++)
+                    p.ApplyResult(Rulesets.Mania.Judgements.HitResult.Great);
+                Check(p.Score == 968_750, $"Full 300 produces exact 968,750 (N={count}, got {p.Score})");
+                Check(Math.Abs(p.BaseScoreAccumulated - 468_750.0) < 1e-6 &&
+                      Math.Abs(p.BonusScoreAccumulated - 500_000.0) < 1e-6,
+                    $"Full 300 splits 468,750 Base + 500,000 Bonus (N={count})");
+            }
+
+            // 3. One Miss resets Bonus to 0; 50 MAX recovers Bonus to 100; 100 Great recovers Bonus to 100
+            var recoveryMax = new Rulesets.Mania.Scoring.ManiaScoreProcessor(60, 0, 5, false, noMods, isScoreV2: false, ManiaGameplayRuleset.Stable);
+            recoveryMax.ApplyResult(Rulesets.Mania.Judgements.HitResult.Miss);
+            Check(Math.Abs(recoveryMax.Bonus - 0.0) < 1e-9, "Miss resets ScoreV1 Bonus to 0");
+            for (int i = 1; i <= 49; i++)
+                recoveryMax.ApplyResult(Rulesets.Mania.Judgements.HitResult.Perfect);
+            Check(Math.Abs(recoveryMax.Bonus - 98.0) < 1e-9, "49 MAX after Miss recovers Bonus to 98");
+            recoveryMax.ApplyResult(Rulesets.Mania.Judgements.HitResult.Perfect);
+            Check(Math.Abs(recoveryMax.Bonus - 100.0) < 1e-9, "50 MAX after Miss recovers Bonus to 100");
+            recoveryMax.ApplyResult(Rulesets.Mania.Judgements.HitResult.Perfect);
+            Check(Math.Abs(recoveryMax.Bonus - 100.0) < 1e-9, "Bonus clamps at 100");
+
+            var recovery300 = new Rulesets.Mania.Scoring.ManiaScoreProcessor(105, 0, 5, false, noMods, isScoreV2: false, ManiaGameplayRuleset.Stable);
+            recovery300.ApplyResult(Rulesets.Mania.Judgements.HitResult.Miss);
+            for (int i = 0; i < 100; i++)
+                recovery300.ApplyResult(Rulesets.Mania.Judgements.HitResult.Great);
+            Check(Math.Abs(recovery300.Bonus - 100.0) < 1e-9, "100 Great after Miss recovers Bonus to 100");
+
+            // 4. Exact punishment values (GOOD=-8, OK=-24, MEH=-44) & lower clamp at 0
+            var punish = new Rulesets.Mania.Scoring.ManiaScoreProcessor(10, 0, 5, false, noMods, isScoreV2: false, ManiaGameplayRuleset.Stable);
+            punish.ApplyResult(Rulesets.Mania.Judgements.HitResult.Good);
+            Check(Math.Abs(punish.Bonus - 92.0) < 1e-9, "GOOD reduces Bonus by 8 (100 -> 92)");
+            punish.ApplyResult(Rulesets.Mania.Judgements.HitResult.Ok);
+            Check(Math.Abs(punish.Bonus - 68.0) < 1e-9, "OK reduces Bonus by 24 (92 -> 68)");
+            punish.ApplyResult(Rulesets.Mania.Judgements.HitResult.Meh);
+            Check(Math.Abs(punish.Bonus - 24.0) < 1e-9, "MEH reduces Bonus by 44 (68 -> 24)");
+            punish.ApplyResult(Rulesets.Mania.Judgements.HitResult.Meh);
+            Check(Math.Abs(punish.Bonus - 0.0) < 1e-9, "Bonus clamps at 0 (never negative)");
+
+            // 5. Same judgements in different order produce different ScoreV1
+            var earlyMiss = new Rulesets.Mania.Scoring.ManiaScoreProcessor(10, 0, 5, false, noMods, isScoreV2: false, ManiaGameplayRuleset.Stable);
+            earlyMiss.ApplyResult(Rulesets.Mania.Judgements.HitResult.Miss);
+            for (int i = 0; i < 9; i++) earlyMiss.ApplyResult(Rulesets.Mania.Judgements.HitResult.Perfect);
+
+            var lateMiss = new Rulesets.Mania.Scoring.ManiaScoreProcessor(10, 0, 5, false, noMods, isScoreV2: false, ManiaGameplayRuleset.Stable);
+            for (int i = 0; i < 9; i++) lateMiss.ApplyResult(Rulesets.Mania.Judgements.HitResult.Perfect);
+            lateMiss.ApplyResult(Rulesets.Mania.Judgements.HitResult.Miss);
+
+            Check(lateMiss.Score == 900_000, $"9xMAX then Miss produces exact 900,000 (got {lateMiss.Score})");
+            Check(earlyMiss.Score < lateMiss.Score, $"Early Miss ({earlyMiss.Score}) scores lower than Late Miss ({lateMiss.Score})");
+            // Verify exact expected value for [Miss, 9xMAX] when Bonus updates BEFORE Sqrt(Bonus):
+            // Base = 9 * 50,000 = 450,000; BonusScore = 50,000 * sum(sqrt(2k)/10, k=1..9)
+            double expectedBonus = 0;
+            for (int k = 1; k <= 9; k++) expectedBonus += 50_000.0 * (Math.Sqrt(2 * k) / 10.0);
+            long expectedEarlyMiss = (long)Math.Round(450_000.0 + expectedBonus, MidpointRounding.AwayFromZero);
+            Check(earlyMiss.Score == expectedEarlyMiss,
+                $"Early Miss exact formula match (expected {expectedEarlyMiss}, got {earlyMiss.Score})");
+
+            // 6. Mod multipliers in ScoreV1: EZ/NF/HT = 0.5x; HR/DT/HD/FL = 1.0x (never > 1,000,000; ModDivider = 1.0)
+            var ez = new Rulesets.Mania.Scoring.ManiaScoreProcessor(10, 0, 5, false, new() { new Rulesets.Mania.Mods.ManiaModEasy() }, false, ManiaGameplayRuleset.Stable);
+            var nf = new Rulesets.Mania.Scoring.ManiaScoreProcessor(10, 0, 5, false, new() { new Rulesets.Mania.Mods.ManiaModNoFail() }, false, ManiaGameplayRuleset.Stable);
+            var ht = new Rulesets.Mania.Scoring.ManiaScoreProcessor(10, 0, 5, false, new() { new Rulesets.Mania.Mods.ManiaModHalfTime() }, false, ManiaGameplayRuleset.Stable);
+            var diffUp = new Rulesets.Mania.Scoring.ManiaScoreProcessor(10, 0, 5, false, new()
+            {
+                new Rulesets.Mania.Mods.ManiaModHardRock(),
+                new Rulesets.Mania.Mods.ManiaModDoubleTime(),
+                new Rulesets.Mania.Mods.ManiaModHidden(),
+                new Rulesets.Mania.Mods.ManiaModFlashlight()
+            }, false, ManiaGameplayRuleset.Stable);
+
+            for (int i = 0; i < 10; i++)
+            {
+                ez.ApplyResult(Rulesets.Mania.Judgements.HitResult.Perfect);
+                nf.ApplyResult(Rulesets.Mania.Judgements.HitResult.Perfect);
+                ht.ApplyResult(Rulesets.Mania.Judgements.HitResult.Perfect);
+                diffUp.ApplyResult(Rulesets.Mania.Judgements.HitResult.Perfect);
+            }
+            Check(ez.Score == 500_000 && nf.Score == 500_000 && ht.Score == 500_000,
+                $"ScoreV1 EZ/NF/HT each multiply by 0.50x (EZ={ez.Score}, NF={nf.Score}, HT={ht.Score})");
+            Check(diffUp.Score == 1_000_000,
+                $"ScoreV1 HR+DT+HD+FL never exceeds 1,000,000 (got {diffUp.Score})");
+
+            // ModDivider = 1.0: [Miss, 9xMAX] with HR+DT+HD+FL matches NM exactly
+            var diffUpOrder = new Rulesets.Mania.Scoring.ManiaScoreProcessor(10, 0, 5, false, new()
+            {
+                new Rulesets.Mania.Mods.ManiaModHardRock(),
+                new Rulesets.Mania.Mods.ManiaModDoubleTime()
+            }, false, ManiaGameplayRuleset.Stable);
+            diffUpOrder.ApplyResult(Rulesets.Mania.Judgements.HitResult.Miss);
+            for (int i = 0; i < 9; i++) diffUpOrder.ApplyResult(Rulesets.Mania.Judgements.HitResult.Perfect);
+            Check(diffUpOrder.Score == earlyMiss.Score, "ScoreV1 ModDivider=1.0: HR+DT gives identical score to NM for identical judgements");
+
+            // 7. LN object count & combined judgement in Stable ScoreV1 vs separate judgements in Lazer
+            var stableWithLn = new Rulesets.Mania.Scoring.ManiaScoreProcessor(5, 5, 5, false, noMods, isScoreV2: false, ManiaGameplayRuleset.Stable);
+            var lazerWithLn = new Rulesets.Mania.Scoring.ManiaScoreProcessor(5, 5, 5, false, noMods, isScoreV2: true, ManiaGameplayRuleset.Lazer);
+            Check(stableWithLn.TotalHitObjects == 10 && stableWithLn.UsesScoreV1,
+                "Stable ScoreV1 counts each LN as 1 combined object (5 notes + 5 LNs = 10)");
+            Check(lazerWithLn.TotalHitObjects == 15 && !lazerWithLn.UsesScoreV1,
+                "Lazer counts each LN as 2 separate objects (5 notes + 5*2 LNs = 15) without contamination");
+
+            // Combined LN timing check: opposite-sign errors (-20ms head, +20ms tail) must SUM to 40ms, not cancel to 0ms
+            var od8Stable = new Rulesets.Mania.Judgements.ManiaHitWindows(8, true, ManiaGameplayRuleset.Stable);
+            var combinedLn = new LongNote(1000, 1500, 0, 8);
+            Check(combinedLn.TryJudgeHead(980, od8Stable), "Stable LN head at -20ms hits");
+            combinedLn.TryJudgeTail(1520, od8Stable);
+            Check(combinedLn.TailJudged && combinedLn.TailResult == Rulesets.Mania.Judgements.HitResult.Great,
+                $"Stable LN combined (-20ms head + +20ms tail = 40ms error) produces Great, not Perfect (got {combinedLn.TailResult})");
+
+            // Perfect combined LN (0ms head, 0ms tail) -> Perfect
+            var perfectLn = new LongNote(1000, 1500, 0, 8);
+            Check(perfectLn.TryJudgeHead(1000, od8Stable), "Stable LN head at 0ms hits");
+            perfectLn.TryJudgeTail(1500, od8Stable);
+            Check(perfectLn.TailJudged && perfectLn.TailResult == Rulesets.Mania.Judgements.HitResult.Perfect,
+                "Stable LN combined (0ms head + 0ms tail) produces Perfect");
+
+            // Lazer untouched: Full 300 on Lazer uses Lazer's formula (937,500), NOT ScoreV1 (968,750)
+            var lazerOnly = new Rulesets.Mania.Scoring.ManiaScoreProcessor(10, 0, 5, false, noMods, isScoreV2: true, ManiaGameplayRuleset.Lazer);
+            for (int i = 0; i < 10; i++) lazerOnly.ApplyResult(Rulesets.Mania.Judgements.HitResult.Great);
+            Check(lazerOnly.Score == 937_500 && !lazerOnly.UsesScoreV1,
+                $"Lazer ruleset remains isolated from Stable ScoreV1 (got {lazerOnly.Score})");
         }
 
         private static void TestGameplaySkipRules()

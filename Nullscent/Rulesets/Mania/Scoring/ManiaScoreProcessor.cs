@@ -18,6 +18,11 @@ namespace Nullscent.Rulesets.Mania.Scoring
     /// </summary>
     public class ManiaScoreProcessor
     {
+        private const double ScoreV1MaxScore = 1_000_000.0;
+        private const double ScoreV1InitialBonus = 100.0;
+        private const double ScoreV1ModDivider = 1.0;
+        private const int ScoreV1BonusRestoreCombo = 384;
+
         public long Score { get; private set; }
         public int Combo { get; private set; }
         public int MaxCombo { get; private set; }
@@ -31,12 +36,44 @@ namespace Nullscent.Rulesets.Mania.Scoring
         public ManiaGameplayRuleset Ruleset => _ruleset;
         public double EffectiveHpDrainRate => _effectiveHpDrainRate;
 
+        /// <summary>
+        /// True when using authentic osu!mania ScoreV1 (Stable default, not ScoreV2/Lazer).
+        /// </summary>
+        public bool UsesScoreV1 => _ruleset == ManiaGameplayRuleset.Stable && !_isScoreV2;
+
+        /// <summary>
+        /// Current ScoreV1 hidden Bonus value in [0, 100] (starts at 100).
+        /// </summary>
+        public double Bonus => _bonus;
+
+        /// <summary>
+        /// Accumulated floating-point BaseScore component (max 500,000 * ModMultiplier in ScoreV1).
+        /// </summary>
+        public double BaseScoreAccumulated => _baseScoreAccumulated;
+
+        /// <summary>
+        /// Accumulated floating-point BonusScore component (max 500,000 * ModMultiplier in ScoreV1).
+        /// </summary>
+        public double BonusScoreAccumulated => _bonusScoreAccumulated;
+
+        /// <summary>
+        /// Effective mod score multiplier for the active ruleset.
+        /// </summary>
+        public double EffectiveModMultiplier => _modMultiplier;
+
         private readonly int _totalHitObjects;
         private readonly double _effectiveHpDrainRate;
         private readonly bool _healthDrainEnabled;
         private readonly ManiaGameplayRuleset _ruleset;
+        private readonly bool _isScoreV2;
+        private readonly double _modMultiplier;
         private readonly ManiaJudgement _judgement = new();
         private readonly List<ManiaMod> _activeMods;
+
+        private double _bonus = ScoreV1InitialBonus;
+        private double _baseScoreAccumulated;
+        private double _bonusScoreAccumulated;
+        private int _scoreV1Combo;
 
         public ManiaScoreProcessor(
             int totalNotes,
@@ -50,6 +87,7 @@ namespace Nullscent.Rulesets.Mania.Scoring
             _activeMods = activeMods ?? new List<ManiaMod>();
             _healthDrainEnabled = healthDrainEnabled;
             _ruleset = ruleset;
+            _isScoreV2 = isScoreV2 || ruleset == ManiaGameplayRuleset.Lazer;
 
             double baseHp = Math.Clamp(double.IsFinite(hpDrainRate) ? hpDrainRate : 5.0, 0.0, 10.0);
             if (_activeMods.Any(m => m is ManiaModEasy))
@@ -58,15 +96,49 @@ namespace Nullscent.Rulesets.Mania.Scoring
                 baseHp = Math.Min(10.0, baseHp * 1.4);
             _effectiveHpDrainRate = baseHp;
 
-            // Head and tail are judged separately for LongNotes
-            _totalHitObjects = isScoreV2
-                ? totalNotes + (totalHoldNotes * 2)
-                : totalNotes + totalHoldNotes;
+            // Stable ScoreV1: each LN is 1 combined scorable object (totalNotes + totalHoldNotes).
+            // Lazer / ScoreV2: LN head and tail are judged separately (totalNotes + totalHoldNotes * 2).
+            _totalHitObjects = UsesScoreV1
+                ? totalNotes + totalHoldNotes
+                : totalNotes + (totalHoldNotes * 2);
+
+            _modMultiplier = ComputeModMultiplier(_activeMods, UsesScoreV1);
 
             foreach (HitResult result in Enum.GetValues(typeof(HitResult)))
                 Statistics[result] = 0;
 
-            Console.WriteLine($"[ManiaScoreProcessor] Initialized: {_totalHitObjects} total judgeable objects, Ruleset={_ruleset}, HP={_effectiveHpDrainRate:F1}, DrainEnabled={_healthDrainEnabled}");
+            Console.WriteLine($"[ManiaScoreProcessor] Initialized: {_totalHitObjects} total judgeable objects, Ruleset={_ruleset}, ScoreV1={UsesScoreV1}, ModMult={_modMultiplier:F2}x, HP={_effectiveHpDrainRate:F1}, DrainEnabled={_healthDrainEnabled}");
+        }
+
+        /// <summary>
+        /// Computes the score multiplier for active mods.
+        /// In osu!mania ScoreV1, only EZ (0.5x), NF (0.5x), and HT (0.5x) reduce score;
+        /// difficulty-increasing mods (HR, DT, HD, FL) remain 1.0x so max score never exceeds 1,000,000.
+        /// </summary>
+        internal static double ComputeModMultiplier(IEnumerable<ManiaMod> mods, bool usesScoreV1)
+        {
+            double multiplier = 1.0;
+            if (mods == null) return multiplier;
+
+            if (usesScoreV1)
+            {
+                foreach (var mod in mods)
+                {
+                    switch (mod)
+                    {
+                        case ManiaModEasy:
+                        case ManiaModNoFail:
+                        case ManiaModHalfTime:
+                            multiplier *= 0.5;
+                            break;
+                    }
+                }
+                return multiplier;
+            }
+
+            foreach (var mod in mods)
+                multiplier *= mod.ScoreMultiplier;
+            return multiplier;
         }
 
         /// <summary>
@@ -74,23 +146,88 @@ namespace Nullscent.Rulesets.Mania.Scoring
         /// </summary>
         public void ApplyResult(HitResult result, bool isHoldPart = false)
         {
+            if (result == HitResult.None)
+                return;
+
             Statistics[result]++;
 
             // Update combo: in osu!mania (both Stable and Lazer), only Miss breaks combo.
-            if (result != HitResult.None && result != HitResult.Miss)
+            if (result != HitResult.Miss)
             {
                 Combo++;
                 MaxCombo = Math.Max(MaxCombo, Combo);
             }
-            else if (result == HitResult.Miss)
+            else
             {
                 Combo = 0;
             }
 
-            Score = CalculateCurrentScore();
+            if (UsesScoreV1)
+                ApplyScoreV1Step(result);
+            else
+                Score = CalculateLazerScore();
 
             double healthChange = ComputeHealthDelta(result, isHoldPart);
             Health = Math.Clamp(Health + healthChange, 0.0, 1.0);
+        }
+
+        /// <summary>
+        /// Applies a hold break (early release during an LN body): resets combo without adding a Miss
+        /// judgement or resetting the ScoreV1 Bonus (the LN will still receive its capped tail judgement).
+        /// </summary>
+        public void ApplyHoldBreak()
+        {
+            Combo = 0;
+        }
+
+        /// <summary>
+        /// Increments combo for an LN hold tick without affecting score, statistics, or health.
+        /// </summary>
+        public void ApplyHoldComboTick()
+        {
+            Combo++;
+            MaxCombo = Math.Max(MaxCombo, Combo);
+        }
+
+        private void ApplyScoreV1Step(HitResult result)
+        {
+            var (hitValue, hitBonusValue, hitBonus, hitPunishment, resetsBonus) = result switch
+            {
+                HitResult.Perfect => (320.0, 32.0, 2.0, 0.0, false),
+                HitResult.Great => (300.0, 32.0, 1.0, 0.0, false),
+                HitResult.Good => (200.0, 16.0, 0.0, 8.0, false),
+                HitResult.Ok => (100.0, 8.0, 0.0, 24.0, false),
+                HitResult.Meh => (50.0, 4.0, 0.0, 44.0, false),
+                HitResult.Miss => (0.0, 0.0, 0.0, 0.0, true),
+                _ => (0.0, 0.0, 0.0, 0.0, false)
+            };
+
+            // Authentic osu!mania ScoreV1 order. Sources:
+            //  - osu-wiki Gameplay/Score/ScoreV1/osu!mania (PR #15073, verified in-game on cuttingedge b20260711).
+            //  - ppy's own stable ScoreV1 reimplementation: osu.Game.Rulesets.Mania.Tests/TestSceneScoring.cs (5640dd2f74).
+            // 1. Update Bonus BEFORE computing this hit's BonusScore (ModDivider = 1.0; Miss punishment is infinite -> 0).
+            double bonus = resetsBonus ? 0.0 : _bonus + hitBonus - (hitPunishment / ScoreV1ModDivider);
+
+            // 2. Stable quirk: every 384 consecutive combo the Bonus is restored to 100
+            //    (evaluated with the combo *before* this hit is counted).
+            if (_scoreV1Combo != 0 && _scoreV1Combo % ScoreV1BonusRestoreCombo == 0)
+                bonus = ScoreV1InitialBonus;
+
+            _bonus = Math.Clamp(bonus, 0.0, 100.0);
+
+            // 3. Accumulate BaseScore (50%) and BonusScore (50%) in double precision, same operation order as stable.
+            if (_totalHitObjects > 0)
+            {
+                double scoreMultiplier = ScoreV1MaxScore * 0.5 / _totalHitObjects * _modMultiplier;
+                _bonusScoreAccumulated += Math.Sqrt(_bonus) * hitBonusValue * scoreMultiplier / 320.0;
+                _baseScoreAccumulated += hitValue * scoreMultiplier / 320.0;
+            }
+
+            if (result != HitResult.Miss) _scoreV1Combo++;
+            else _scoreV1Combo = 0;
+
+            // 4. Total = sum of all note scores rounded to the nearest integer (osu-wiki).
+            Score = (long)Math.Round(_baseScoreAccumulated + _bonusScoreAccumulated, MidpointRounding.AwayFromZero);
         }
 
         /// <summary>
@@ -111,7 +248,7 @@ namespace Nullscent.Rulesets.Mania.Scoring
             };
         }
 
-        private long CalculateCurrentScore()
+        private long CalculateLazerScore()
         {
             if (_totalHitObjects == 0 || TotalJudgements == 0) return 0;
 
@@ -123,16 +260,7 @@ namespace Nullscent.Rulesets.Mania.Scoring
                 currentWeight += _judgement.NumericResultFor(result) * count;
             }
 
-            double modMultiplier = 1.0;
-            if (_activeMods != null)
-            {
-                foreach (var mod in _activeMods)
-                {
-                    modMultiplier *= mod.ScoreMultiplier;
-                }
-            }
-
-            return (long)Math.Round(1_000_000.0 * modMultiplier * (currentWeight / maxPossibleWeight));
+            return (long)Math.Round(1_000_000.0 * _modMultiplier * (currentWeight / maxPossibleWeight));
         }
 
         private double CalculateAccuracy()

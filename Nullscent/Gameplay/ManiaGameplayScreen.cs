@@ -151,7 +151,7 @@ namespace Nullscent.Gameplay
                 _originalBeatmap.HPDrainRate,
                 _settings.HealthDrainEnabled,
                 _activeMods,
-                isScoreV2: true,
+                isScoreV2: gameplayRuleset == ManiaGameplayRuleset.Lazer,
                 ruleset: gameplayRuleset
             );
 

@@ -30,6 +30,7 @@ namespace Nullscent.Rulesets.Mania.UI.Drawables
     {
         private readonly LongNote _longNote;
         public bool IsHeadApplied { get; set; }
+        public bool IsHoldBreakApplied { get; set; }
         public bool IsTailApplied { get; set; }
 
 

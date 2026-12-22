@@ -16,6 +16,19 @@ namespace Nullscent.Core
     {
         public static void RunAll()
         {
+            UiPaletteSelfTests.RunAll();
+            foreach (int height in new[] { 600, 720, 768, 1080 })
+            {
+                int right = 20;
+                for (int i = 0; i < 6; i++)
+                {
+                    var tab = Screens.SettingsOverlay.SectionBounds(0, height, i, 6);
+                    Check(tab.Left >= right && tab.Right <= 500 && tab.Bottom <= height &&
+                        tab.Top > 110 + Screens.SettingsOverlay.VisibleRows(height) * 44,
+                        "settings section navigation stays clear of controls");
+                    right = tab.Right;
+                }
+            }
             Check(new GameSettings().MasterVolume == .30f, "fresh master volume");
             Check(Game1.MapClientToViewport(new Point(960, 540), new Point(1920, 1080), new Point(1280, 720)) ==
                 new Point(640, 360), "fullscreen scaled pointer");

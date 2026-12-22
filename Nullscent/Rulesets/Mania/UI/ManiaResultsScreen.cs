@@ -180,14 +180,14 @@ namespace Nullscent.Rulesets.Mania.UI
                 byte borderA = (byte)Math.Clamp((int)MathF.Round(140f * screenFade), 0, 255);
                 var panelRect = new Rectangle(panelX, panelY, panelW, panelH);
                 _spriteBatch.Draw(_pixel, panelRect, new Color((byte)16, (byte)16, (byte)26, panelA));
-                _fontRenderer.DrawBoxBorder(panelRect, new Color((byte)255, (byte)102, (byte)171, borderA), 2);
+                _fontRenderer.DrawBoxBorder(panelRect, new Color(UiPalette.Current.Accent, (int)borderA), 2);
             }
 
             // Header: Title & beatmap metadata
             int headerOffsetY = (int)MathF.Round((1f - headerP) * -22f);
             _fontRenderer.SetFontSize(Math.Max(26, (int)MathF.Round(40f * uiScale)));
             _fontRenderer.DrawTextCentered("RESULTS", screenWidth / 2, (int)MathF.Round(44f * uiScale) + headerOffsetY,
-                WithAlpha(new Color(255, 102, 171), headerP), 1.0f);
+                WithAlpha(UiPalette.Current.Accent, headerP), 1.0f);
 
             _fontRenderer.SetFontSize(Math.Max(14, (int)MathF.Round(18f * uiScale)));
             string modsLabel = _activeMods.Count > 0 ? $"  +{string.Join("", _activeMods.Select(m => m.Acronym))}" : "";
@@ -212,7 +212,7 @@ namespace Nullscent.Rulesets.Mania.UI
 
             _fontRenderer.SetFontSize(Math.Max(22, (int)MathF.Round(34f * uiScale)));
             _fontRenderer.DrawTextCentered($"{displayAcc:F2}%", leftCenterX, centerY - (int)MathF.Round(48f * uiScale),
-                WithAlpha(new Color(255, 102, 171), scoreAlpha), 1.0f);
+                WithAlpha(UiPalette.Current.Accent, scoreAlpha), 1.0f);
 
             _fontRenderer.SetFontSize(Math.Max(16, (int)MathF.Round(22f * uiScale)));
             _fontRenderer.DrawTextCentered($"Max Combo: {_scoreProcessor.MaxCombo}x",

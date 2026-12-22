@@ -53,10 +53,10 @@ namespace Nullscent.Screens
 
         private void AddSkinSettings()
         {
-            _settingItems.Add(OverlaySettingItem.CreateHeader("SKIN & VISUALS"));
+            _settingItems.Add(OverlaySettingItem.CreateHeader("SKIN Y EFECTOS"));
             // Selector de Skins
             _skinSelector = OverlaySettingItem.CreateSelector(
-                "Current Skin",
+                "Skin actual",
                 _skins.ConvertAll(s => s.Name).ToArray(),
                 () => {
                     string currentFull = _game.SkinManager.CurrentSkinDirectory;
@@ -79,7 +79,7 @@ namespace Nullscent.Screens
             _settingItems.Add(_skinSelector);
 
             _settingItems.Add(OverlaySettingItem.CreateSelector(
-                "Legacy Skin Profile",
+                "Perfil de skin legacy",
                 new[] { "osu!stable", "osu!lazer (experimental)" },
                 () => _settings.LegacySkinCompatibilityMode == LegacySkinCompatibilityMode.Lazer ? 1 : 0,
                 index =>
@@ -92,32 +92,32 @@ namespace Nullscent.Screens
             ));
 
             _settingItems.Add(OverlaySettingItem.CreateSelector(
-                "Skin Resolution",
-                new[] { "LowResolution (SD)", "HighResolution (HD)" },
+                "Resolución de la skin",
+                new[] { "Baja (SD)", "Alta (HD)" },
                 () => _settings.HighResolutionSkins ? 1 : 0,
                 index => _game.SetHighResolutionSkinAssets(index == 1)
             ));
 
             _settingItems.Add(OverlaySettingItem.CreateToggle(
-                "Hit Lighting",
-                () => _settings.MyPcSucks ? "OFF (MyPcSucks)" : _settings.ShowHitLighting ? "ON" : "OFF",
+                "Destellos al acertar",
+                () => !_settings.MyPcSucks && _settings.ShowHitLighting,
                 () =>
                 {
                     Core.SettingsService.Instance.ShowHitLighting = !_settings.ShowHitLighting;
                     _settings.Save();
-                }
+                }, () => _settings.MyPcSucks ? "No (MyPcSucks)" : "No"
             ));
 
             _settingItems.Add(OverlaySettingItem.CreateToggle(
                 "MyPcSucks",
-                () => _settings.MyPcSucks ? "ON" : "OFF",
+                () => _settings.MyPcSucks,
                 () => { _settings.MyPcSucks = !_settings.MyPcSucks; _settings.Save(); }
             ));
 
 
 
             _settingItems.Add(OverlaySettingItem.CreateSlider(
-                "Note Height Scale",
+                "Altura de las notas",
                 0.5f, 2.0f,
                 () => _settings.SkinNoteHeightScale,
                 (val) => {
@@ -128,7 +128,7 @@ namespace Nullscent.Screens
             ));
 
             _settingItems.Add(OverlaySettingItem.CreateSlider(
-                "Receptor Height Scale",
+                "Altura de los receptores",
                 0.5f, 2.0f,
                 () => _settings.SkinReceptorHeightScale,
                 (val) => {
@@ -142,21 +142,21 @@ namespace Nullscent.Screens
 
         private void AddControlsSettings()
         {
-            _settingItems.Add(OverlaySettingItem.CreateHeader("CONTROLS"));
+            _settingItems.Add(OverlaySettingItem.CreateHeader("CONTROLES"));
             _settingItems.Add(OverlaySettingItem.CreateToggle(
-                "Configure Keys",
-                () => "CONFIGURE...",
-                () => { _showKeybinds = true; }
+                "Asignación de teclas",
+                () => false,
+                () => { _showKeybinds = true; }, () => "Configurar…"
             ));
         }
 
         private void AddGameplaySettings()
         {
-            _settingItems.Add(OverlaySettingItem.CreateHeader("GAMEPLAY"));
+            _settingItems.Add(OverlaySettingItem.CreateHeader("JUGABILIDAD"));
 
             _settingItems.Add(OverlaySettingItem.CreateSelector(
-                "Hit Error Meter",
-                new[] { "Lazer", "Legacy", "Off" },
+                "Barra de precisión",
+                new[] { "Lazer", "Legacy", "Desactivada" },
                 () => !_settings.ShowHitErrorBar ? 2 : _settings.HitErrorBarStyle == HitErrorBarStyle.Legacy ? 1 : 0,
                 index =>
                 {
@@ -168,14 +168,14 @@ namespace Nullscent.Screens
             ));
 
             _settingItems.Add(OverlaySettingItem.CreateSlider(
-                "Hit Error Meter Scale", 0.5f, 3f,
+                "Tamaño de la barra", 0.5f, 3f,
                 () => _settings.ScoreMeterScale,
                 value => { _settings.ScoreMeterScale = MathF.Round(value, 1); },
                 () => $"{_settings.ScoreMeterScale:F1}x"
             ));
 
             _settingItems.Add(OverlaySettingItem.CreateSlider(
-                "Scroll Speed",
+                "Velocidad de desplazamiento",
                 1.0f, 40.0f,
                 () => (float)_settings.ScrollSpeed,
                 (val) => {
@@ -187,8 +187,8 @@ namespace Nullscent.Screens
             ));
 
             _settingItems.Add(OverlaySettingItem.CreateToggle(
-                "Down Scroll",
-                () => EffectiveDownScroll ? "ON" : "OFF",
+                "Desplazamiento hacia abajo",
+                () => EffectiveDownScroll,
                 () => {
                     var settings = Core.SettingsService.Instance;
                     bool nextDownScroll = !EffectiveDownScroll;
@@ -199,8 +199,8 @@ namespace Nullscent.Screens
             ));
 
             _settingItems.Add(OverlaySettingItem.CreateToggle(
-                "Use Skin Scroll Direction",
-                () => _settings.UseSkinScrollDirection ? "ON" : "OFF",
+                "Usar dirección de la skin",
+                () => _settings.UseSkinScrollDirection,
                 () => {
                     Core.SettingsService.Instance.UseSkinScrollDirection = !_settings.UseSkinScrollDirection;
                     _settings.Save();
@@ -208,8 +208,8 @@ namespace Nullscent.Screens
             ));
 
             _settingItems.Add(OverlaySettingItem.CreateToggle(
-                "Scale Base Scroll by Map BPM",
-                () => _settings.ScaleScrollSpeedWithBPM ? "ON" : "OFF",
+                "Ajustar velocidad al BPM",
+                () => _settings.ScaleScrollSpeedWithBPM,
                 () => {
                     Core.SettingsService.Instance.ScaleScrollSpeedWithBPM = !_settings.ScaleScrollSpeedWithBPM;
                     _settings.Save();
@@ -217,7 +217,7 @@ namespace Nullscent.Screens
             ));
 
             _settingItems.Add(OverlaySettingItem.CreateSlider(
-                "Receptor Position",
+                "Posición de los receptores",
                 0.1f, 0.95f,
                 () => _settings.ReceptorPosition,
                 (val) => {
@@ -228,8 +228,8 @@ namespace Nullscent.Screens
             ));
 
             _settingItems.Add(OverlaySettingItem.CreateToggle(
-                "Use Skin Hit Position",
-                () => _settings.UseSkinReceptorPosition ? "ON" : "OFF",
+                "Usar posición de la skin",
+                () => _settings.UseSkinReceptorPosition,
                 () => {
                     Core.SettingsService.Instance.UseSkinReceptorPosition = !_settings.UseSkinReceptorPosition;
                     _settings.Save();
@@ -237,7 +237,7 @@ namespace Nullscent.Screens
             ));
 
             _settingItems.Add(OverlaySettingItem.CreateSlider(
-                "Background Dim",
+                "Oscurecer el fondo",
                 0.0f, 1.0f,
                 () => _settings.BackgroundDim,
                 (val) => { _settings.BackgroundDim = val; },
@@ -245,8 +245,8 @@ namespace Nullscent.Screens
             ));
 
             _settingItems.Add(OverlaySettingItem.CreateSelector(
-                "Gameplay Ruleset",
-                new[] { "osu!stable (Classic)", "osu!lazer" },
+                "Reglas de juego",
+                new[] { "osu!stable (clásico)", "osu!lazer" },
                 () => _settings.GameplayRuleset == ManiaGameplayRuleset.Lazer ? 1 : 0,
                 index =>
                 {
@@ -256,9 +256,9 @@ namespace Nullscent.Screens
             ));
 
             _settingItems.Add(OverlaySettingItem.CreateToggle(
-                "Health Drain",
-                () => _settings.HealthDrainEnabled ? "ON" : "OFF (Practice)",
-                () => { _settings.HealthDrainEnabled = !_settings.HealthDrainEnabled; _settings.Save(); }
+                "Pérdida de vida",
+                () => _settings.HealthDrainEnabled,
+                () => { _settings.HealthDrainEnabled = !_settings.HealthDrainEnabled; _settings.Save(); }, () => "No (práctica)"
             ));
 
             // --- CATEGORÍA: AUDIO ---
@@ -269,7 +269,7 @@ namespace Nullscent.Screens
             _settingItems.Add(OverlaySettingItem.CreateHeader("AUDIO"));
 
             _settingItems.Add(OverlaySettingItem.CreateSlider(
-                "Master Volume",
+                "Volumen general",
                 0.0f, 1.0f,
                 () => _settings.MasterVolume,
                 (val) => {
@@ -280,7 +280,7 @@ namespace Nullscent.Screens
             ));
 
             _settingItems.Add(OverlaySettingItem.CreateSlider(
-                "Music Volume",
+                "Volumen de la música",
                 0.0f, 1.0f,
                 () => _settings.MusicVolume,
                 (val) => {
@@ -291,7 +291,7 @@ namespace Nullscent.Screens
             ));
 
             _settingItems.Add(OverlaySettingItem.CreateSlider(
-                "Hitsound Volume",
+                "Volumen de los hitsounds",
                 0.0f, 1.0f,
                 () => _settings.HitsoundVolume,
                 (val) => {
@@ -302,7 +302,7 @@ namespace Nullscent.Screens
             ));
 
             _settingItems.Add(OverlaySettingItem.CreateSlider(
-                "Global Offset",
+                "Offset global",
                 -250f, 250f,
                 () => (float)_settings.GlobalAudioOffset,
                 (val) => {
@@ -312,8 +312,8 @@ namespace Nullscent.Screens
                 () => $"{_settings.GlobalAudioOffset:F0}ms"
             ));
             _settingItems.Add(OverlaySettingItem.CreateToggle(
-                "Override Hitsounds",
-                () => _settings.OverrideMapHitsounds ? "ON" : "OFF",
+                "Priorizar hitsounds de la skin",
+                () => _settings.OverrideMapHitsounds,
                 () => {
                     _settings.OverrideMapHitsounds = !_settings.OverrideMapHitsounds;
                     _settings.Save();
@@ -326,7 +326,7 @@ namespace Nullscent.Screens
 
         private void AddDisplaySettings()
         {
-            _settingItems.Add(OverlaySettingItem.CreateHeader("DISPLAY"));
+            _settingItems.Add(OverlaySettingItem.CreateHeader("PANTALLA"));
 
             var displayModes = new[]
             {
@@ -335,8 +335,8 @@ namespace Nullscent.Screens
                 WindowDisplayMode.ExclusiveFullscreen
             };
             _settingItems.Add(OverlaySettingItem.CreateSelector(
-                "Display Mode",
-                new[] { "Windowed", "Borderless", "Fullscreen (Exclusive)" },
+                "Modo de pantalla",
+                new[] { "Ventana", "Sin bordes", "Pantalla completa exclusiva" },
                 () => Array.IndexOf(displayModes, _settings.EffectiveDisplayMode) is int idx and >= 0 ? idx : 0,
                 (index) => {
                     if (index >= 0 && index < displayModes.Length)
@@ -360,14 +360,14 @@ namespace Nullscent.Screens
                 (800, 600, "800x600 (4:3)")
             };
             string[] resNames = new string[predefined.Length + 1];
-            resNames[^1] = "Custom";
+            resNames[^1] = "Personalizada";
             for (int i = 0; i < predefined.Length; i++)
             {
                 resNames[i] = predefined[i].Label;
             }
 
-            _settingItems.Add(OverlaySettingItem.CreateSelector(
-                "Resolution",
+            _settingItems.Add(_resolutionSelector = OverlaySettingItem.CreateSelector(
+                "Resolución",
                 resNames,
                 () => {
                     for (int i = 0; i < predefined.Length; i++)
@@ -388,12 +388,12 @@ namespace Nullscent.Screens
                 }
             ));
 
-            AddToggle("Show FPS", () => _settings.ShowFPS, value => { _settings.ShowFPS = value; _settings.Save(); });
+            AddToggle("Mostrar FPS", () => _settings.ShowFPS, value => { _settings.ShowFPS = value; _settings.Save(); });
 
             var limiter = OverlaySettingItem.CreateSelector(
-                "Frame limiter",
-                new[] { "VSync", "VSync (VRR)", "2× refresh rate", "4× refresh rate", "8× refresh rate",
-                    "Basically unlimited (1000)", "Uncapped" },
+                "Límite de FPS",
+                new[] { "VSync", "VSync (VRR)", "2× Hz del monitor", "4× Hz del monitor", "8× Hz del monitor",
+                    "Casi sin límite (1000 FPS)", "Sin límite" },
                 () => (int)_settings.EffectiveFrameLimiter,
                 index => _game.SetFrameLimiter((FrameLimiterMode)index));
             _settingItems.Add(limiter);

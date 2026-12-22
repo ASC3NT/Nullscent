@@ -14,6 +14,7 @@ namespace Nullscent.UI
         private readonly Texture2D _fallbackTrail;
         private int _head, _count;
         private long _skinVersion = -1;
+        private UiPalette _palette = UiPalette.Current;
 
         public MenuCursor(GraphicsDevice graphics)
         {
@@ -32,6 +33,12 @@ namespace Nullscent.UI
             }
 
             var skin = game.SkinManager;
+            if (_palette != UiPalette.Current)
+            {
+                _palette = UiPalette.Current;
+                UpdateDot(_fallbackCursor, ring: true);
+                UpdateDot(_fallbackTrail, ring: false);
+            }
             if (_skinVersion != skin.Version)
             {
                 _skinVersion = skin.Version;
@@ -94,9 +101,16 @@ namespace Nullscent.UI
             _count = Math.Min(_count + 1, Capacity);
         }
 
-        private static Texture2D CreateDot(GraphicsDevice graphics, int size, bool ring)
+        private Texture2D CreateDot(GraphicsDevice graphics, int size, bool ring)
         {
             var texture = new Texture2D(graphics, size, size);
+            UpdateDot(texture, ring);
+            return texture;
+        }
+
+        private void UpdateDot(Texture2D texture, bool ring)
+        {
+            int size = texture.Width;
             var data = new Color[size * size];
             float centre = (size - 1) / 2f;
             for (int y = 0; y < size; y++)
@@ -104,12 +118,11 @@ namespace Nullscent.UI
             {
                 float distance = Vector2.Distance(new Vector2(x, y), new Vector2(centre));
                 float alpha = Math.Clamp(centre + 0.5f - distance, 0, 1);
-                Color colour = !ring || distance < centre - 2 ? new Color(255, 110, 174) : Color.White;
+                Color colour = !ring || distance < centre - 2 ? _palette.Accent : _palette.OnAccent;
                 data[y * size + x] = new Color(colour.R, colour.G, colour.B, (int)(255 * alpha));
             }
 
             texture.SetData(data);
-            return texture;
         }
 
         public void Dispose()

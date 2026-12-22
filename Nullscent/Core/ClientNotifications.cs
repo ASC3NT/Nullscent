@@ -161,22 +161,22 @@ internal sealed class ClientNotifications
         _bounds = Rectangle.Intersect(rect, new Rectangle(0, 0, width, height));
         Color marker = current.Kind switch
         {
-            NoticeKind.Error => new Color(255, 138, 151),
-            NoticeKind.Warning => new Color(255, 204, 127),
-            _ => new Color(123, 229, 203)
+            NoticeKind.Error => UiPalette.Current.Error,
+            NoticeKind.Warning => UiPalette.Current.Warning,
+            _ => UiPalette.Current.Highlight
         };
 
         batch.Begin();
         font.DrawBox(new Rectangle(rect.X + 3, rect.Y + 4, rect.Width, rect.Height), Color.Black * (.38f * alpha));
-        font.DrawBox(rect, (_hovered ? new Color(39, 42, 56) : new Color(25, 28, 40)) * alpha);
-        font.DrawBoxBorder(rect, Color.White * (.13f * alpha), 1);
+        font.DrawBox(rect, (_hovered ? UiPalette.Current.Hover : UiPalette.Current.Panel) * alpha);
+        font.DrawBoxBorder(rect, UiPalette.Current.Text * (.13f * alpha), 1);
         font.DrawBox(new Rectangle(rect.X, rect.Y, 3, rect.Height), marker * alpha);
 
         int x = rect.X + Padding;
         int y = rect.Y + Padding;
         int first = _page * _linesPerPage;
         for (int i = first; i < Math.Min(_lines.Count, first + slots); i++, y += lineHeight)
-            font.DrawText(_lines[i], x, y, Color.White * alpha);
+            font.DrawText(_lines[i], x, y, UiPalette.Current.Text * alpha);
 
         int footerY = rect.Y + Padding + slots * lineHeight;
         font.SetFontSize(14);
@@ -189,7 +189,7 @@ internal sealed class ClientNotifications
         {
             string pageText = $"{_page + 1}/{PageCount} · Rueda para leer";
             float scale = Math.Min(1f, (panelWidth - 2f * Padding) / Math.Max(1f, font.MeasureText(pageText).X));
-            font.DrawText(pageText, x, footerY + footerHeight, Color.White * (.75f * alpha), scale);
+            font.DrawText(pageText, x, footerY + footerHeight, UiPalette.Current.Text * (.75f * alpha), scale);
         }
         else
         {

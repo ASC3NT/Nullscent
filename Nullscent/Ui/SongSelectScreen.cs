@@ -250,12 +250,7 @@ namespace Nullscent.UI
         public enum SortMode { Artist, Title, Stars, BPM, Length }
         private SortMode _currentSortMode = SortMode.Artist;
 
-        // Colors (osu!lazer style)
-        private readonly Color _backgroundColor = new(20, 20, 30);
-        private readonly Color _accentColor = new(255, 102, 171); // Pink magenta
-        private readonly Color _textColor = Color.White;
-        private readonly Color _dimTextColor = new(180, 180, 200);
-        private readonly Color _panelColor = new(30, 30, 40);
+        private static UiPalette Palette => UiPalette.Current;
 
         public SongSelectScreen(
             Game game,
@@ -1134,7 +1129,7 @@ namespace Nullscent.UI
 
         public void Draw(GameTime gameTime)
         {
-            _graphicsDevice.Clear(_backgroundColor);
+            _graphicsDevice.Clear(Palette.Canvas);
 
             if (_fontRenderer == null)
                 return;
@@ -1193,14 +1188,14 @@ namespace Nullscent.UI
             }
 
             _fontRenderer.SetFontSize(18);
-            _fontRenderer.DrawTextCentered(title, centerX, centerY - 34, _textColor, 1.2f);
-            _fontRenderer.DrawTextCentered(details, centerX, centerY + 2, _dimTextColor, 0.84f);
+            _fontRenderer.DrawTextCentered(title, centerX, centerY - 34, Palette.Text, 1.2f);
+            _fontRenderer.DrawTextCentered(details, centerX, centerY + 2, Palette.Secondary, 0.84f);
 
             int barWidth = Math.Clamp(_game.WindowWidth - 100, 160, 520);
             int barHeight = 8;
             int barX = centerX - barWidth / 2;
             int barY = centerY + 28;
-            _fontRenderer.DrawBox(new Rectangle(barX, barY, barWidth, barHeight), _panelColor);
+            _fontRenderer.DrawBox(new Rectangle(barX, barY, barWidth, barHeight), Palette.Panel);
 
             int fillWidth;
             int fillX = barX;
@@ -1215,7 +1210,7 @@ namespace Nullscent.UI
                 fillX += (int)((barWidth - fillWidth) * phase);
             }
             if (fillWidth > 0)
-                _fontRenderer.DrawBox(new Rectangle(fillX, barY, fillWidth, barHeight), _accentColor);
+                _fontRenderer.DrawBox(new Rectangle(fillX, barY, fillWidth, barHeight), Palette.Accent);
         }
 
         private static string FormatDuration(TimeSpan duration)
@@ -1264,7 +1259,7 @@ namespace Nullscent.UI
                         ? $" · ~{FormatDuration(eta)} restantes" : "")
                     : $"Actualizando biblioteca: {progress.Current:N0} mapas revisados";
                 _fontRenderer.SetFontSize(14);
-                _fontRenderer.DrawText(status, 18, screenHeight - 53, _dimTextColor);
+                _fontRenderer.DrawText(status, 18, screenHeight - 53, Palette.Secondary);
             }
         }
 
@@ -1284,21 +1279,21 @@ namespace Nullscent.UI
             }
         }
 
+        private Color DrawCarouselRow(Rectangle bounds, bool selected, float hover, float focus)
+        {
+            var row = Palette.Row(selected, hover, focus);
+            _fontRenderer!.DrawBox(bounds, row.Fill);
+            _fontRenderer.DrawBoxBorder(bounds, row.Border, 1);
+            if (focus > .02f)
+                _fontRenderer.DrawBox(new Rectangle(bounds.X, bounds.Y, 3, bounds.Height), Palette.Highlight * focus);
+            return row.Title;
+        }
+
         private void DrawCarouselSetHeader(BeatmapSet set, int x, int y, int width, int height, bool isSelected, float hover, float focus)
         {
             if (_fontRenderer == null) return;
-            var bgRect = new Rectangle(x, y, width, height);
-            Color cardBg = isSelected ? _accentColor * 0.15f : _panelColor * 0.75f;
-            cardBg = Color.Lerp(cardBg, new Color(62, 48, 72), hover * .9f);
-            cardBg = Color.Lerp(cardBg, new Color(85, 48, 74), focus * .55f);
-            _fontRenderer.DrawBox(bgRect, cardBg);
-            Color border = Color.Lerp(isSelected ? _accentColor : Color.White * .1f, Color.White, Math.Max(hover * .65f, focus * .8f));
-            _fontRenderer.DrawBoxBorder(bgRect, border, 1);
-            if (focus > .02f)
-                _fontRenderer.DrawBox(new Rectangle(x, y, 3, height), Color.White * focus);
-            
-            Color titleColor = isSelected ? Color.White : _dimTextColor;
-            Color artistColor = isSelected ? _dimTextColor : _dimTextColor * 0.7f;
+            Color titleColor = DrawCarouselRow(new Rectangle(x, y, width, height), isSelected, hover, focus);
+            Color artistColor = isSelected ? Palette.Secondary : Palette.Muted;
             
             _fontRenderer.SetFontSize(16);
             _fontRenderer.DrawText(_fontRenderer.FitText(set.DisplayTitle, width - 95), x + 15, y + 8, titleColor);
@@ -1308,36 +1303,26 @@ namespace Nullscent.UI
             if (set.MaxStarsAt(_starRate) is double stars)
             {
                 _fontRenderer.SetFontSize(14);
-                _fontRenderer.DrawTextRight(FormatStars(stars), x + width - 15, y + 18, Color.Yellow);
+                _fontRenderer.DrawTextRight(FormatStars(stars), x + width - 15, y + 18, Palette.Rating);
             }
         }
 
         private void DrawCarouselDifficultyItem(BeatmapDifficulty diff, int x, int y, int width, int height, bool isSelected, float hover, float focus)
         {
             if (_fontRenderer == null) return;
-            var bgRect = new Rectangle(x, y, width, height);
-            Color cardBg = isSelected ? _accentColor * 0.25f : _panelColor * 0.5f;
-            cardBg = Color.Lerp(cardBg, new Color(62, 48, 72), hover * .9f);
-            cardBg = Color.Lerp(cardBg, new Color(85, 48, 74), focus * .55f);
-            _fontRenderer.DrawBox(bgRect, cardBg);
-            Color border = Color.Lerp(isSelected ? _accentColor : Color.White * .1f, Color.White, Math.Max(hover * .65f, focus * .8f));
-            _fontRenderer.DrawBoxBorder(bgRect, border, 1);
-            if (focus > .02f)
-                _fontRenderer.DrawBox(new Rectangle(x, y, 3, height), Color.White * focus);
-            
-            Color titleColor = isSelected ? Color.White : _dimTextColor;
+            Color titleColor = DrawCarouselRow(new Rectangle(x, y, width, height), isSelected, hover, focus);
             string keyText = $"[{diff.KeyCount}K] ";
             _fontRenderer.SetFontSize(14);
-            _fontRenderer.DrawText(keyText, x + 15, y + 8, isSelected ? _accentColor : _dimTextColor);
+            _fontRenderer.DrawText(keyText, x + 15, y + 8, isSelected ? Palette.Highlight : Palette.Secondary);
             int nameX = x + 18 + (int)MathF.Ceiling(_fontRenderer.MeasureText(keyText).X);
             _fontRenderer.DrawText(_fontRenderer.FitText(diff.DifficultyName, x + width - 76 - nameX), nameX, y + 8, titleColor);
             
             _fontRenderer.SetFontSize(12);
             _fontRenderer.DrawText(_fontRenderer.FitText($"BPM: {diff.BPM:F0}  OD: {diff.OverallDifficulty:F1}  HP: {diff.HPDrainRate:F1}",
-                width - 95), x + 15, y + 28, _dimTextColor * 0.7f);
+                width - 95), x + 15, y + 28, isSelected ? Palette.Secondary : Palette.Muted);
             
             _fontRenderer.SetFontSize(14);
-            _fontRenderer.DrawTextRight(FormatStars(diff.StarRatings?.AtRate(_starRate)), x + width - 15, y + 18, Color.Yellow);
+            _fontRenderer.DrawTextRight(FormatStars(diff.StarRatings?.AtRate(_starRate)), x + width - 15, y + 18, Palette.Rating);
         }
 
         private static string FormatStars(double? stars) => stars is double rating ? $"{rating:F2}★" : "—★";
@@ -1353,14 +1338,14 @@ namespace Nullscent.UI
             int panelY = 80;
 
             var panelRect = new Rectangle(panelX, panelY, panelWidth, panelHeight);
-            _fontRenderer.DrawBox(panelRect, _panelColor * 0.85f);
+            _fontRenderer.DrawBox(panelRect, Palette.Panel);
             _fontRenderer.DrawBoxBorder(panelRect, Color.White * 0.1f, 1);
 
             var selectedSet = _songList.SelectedBeatmapSet;
             if (selectedSet == null)
             {
                 _fontRenderer.SetFontSize(18);
-                _fontRenderer.DrawTextCentered("No beatmap selected", panelX + panelWidth / 2, panelY + panelHeight / 2, _dimTextColor);
+                _fontRenderer.DrawTextCentered("No beatmap selected", panelX + panelWidth / 2, panelY + panelHeight / 2, Palette.Secondary);
                 return;
             }
 
@@ -1379,16 +1364,16 @@ namespace Nullscent.UI
                 var crop = new Rectangle((_currentBackgroundTexture.Width - sourceWidth) / 2,
                     (_currentBackgroundTexture.Height - sourceHeight) / 2, Math.Max(1, sourceWidth), Math.Max(1, sourceHeight));
                 _spriteBatch.Draw(_currentBackgroundTexture, destRect, crop, Color.White * 0.85f);
-                _fontRenderer.DrawBoxBorder(destRect, _accentColor * 0.7f, 2);
+                _fontRenderer.DrawBoxBorder(destRect, Palette.Accent * 0.7f, 2);
                 y += imgH + 15;
             }
 
             // Título y artista
             _fontRenderer.SetFontSize(22);
-            _fontRenderer.DrawText(_fontRenderer.FitText(selectedSet.DisplayTitle, panelWidth - 40), x, y, _textColor);
+            _fontRenderer.DrawText(_fontRenderer.FitText(selectedSet.DisplayTitle, panelWidth - 40), x, y, Palette.Text);
             y += 26;
             _fontRenderer.SetFontSize(16);
-            _fontRenderer.DrawText(_fontRenderer.FitText(selectedSet.DisplayArtist, panelWidth - 40), x, y, _dimTextColor);
+            _fontRenderer.DrawText(_fontRenderer.FitText(selectedSet.DisplayArtist, panelWidth - 40), x, y, Palette.Secondary);
             y += 24;
 
             // Metadata de la dificultad seleccionada
@@ -1397,14 +1382,14 @@ namespace Nullscent.UI
             {
                 _fontRenderer.SetFontSize(18);
                 string diffNameText = $"{selectedDiff.KeyCount}K · {selectedDiff.DifficultyName}";
-                _fontRenderer.DrawText(_fontRenderer.FitText(diffNameText, panelWidth - 118), x, y, _accentColor);
-                _fontRenderer.DrawTextRight(FormatStars(selectedDiff.StarRatings?.AtRate(_starRate)), panelX + panelWidth - 20, y, Color.Gold);
+                _fontRenderer.DrawText(_fontRenderer.FitText(diffNameText, panelWidth - 118), x, y, Palette.AccentText);
+                _fontRenderer.DrawTextRight(FormatStars(selectedDiff.StarRatings?.AtRate(_starRate)), panelX + panelWidth - 20, y, Palette.Rating);
                 y += 30;
             }
             if (selectedDiff != null)
             {
                 _fontRenderer.SetFontSize(14);
-                _fontRenderer.DrawText("DIFFICULTY STATS:", x, y, _accentColor);
+                _fontRenderer.DrawText("DIFFICULTY STATS:", x, y, Palette.AccentText);
                 y += 20;
 
                 // Dibujar barras de progreso para OD y HP adaptadas al ancho del panel (sin desbordar en 800x600)
@@ -1417,24 +1402,24 @@ namespace Nullscent.UI
                 // BPM y Duración
                 _fontRenderer.SetFontSize(12);
                 string statsLine = $"BPM: {selectedDiff.BPM:F0}   |   Length: {FormatTime(selectedDiff.Length)}   |   Objects: {selectedDiff.ObjectCount}";
-                _fontRenderer.DrawText(_fontRenderer.FitText(statsLine, innerWidth), x, y, _dimTextColor);
+                _fontRenderer.DrawText(_fontRenderer.FitText(statsLine, innerWidth), x, y, Palette.Secondary);
                 y += 18;
 
                 // Overall Difficulty (OD)
-                _fontRenderer.DrawText("OD", x, y, _dimTextColor);
+                _fontRenderer.DrawText("OD", x, y, Palette.Secondary);
                 var odBgRect = new Rectangle(x + 30, y + 3, statBarW, statBarH);
-                _fontRenderer.DrawBox(odBgRect, _panelColor * 0.5f);
+                _fontRenderer.DrawBox(odBgRect, Palette.Track);
                 var odFillRect = new Rectangle(x + 30, y + 3, (int)(statBarW * Math.Clamp(selectedDiff.OverallDifficulty / 10.0, 0.0, 1.0)), statBarH);
-                _fontRenderer.DrawBox(odFillRect, _accentColor);
-                _fontRenderer.DrawText($"{selectedDiff.OverallDifficulty:F1}", x + 30 + statBarW + 8, y, _textColor);
+                _fontRenderer.DrawBox(odFillRect, Palette.Accent);
+                _fontRenderer.DrawText($"{selectedDiff.OverallDifficulty:F1}", x + 30 + statBarW + 8, y, Palette.Text);
 
                 // HP Drain
-                _fontRenderer.DrawText("HP", hpStartX, y, _dimTextColor);
+                _fontRenderer.DrawText("HP", hpStartX, y, Palette.Secondary);
                 var hpBgRect = new Rectangle(hpStartX + 30, y + 3, statBarW, statBarH);
-                _fontRenderer.DrawBox(hpBgRect, _panelColor * 0.5f);
+                _fontRenderer.DrawBox(hpBgRect, Palette.Track);
                 var hpFillRect = new Rectangle(hpStartX + 30, y + 3, (int)(statBarW * Math.Clamp(selectedDiff.HPDrainRate / 10.0, 0.0, 1.0)), statBarH);
-                _fontRenderer.DrawBox(hpFillRect, Color.Green);
-                _fontRenderer.DrawText($"{selectedDiff.HPDrainRate:F1}", hpStartX + 30 + statBarW + 8, y, _textColor);
+                _fontRenderer.DrawBox(hpFillRect, Palette.Highlight);
+                _fontRenderer.DrawText($"{selectedDiff.HPDrainRate:F1}", hpStartX + 30 + statBarW + 8, y, Palette.Text);
 
                 y += 24;
 
@@ -1443,7 +1428,7 @@ namespace Nullscent.UI
                 if (y + 20 > panelBottom) return;
                 _fontRenderer.SetFontSize(14);
                 _fontRenderer.DrawText(_settings.GameplayRuleset == ManiaGameplayRuleset.Stable
-                    ? "LOCAL RANKINGS · SCOREV1:" : "LOCAL RANKINGS · NORMALIZED:", x, y, _accentColor);
+                    ? "LOCAL RANKINGS · SCOREV1:" : "LOCAL RANKINGS · NORMALIZED:", x, y, Palette.AccentText);
                 y += 20;
 
                 var localScores = _selectedScores;
@@ -1452,7 +1437,7 @@ namespace Nullscent.UI
                     if (y + 14 <= panelBottom)
                     {
                         _fontRenderer.SetFontSize(12);
-                        _fontRenderer.DrawText(_fontRenderer.FitText("No scores set yet (play this map to set a record!)", innerWidth), x, y, _dimTextColor * 0.5f);
+                        _fontRenderer.DrawText(_fontRenderer.FitText("No scores set yet (play this map to set a record!)", innerWidth), x, y, Palette.Muted);
                     }
                 }
                 else
@@ -1465,12 +1450,12 @@ namespace Nullscent.UI
                         string modsStr = score.Mods == "None" ? "" : $" +{score.Mods}";
                         string rankingText = $"#{i + 1} {score.PlayerName} - {score.Score:N0} ({score.Accuracy:F2}%){modsStr}";
 
-                        Color gradeColor = score.Grade.Contains("SS") || score.Grade.Contains("S") ? Color.Gold : _dimTextColor;
+                        Color gradeColor = score.Grade.Contains("SS") || score.Grade.Contains("S") ? Color.Gold : Palette.Secondary;
                         if (score.Grade.Contains("XH") || score.Grade.Contains("SH")) gradeColor = Color.LightPink;
 
                         _fontRenderer.SetFontSize(12);
                         _fontRenderer.DrawText($"[{score.Grade}]", x, y, gradeColor);
-                        _fontRenderer.DrawText(_fontRenderer.FitText(rankingText, Math.Max(60, innerWidth - 40)), x + 40, y, _textColor);
+                        _fontRenderer.DrawText(_fontRenderer.FitText(rankingText, Math.Max(60, innerWidth - 40)), x + 40, y, Palette.Text);
                         y += 18;
                     }
                 }
@@ -1502,40 +1487,41 @@ namespace Nullscent.UI
 
             int barHeight = 60;
             var barRect = new Rectangle(0, offsetY, screenWidth, barHeight);
-            _fontRenderer.DrawBox(barRect, new Color(15, 15, 20));
+            _fontRenderer.DrawBox(barRect, Palette.Bar);
 
             bool compact = screenWidth < 1024;
             var (importButtonRect, modsButtonRect, sortX, searchX) = GetTopBarLayout(screenWidth, offsetY);
 
             // Logo/título
             _fontRenderer.SetFontSize(compact ? 18 : 20);
-            _fontRenderer.DrawText("Nullscent", compact ? 14 : 20, 16 + offsetY, _accentColor);
+            _fontRenderer.DrawText("Nullscent", compact ? 14 : 20, 16 + offsetY, Palette.AccentText);
 
             var mouseState = _game.GetUiMouseState();
 
             // Botón de Importar (.osz)
             _fontRenderer.SetFontSize(compact ? 14 : 16);
             bool isImportHovered = importButtonRect.Contains(mouseState.X, mouseState.Y);
-            Color importBtnColor = isImportHovered ? _accentColor : _accentColor * 0.7f;
+            Color importBtnColor = Palette.Accent;
             _fontRenderer.DrawBox(importButtonRect, importBtnColor);
-            _fontRenderer.DrawTextCentered("Import .osz", importButtonRect.X + importButtonRect.Width / 2, importButtonRect.Y + importButtonRect.Height / 2, Color.White);
+            if (isImportHovered) _fontRenderer.DrawBoxBorder(importButtonRect, Palette.OnAccent, 2);
+            _fontRenderer.DrawTextCentered("Import .osz", importButtonRect.X + importButtonRect.Width / 2, importButtonRect.Y + importButtonRect.Height / 2, Palette.OnAccent);
 
             // Botón de Mods
             bool isModsHovered = modsButtonRect.Contains(mouseState.X, mouseState.Y);
             string modsText = _activeMods.Count > 0 ? $"Mods ({_activeMods.Count})" : "Mods (F1)";
-            Color modsBtnColor = _showModsOverlay ? _accentColor : (isModsHovered ? _accentColor * 0.8f : new Color(40, 40, 50));
+            Color modsBtnColor = _showModsOverlay ? Palette.Accent : (isModsHovered ? Palette.Hover : Palette.Control);
             _fontRenderer.DrawBox(modsButtonRect, modsBtnColor);
-            _fontRenderer.DrawTextCentered(modsText, modsButtonRect.X + modsButtonRect.Width / 2, modsButtonRect.Y + modsButtonRect.Height / 2, Color.White);
+            _fontRenderer.DrawTextCentered(modsText, modsButtonRect.X + modsButtonRect.Width / 2, modsButtonRect.Y + modsButtonRect.Height / 2, _showModsOverlay ? Palette.OnAccent : Palette.Text);
 
             // Búsqueda con tamaño de fuente controlado para evitar desbordes
             _fontRenderer.SetFontSize(compact ? 14 : 16);
             string searchDisplay = string.IsNullOrEmpty(_searchText) ? "keys=4 tag:SV" : _searchText;
-            Color searchColor = string.IsNullOrEmpty(_searchText) ? _dimTextColor * 0.5f : _textColor;
+            Color searchColor = string.IsNullOrEmpty(_searchText) ? Palette.Muted : Palette.Text;
 
             string sortLabel = _fontRenderer.FitText($"Sort: [F2] {_currentSortMode}", Math.Max(40, searchX - sortX - 8));
-            _fontRenderer.DrawText(sortLabel, sortX, 20 + offsetY, _accentColor);
+            _fontRenderer.DrawText(sortLabel, sortX, 20 + offsetY, Palette.AccentText);
             string searchPrefix = "Search: ";
-            _fontRenderer.DrawText(searchPrefix, searchX, 20 + offsetY, _dimTextColor);
+            _fontRenderer.DrawText(searchPrefix, searchX, 20 + offsetY, Palette.Secondary);
             int prefixWidth = (int)MathF.Ceiling(_fontRenderer.MeasureText(searchPrefix).X) + 4;
             string truncatedSearch = _fontRenderer.FitText(searchDisplay, Math.Max(30, screenWidth - searchX - prefixWidth - 12));
             _fontRenderer.DrawText(truncatedSearch, searchX + prefixWidth, 20 + offsetY, searchColor);
@@ -1548,11 +1534,11 @@ namespace Nullscent.UI
 
             int footerY = screenHeight - 40 + offsetY;
             var footerRect = new Rectangle(0, footerY, screenWidth, 40);
-            _fontRenderer.DrawBox(footerRect, new Color(15, 15, 20));
+            _fontRenderer.DrawBox(footerRect, Palette.Bar);
 
             _fontRenderer.SetFontSize(screenWidth < 1024 ? 13 : 15);
             string controls = _fontRenderer.FitText("← / → Songs   ↑ / ↓ Browse   Enter Select / Play   Esc Back", Math.Max(120, screenWidth - 24));
-            _fontRenderer.DrawTextCentered(controls, screenWidth / 2, footerY + 12, _dimTextColor);
+            _fontRenderer.DrawTextCentered(controls, screenWidth / 2, footerY + 12, Palette.Secondary);
         }
 
         private bool IsKeyPressed(KeyboardState current, Keys key)
@@ -1612,11 +1598,11 @@ namespace Nullscent.UI
 
             // Panel de mods
             var panelRect = new Rectangle(panelX, panelY, panelW, panelH);
-            _fontRenderer.DrawBox(panelRect, new Color(25, 25, 35, 245));
-            _fontRenderer.DrawBoxBorder(panelRect, _accentColor, 4);
+            _fontRenderer.DrawBox(panelRect, Palette.Dialog);
+            _fontRenderer.DrawBoxBorder(panelRect, Palette.Accent, 4);
 
             _fontRenderer.SetFontSize(36);
-            _fontRenderer.DrawTextCentered("MODIFIERS (Click to toggle)", panelX + panelW / 2, panelY + 30, Color.White);
+            _fontRenderer.DrawTextCentered("MODIFIERS (Click to toggle)", panelX + panelW / 2, panelY + 30, Palette.Text);
 
             int cols = 3;
             int btnW = 160;
@@ -1638,9 +1624,9 @@ namespace Nullscent.UI
                 bool isHovered = btnRect.Contains(mouseState.X, mouseState.Y);
                 bool isActive = _activeMods.Any(m => m.GetType() == mod.ModType);
 
-                Color bgColor = isActive ? _accentColor : (isHovered ? new Color(60, 60, 80) : new Color(40, 40, 50));
-                Color borderColor = isActive ? Color.White : (isHovered ? _accentColor * 0.7f : new Color(70, 70, 90));
-                Color textColor = isActive ? Color.White : (isHovered ? Color.White : _dimTextColor);
+                Color bgColor = isActive ? Palette.Accent : (isHovered ? Palette.Hover : Palette.Control);
+                Color borderColor = isActive ? Palette.Highlight : (isHovered ? Palette.Accent : Palette.Outline);
+                Color textColor = isActive ? Palette.OnAccent : (isHovered ? Palette.Text : Palette.Secondary);
 
                 _fontRenderer.DrawBox(btnRect, bgColor);
                 _fontRenderer.DrawBoxBorder(btnRect, borderColor, 2);
@@ -1655,10 +1641,10 @@ namespace Nullscent.UI
             // Botón cerrar
             var closeBtnRect = new Rectangle(panelX + (panelW - 150) / 2, panelY + panelH - 50, 150, 36);
             bool isCloseHovered = closeBtnRect.Contains(mouseState.X, mouseState.Y);
-            _fontRenderer.DrawBox(closeBtnRect, isCloseHovered ? _accentColor : new Color(50, 50, 60));
+            _fontRenderer.DrawBox(closeBtnRect, isCloseHovered ? Palette.Accent : Palette.Control);
             _fontRenderer.DrawBoxBorder(closeBtnRect, Color.White * 0.5f, 1);
             _fontRenderer.SetFontSize(18);
-            _fontRenderer.DrawTextCentered("Close (ESC)", closeBtnRect.X + closeBtnRect.Width / 2, closeBtnRect.Y + closeBtnRect.Height / 2, Color.White);
+            _fontRenderer.DrawTextCentered("Close (ESC)", closeBtnRect.X + closeBtnRect.Width / 2, closeBtnRect.Y + closeBtnRect.Height / 2, isCloseHovered ? Palette.OnAccent : Palette.Text);
         }
 
         public void Cleanup()

@@ -134,9 +134,9 @@ namespace Nullscent.Rulesets.Mania.UI
                     spriteBatch.Draw(texture, bounds, selected ? Color.White : new Color(184, 184, 184));
                 else
                 {
-                    _fontRenderer.DrawBox(bounds, selected ? new Color(132, 48, 96, 255) : new Color(34, 30, 46, 245));
+                    _fontRenderer.DrawBox(bounds, selected ? UiPalette.Current.Selected : UiPalette.Current.Panel);
                     _fontRenderer.SetFontSize(20);
-                    _fontRenderer.DrawTextCentered(Labels[i], bounds.Center.X, bounds.Center.Y, Color.White);
+                    _fontRenderer.DrawTextCentered(Labels[i], bounds.Center.X, bounds.Center.Y, UiPalette.Current.Text);
                 }
                 if (selected)
                     _fontRenderer.DrawBox(new Rectangle(bounds.X - 7, bounds.Y, 3, bounds.Height), Color.White);

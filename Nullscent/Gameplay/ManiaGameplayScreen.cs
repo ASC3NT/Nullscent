@@ -727,7 +727,7 @@ namespace Nullscent.Gameplay
                 _spriteBatch.Begin();
                 _fontRenderer.SetFontSize(24);
                 _fontRenderer.DrawBox(new Rectangle(panelX, panelY, panelW, panelH), new Color(15, 15, 20, 220) * alpha);
-                _fontRenderer.DrawBoxBorder(new Rectangle(panelX, panelY, panelW, panelH), Color.HotPink * alpha, 2);
+                _fontRenderer.DrawBoxBorder(new Rectangle(panelX, panelY, panelW, panelH), UiPalette.Current.Accent * alpha, 2);
                 _fontRenderer.DrawTextCentered(_scrollNotificationText, panelX + panelW / 2, panelY + panelH / 2, Color.White * alpha);
                 _spriteBatch.End();
             }

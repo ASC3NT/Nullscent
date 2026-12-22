@@ -1,6 +1,6 @@
-# Relevo para Gemini Neon Medium — 22 de diciembre de 2026
+# Relevo — 22 de diciembre de 2026
 
-**Primer paso pendiente: medir Song Select antes de migrarlo.** No comenzar por el editor de temas. Último código verificado: `7b3a457`, rama local `feature/ui-design-system`. El commit de documentación posterior no cambia el ejecutable. No hay push, merge ni nueva distribución. Proyecto en `C:\Users\Alguien\source\repos\Nullscent`. Este relevo no requiere acceso a conversaciones, temporales ni servicios externos.
+**Primer paso pendiente: bloque de Themes y personalización (`ThemeSerializer`, `ThemeManager`, sección Apariencia en Ajustes y pruebas).** Último código funcional verificado: `896e447`, rama local `feature/ui-design-system`. No hay push, merge ni nueva distribución. Proyecto en `C:\Users\Alguien\source\repos\Nullscent`. Este relevo no requiere acceso a conversaciones, temporales ni servicios externos.
 
 ## Qué quiere conseguir el usuario
 
@@ -21,6 +21,9 @@ Nullscent es un Practice Client de osu!mania. El verde no es el objetivo final: 
 |c627a34|Composición inmutable, tipos de valor, métricas, escala, movimiento, layout, contexto, consumo de modal y tests.|
 |0783122|Controles inmediatos y primera migración de Ajustes.|
 |7b3a457|Menú principal, números de botones precalculados, un contexto por dibujo de Ajustes, revisión de costes.|
+|f3e3ed6|Documentación de relevo inicial de Codex.|
+|c66f5d1|Banco sintético aislado de Song Select (10 000 sets Unicode, ratings mixtos, foco distinto de selección) y línea base en `tools/UiBench`.|
+|896e447|Migración de Song Select al Design System (`UiContext`, `UiCard`, `UiButton`, `Metrics.CardHeight`, `Motion.Blend`, `UiType`), `BeatmapSet.MaxStarsAt` sin asignaciones, pruebas y comparación A-B-B-A.|
 
 **No versionados intencionadamente:** archivo raíz llamado `.png`, zip personal en `Nullscent/Skin/` y `Nullscent_Architecture_Dossier_2026-10-14.md`. No borrar ni añadir. La carpeta Skin restante no significa que falten las fuentes. Revisar de nuevo si aparecen otros archivos. El proceso Debug ya abierto era el del usuario y no se cerró. No está ejecutando automáticamente los cambios compilados en TEMP.
 
@@ -40,4 +43,7 @@ Nullscent es un Practice Client de osu!mania. El verde no es el objetivo final: 
 
 ## Siguiente sesión sugerida
 
-Primero verificar rama y conservar cambios nuevos. Hacer un commit de banco sintético para Song Select con equivalencia antes/después; después un commit de migración y tests, solo si pasa la comparación. Continuar con temas y personalización según PLAN. Si hay poco contexto, terminar un único bloque bien verificado y actualizar esta página en vez de dejar un cambio masivo a medias.
+Primero verificar rama y estado de Git. Implementar el bloque de **Themes y personalización** en commits pequeños y verificados:
+1. `Ui/Themes/ThemeSerializer.cs`, `Ui/Themes/ThemeManager.cs` y `ThemeSelfTests` integrados en `--skin-tests` (adaptando [BORRADOR_TEMAS.md](BORRADOR_TEMAS.md), usando únicamente `UiTheme.Validate` sin duplicar validación, rechazando números de enum/espacios en hex/tamaño >16 KiB/escritura en `osu!stable`).
+2. Carga inicial de tema en `Game1` (sin sobrescribir archivo corrupto; fallback seguro a `UiTheme.Default` con aviso) y actualización del cursor nativo de reserva al cambiar paleta.
+3. Sección **Apariencia** en `SettingsOverlay` (sin desplazar Biblioteca ni Pantalla): presets oscuro/claro/personalizable, acento, densidad, escala, movimiento reducido, previsualización sin guardar, Aplicar/Cancelar/Escape/Restablecer e importar/exportar con validación.

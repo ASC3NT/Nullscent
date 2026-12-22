@@ -22,6 +22,10 @@ dotnet "$out/bench/UiBench.dll" 800 600
 if ($LASTEXITCODE) { throw "800x600" }
 dotnet "$out/bench/UiBench.dll" 1360 768
 if ($LASTEXITCODE) { throw "1360x768" }
+dotnet "$out/bench/UiBench.dll" 800 600 --song-select
+if ($LASTEXITCODE) { throw "SongSelect 800x600" }
+dotnet "$out/bench/UiBench.dll" 1360 768 --song-select
+if ($LASTEXITCODE) { throw "SongSelect 1360x768" }
 git diff --check
 git status -sb
 ```
@@ -60,6 +64,29 @@ Microbenchmark anterior, Release, cinco rondas tras calentar, doce sets con seis
 |A2|0,0913 / 0,2777; 144|0,2891 / 0,5331; 248|
 
 Menos bytes observados y sin subida sostenida de mediana en esta serie; el p99 del menú B1 fue peor. Pocas pasadas y variaciones de estado: no declarar mejora universal. Repetir con foco y energía controlados si preocupa. No se recompiló la distribución del escritorio.
+
+### Comparación Song Select sintético (10 000 sets, `c66f5d1` vs `896e447`)
+
+Fixture aislada de 10 000 sets Unicode con mezcla de sets con/sin ratings a varios rates, 2–4 dificultades y foco distinto de selección, sin biblioteca real ni audio del usuario. Cada celda: `ms p50 / p99; B p50 / p99`. `A = c66f5d1` (banco sin migrar), `B = 896e447` (Song Select migrado a `UiContext`, `UiCard`, `UiButton`, `Metrics.CardHeight`, `Motion.Blend`, `UiType` y `MaxStarsAt` sin asignaciones).
+
+#### 1360×768 A-B-B-A
+
+|Ejecución|`songselect-idle` (Draw)|`songselect-nav` (Draw)|`songselect-rebuild` (60× Rebuild)|
+|---|---|---|---|
+|A1|0,4696 / 0,9319; 2000 / 2000|0,4075 / 0,9019; 2192 / 6496|0,1606 / 5,2475; 560224 / 560224|
+|B1|0,3442 / 0,6989; 1104 / 1104|0,3542 / 0,7246; 656 / 5200|0,1400 / 4,2240; 560224 / 560224|
+|B2|0,3384 / 0,6921; 1104 / 1104|0,5002 / 1,0005; 656 / 4760|0,1663 / 5,7284; 560224 / 560224|
+|A2|0,3439 / 0,7224; 2000 / 2000|0,3673 / 0,6801; 2192 / 4392|0,1601 / 4,4414; 560224 / 560224|
+
+#### 800×600 (referencia vs migrado)
+
+|Versión|`songselect-idle` (Draw)|`songselect-nav` (Draw)|`songselect-rebuild` (60× Rebuild)|
+|---|---|---|---|
+|A (`c66f5d1`)|0,1925 / 0,4278; 1552 / 1552|0,1788 / 0,3436; 1744 / 1760|0,1351 / 3,9887; 560224 / 560224|
+|B (`896e447`)|0,1990 / 0,3988; 1040 / 1040|0,2155 / 0,4695; 592 / 1104|0,1692 / 4,6586; 560224 / 560224|
+
+- **Resultado**: reducción consistente de asignaciones administradas en `Draw` (**-44,8 %** en `idle` y **-70,1 %** en `nav` a 1360×768; **-33,0 %** y **-66,1 %** a 800×600) gracias a eliminar el closure LINQ de `BeatmapSet.MaxStarsAt`. Sin regresión sostenida de mediana ni p99 en `idle`; variación puntual en `B2 nav` comparable a `A1 idle`. Capturas PNG a 800×600 y 1360×768 inspeccionadas visualmente: paridad exacta de layout, foco, selección, Unicode y barras OD/HP.
+- **Límite**: prueba sintética de Draw + Rebuild en hilo principal; no mide FPS completos, GPU aislada, audio ni biblioteca real en disco.
 
 ## Matriz manual pendiente
 

@@ -88,6 +88,14 @@ Fixture aislada de 10 000 sets Unicode con mezcla de sets con/sin ratings a vari
 - **Resultado**: reducción consistente de asignaciones administradas en `Draw` (**-44,8 %** en `idle` y **-70,1 %** en `nav` a 1360×768; **-33,0 %** y **-66,1 %** a 800×600) gracias a eliminar el closure LINQ de `BeatmapSet.MaxStarsAt`. Sin regresión sostenida de mediana ni p99 en `idle`; variación puntual en `B2 nav` comparable a `A1 idle`. Capturas PNG a 800×600 y 1360×768 inspeccionadas visualmente: paridad exacta de layout, foco, selección, Unicode y barras OD/HP.
 - **Límite**: prueba sintética de Draw + Rebuild en hilo principal; no mide FPS completos, GPU aislada, audio ni biblioteca real en disco.
 
+### Verificación tras Themes y sección Apariencia (`4dde500`, `854b8b8`)
+
+- **Compilaciones y suites**: Debug, `--skin-tests` (incluyendo `ThemeSelfTests`, 5 768 paletas, 45 pruebas de skin, `MenuFlowSelfTests` con 6 y 7 pestañas, y biblioteca sintética de 10 000 charts), Release y `UiBench` pasaron con **0 errores y 0 advertencias**.
+- **`UiBench` en `854b8b8`**:
+  - `800×600`: `main` `0,0674 / 0,1467 ms; 24 B`; `settings` `0,1590 / 0,3332 ms; 64 B`; `songselect-idle` `0,1801 / 0,3327 ms; 1040 B`; `songselect-nav` `0,1868 / 0,3612 ms; 736 / 1104 B`.
+  - `1360×768`: `main` `0,0937 / 0,2338 ms; 24 B`; `settings` `0,2214 / 0,4402 ms; 96 B`; `songselect-idle` `0,3951 / 0,8759 ms; 1104 B`; `songselect-nav` `0,3609 / 0,8002 ms; 656 / 3000 B`.
+- **Inspección visual PNG (`800×600` y `1360×768`)**: `BIBLIOTECA` y `PANTALLA` conservan los primeros puestos; `APARIENCIA` muestra presets, acento, densidad, escala de texto y movimiento reducido; las 7 pestañas inferiores (`BIBLIOTECA`, `PANTALLA`, `TEMA`, `SKIN`, `CONTROLES`, `JUGABILIDAD`, `AUDIO`) no se solapan ni invaden las filas.
+
 ## Matriz manual pendiente
 
 - Ventana 800×600 y 1024×768, 1360/1366×768, 1440×1080, 1920×1080, 2560×1440 y ultrawide cuando sea posible. Cambiar ventana/sin bordes/exclusivo, Alt+Tab, DPI. Comprobar cursor y rectángulos antes y después del cambio.

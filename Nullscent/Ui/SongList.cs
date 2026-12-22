@@ -69,7 +69,19 @@ namespace Nullscent.UI
         public string FullDisplayName => $"{DisplayArtist} - {DisplayTitle}";
 
         public double? MaxStarsAt(double rate)
-            => Difficulties.Max(difficulty => difficulty.StarRatings?.AtRate(rate));
+        {
+            double? max = null;
+            for (int i = 0; i < Difficulties.Count; i++)
+            {
+                if (Difficulties[i].StarRatings is { } ratings)
+                {
+                    double value = ratings.AtRate(rate);
+                    if (!max.HasValue || value > max.Value)
+                        max = value;
+                }
+            }
+            return max;
+        }
 
         internal BeatmapSet? Filter(BeatmapSearch query)
         {

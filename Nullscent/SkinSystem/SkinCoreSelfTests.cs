@@ -622,8 +622,18 @@ namespace Nullscent.Skin
                 Assert(mode.JudgementFramesPerSecond == 60,
                     "Mania hit bursts should retain their fixed 60 FPS rate despite the general animation setting.");
                 Assert(mode.Lanes[2].BodyMode == NoteBodyRenderMode.TileFromHead, "Per-column body style should survive normalization.");
-                Assert(mode.LongBodyStyle.HeightMode == SpriteHeightMode.ReferenceWidthAspect,
-                    "Legacy long-note body tiles must use WidthForNoteHeightScale just like the head and tail.");
+                Assert(mode.LongBodyStyle.HeightMode == SpriteHeightMode.LogicalTextureHeight,
+                    "Legacy long-note body tiles must preserve their logical texture height independently from ColumnWidth.");
+                Assert(mode.NoteStyle.HeightMode == SpriteHeightMode.ReferenceWidthAspect
+                    && mode.LongHeadStyle.HeightMode == SpriteHeightMode.ReferenceWidthAspect
+                    && mode.LongTailStyle.HeightMode == SpriteHeightMode.ReferenceWidthAspect,
+                    "Legacy notes, LN heads, and LN tails must keep ReferenceWidthAspect scaling.");
+                AssertNear(
+                    Nullscent.Rulesets.Mania.UI.Drawables.LongNoteRenderRules.GetPieceHeight(
+                        new SkinSpriteMetrics(1f, mode.LongBodyStyle.HeightMode, 0f, mode.NoteHeightReferenceWidth ?? 0f, 0f, 0f, null),
+                        148f, 20000f, 111f, 111f, 720f / 768f, 1f),
+                    20000f * (720f / 768f),
+                    "Tiled legacy LN body height must follow logical texture height instead of compressing when texture width exceeds lane width.");
                 Assert(!mode.ReceptorStyle.Animate
                     && mode.StageAssetAnimations["left"] == false
                     && mode.StageAssetAnimations["right"] == false

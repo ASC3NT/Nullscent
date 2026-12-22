@@ -419,10 +419,12 @@ namespace Nullscent.Skin
                     LongBodyStyle = new SpriteStyleDefinition
                     {
                         LaneWidthRatio = 1f,
-                        // The legacy contract derives all note and LN piece heights
-                        // from WidthForNoteHeightScale (or the smallest column width).
-                        // Texture aspect is not allowed to change height per lane.
-                        HeightMode = SpriteHeightMode.ReferenceWidthAspect,
+                        // Legacy tiled hold bodies stretch horizontally to ColumnWidth while
+                        // preserving their 1x logical texture height in 768-high design units
+                        // (matching osu!stable and ReceptorStyle). Scaling body tile height by
+                        // ReferenceWidth / textureWidth compresses tall/wide body assets (such as
+                        // rounded tail caps drawn inside tiled hold-body textures) vertically.
+                        HeightMode = SpriteHeightMode.LogicalTextureHeight,
                         FramesPerSecond = 30,
                         Timing = compatibilityMode == LegacySkinCompatibilityMode.Lazer
                             ? AnimationTimingDefinition.FixedFrameDuration(30d)

@@ -1,6 +1,7 @@
 # Agregar opciones a Settings
 
-El panel se construye en `Screens/SettingsOverlay.cs`, dentro de `Initialize()`. Añade cada fila después del encabezado de su categoría.
+Las filas están en `Nullscent/Screens/SettingsOverlay.Sections.cs`, agrupadas en métodos por categoría. Añade cada fila al método correspondiente.
+El orden de las categorías se define en `Initialize()` de `SettingsOverlay.cs`. Para una categoría nueva, crea un método con `AddSection("NOMBRE")` y sus filas, y llámalo allí antes de inicializar el estado de entrada.
 
 ## Opción existente
 El ejemplo real de Show FPS usa un interruptor:

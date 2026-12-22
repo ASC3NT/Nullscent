@@ -104,11 +104,11 @@ namespace Nullscent.Screens
             RefreshSkinSelector();
 
             AddLibrarySettings();
+            AddDisplaySettings();
             AddSkinSettings();
             AddControlsSettings();
             AddGameplaySettings();
             AddAudioSettings();
-            AddDisplaySettings();
             _bindingKeyCount = _inputManager.ActiveKeyCount;
             _previousKeyState = Keyboard.GetState();
             _prevMouseState = _game.GetUiMouseState();

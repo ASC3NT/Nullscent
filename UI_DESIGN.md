@@ -1,4 +1,4 @@
-# Sistema de interfaz de Nullscent
+﻿# Sistema de interfaz de Nullscent
 
 ## Línea base f832fbd
 
@@ -23,3 +23,6 @@ Para repetir la referencia usar el commit del banco previo a la migración. No i
 |800 ajustes|0,1338 / 0,2342|248 / 248|
 
 Antes: suite determinista completa correcta, incluidas 5768 paletas y biblioteca sintética de 10 000 mapas. En 800×600 se ven nueve filas y seis accesos, Biblioteca y Pantalla primero. Preservar Escape modal, arrastre con guardado al soltar, navegación sin seleccionar y render de filas visibles. Las medias comunicadas por el jugador no son mediciones de este banco. Comprobar por separado el juego real, cambio de modo de pantalla y bibliotecas del usuario.
+
+## Decisión: composición mínima
+Un único tema inmutable evita valores parciales al cambiar de paleta. Contexto y métricas son tipos de valor, sin árbol retenido ni reflexión por fotograma. No se duplica la conversión del puntero de Game1. Se conserva el consumo de entrada durante el cierre modal. El escalado usa el viewport interno, no vuelve a aplicar DPI. Banco 800: 0,0631 / 0,1328 ms p50, sin aumento de bytes.

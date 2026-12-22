@@ -688,7 +688,7 @@ namespace Nullscent
 
                 bool modalBeforeUpdate = SettingsOwnInput;
                 _settingsOverlay?.Update(gameTime);
-                bool modal = modalBeforeUpdate || SettingsOwnInput;
+                bool modal = UiInputRouter.Consumed(modalBeforeUpdate, SettingsOwnInput);
                 if (modal != _settingsWereModal && _stateManager?.CurrentScreen is ManiaGameplayScreen gameplay)
                     gameplay.SetSettingsSuspended(modal);
                 _settingsWereModal = modal;

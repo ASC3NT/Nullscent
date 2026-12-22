@@ -476,6 +476,7 @@ namespace Nullscent.Screens
         {
             if (!IsVisible) return;
 
+            var ui = _game.Ui;
             var spriteBatch = _game.SpriteBatch;
             var mouseState = _game.GetUiMouseState();
 
@@ -514,11 +515,11 @@ namespace Nullscent.Screens
             // Offsets de deslizamiento lateral entre los dos sub-paneles
 
             // Título de Configuración (desliza con el panel estándar)
-            _game.Ui.Use(UiType.Page);
+            ui.Use(UiType.Page);
             if (!_showKeybinds) _fontRenderer.DrawText("AJUSTES", new Vector2(lx + 10, 25), Palette.AccentText, 1.0f);
             if (!_showKeybinds && _game.StableLibraryPath is { } libraryPath && _scrollOffset < 2)
             {
-                _game.Ui.Use(UiType.Label);
+                ui.Use(UiType.Label);
                 _fontRenderer.DrawText(FitSelectorText(libraryPath, lw - 20), lx + 10, 65, Palette.Secondary);
             }
 
@@ -535,7 +536,7 @@ namespace Nullscent.Screens
                 {
                     _fontRenderer.DrawBox(new Rectangle(lx, yPos - 5, lw, ih - 6), Palette.Panel);
                     _fontRenderer.DrawBox(new Rectangle(lx, yPos - 5, 3, ih - 6), Palette.Accent * 0.6f);
-                    _game.Ui.Use(UiType.Section);
+                    ui.Use(UiType.Section);
                     _fontRenderer.DrawText(item.Name, new Vector2(lx + 10, yPos + 4), Palette.AccentText, 1.0f);
                     // Línea decorativa
                     var lineRect = new Rectangle(lx + 10, yPos + 22, lw - 20, 1);
@@ -554,7 +555,7 @@ namespace Nullscent.Screens
                 }
 
                 // Nombre
-                _game.Ui.Use(UiType.Body);
+                ui.Use(UiType.Body);
                 Color textColor = Color.Lerp(Palette.Secondary, Palette.Text, progress);
                 _fontRenderer.DrawText(FitSelectorText(item.Name, item.IsSelector ? lw - 250 : item.IsSlider ? lw - 195 : lw - 165),
                     new Vector2(lx + 12, yPos), textColor, 1.0f);
@@ -563,12 +564,12 @@ namespace Nullscent.Screens
                 {
                     var sliderRect = new Rectangle(lx + lw - 170, yPos + 6, 110, 16);
                     item.SliderBounds = sliderRect;
-                    UiSlider.Draw(_game.Ui, sliderRect, item.GetSliderValue(), item.MinSliderValue, item.MaxSliderValue, item.GetValue(), progress > 0.5f);
+                    UiSlider.Draw(ui, sliderRect, item.GetSliderValue(), item.MinSliderValue, item.MaxSliderValue, item.GetValue(), progress > 0.5f);
                 }
                 else if (item.IsToggle)
                 {
                     var toggleRect = new Rectangle(lx + lw - 140, yPos + 1, 125, 22);
-                    UiToggle.Draw(_game.Ui, toggleRect, item.GetValue(), item.ToggleEnabled());
+                    UiToggle.Draw(ui, toggleRect, item.GetValue(), item.ToggleEnabled());
                 }
                 else if (item.IsSelector)
                 {
@@ -577,13 +578,13 @@ namespace Nullscent.Screens
                     _fontRenderer.DrawBox(selectorRect, selectorColor);
                     _fontRenderer.DrawBoxBorder(selectorRect, progress > 0.5f || item.IsSelectorOpen ? Palette.Accent : Palette.Text * 0.3f, 1);
 
-                    _game.Ui.Use(UiType.Label);
+                    ui.Use(UiType.Label);
                     _fontRenderer.DrawTextCentered(FitSelectorText(item == _librarySelector ? (_game.StableLibraryPath == null ? "Desconectada" : "Solo lectura")
                         : item == _resolutionSelector ? $"{_game.WindowWidth}×{_game.WindowHeight}" : item.GetValue(), selectorRect.Width - 24), selectorRect.X + (selectorRect.Width - 16) / 2, selectorRect.Y + selectorRect.Height / 2, Palette.Text);
 
                     int arrowX = selectorRect.X + selectorRect.Width - 14;
                     int arrowY = selectorRect.Y + (selectorRect.Height - 10) / 2;
-                    _game.Ui.Use(UiType.Micro);
+                    ui.Use(UiType.Micro);
                     _fontRenderer.DrawText(item.IsSelectorOpen ? "^" : "v", new Vector2(arrowX, arrowY - 2), Palette.AccentText);
                 }
             }
@@ -604,7 +605,7 @@ namespace Nullscent.Screens
                 if (_jumpedSection >= startIndex && _jumpedSection < endIndex)
                     active = _sections.IndexOf(_jumpedSection);
 
-                _game.Ui.Use(UiType.Label);
+                ui.Use(UiType.Label);
                 for (int i = 0; i < _sections.Count; i++)
                 {
                     var tab = SectionBounds((int)_currentX, _game.WindowHeight, i, _sections.Count);
@@ -612,7 +613,7 @@ namespace Nullscent.Screens
                     string title = _settingItems[_sections[i]].Name;
                     if (title == "SKIN Y EFECTOS") title = "SKIN";
                     float scale = Math.Min(1f, (tab.Width - 6) / Math.Max(1f, _fontRenderer.MeasureText(title).X));
-                    UiButton.Draw(_game.Ui, tab, title, i == active, hovered, scale: scale);
+                    UiButton.Draw(ui, tab, title, i == active, hovered, scale: scale);
                 }
             }
 
@@ -623,7 +624,7 @@ namespace Nullscent.Screens
                 int kY = FirstRow;
 
                 // Título de la sección
-                _game.Ui.Use(UiType.Title);
+                ui.Use(UiType.Title);
                 _fontRenderer.DrawText("ASIGNACIÓN DE TECLAS", new Vector2(kX + 10, 20), Palette.AccentText, 1.0f);
 
                 // Botón "Back"
@@ -631,7 +632,7 @@ namespace Nullscent.Screens
                 bool backHovered = backRect.Contains(mouseState.X, mouseState.Y);
                 _fontRenderer.DrawBox(backRect, backHovered ? Palette.Track : Palette.Control);
                 _fontRenderer.DrawBoxBorder(backRect, backHovered ? Palette.Accent : Palette.Outline, 1);
-                _game.Ui.Use(UiType.Label);
+                ui.Use(UiType.Label);
                 _fontRenderer.DrawTextCentered("< Volver", backRect.X + backRect.Width / 2, backRect.Y + backRect.Height / 2, Palette.Text);
 
                 // Selector de K (4K - 7K)
@@ -652,7 +653,7 @@ namespace Nullscent.Screens
                     _fontRenderer.DrawBox(btnRect, btnBg);
                     _fontRenderer.DrawBoxBorder(btnRect, isBtnActive ? Palette.Text : Palette.Outline, 1);
 
-                    _game.Ui.Use(UiType.Section);
+                    ui.Use(UiType.Section);
                     _fontRenderer.DrawTextCentered($"{k}K", btnX + btnW / 2, selectorY + btnH / 2, isBtnActive ? Palette.OnAccent : Palette.Text);
                 }
 
@@ -666,7 +667,7 @@ namespace Nullscent.Screens
                         int rowY = keyRowsY + c * (rowH + 6);
                         if (rowY > _game.WindowHeight - 20) break; // Culling por si sale de pantalla
 
-                        _game.Ui.Use(UiType.Section);
+                        ui.Use(UiType.Section);
                         _fontRenderer.DrawText($"Columna {c + 1}:", new Vector2(kX + 20, rowY + 5), Palette.Text, 1.0f);
 
                         var bindBtnRect = new Rectangle(kX + 130, rowY, lw - 140, rowH);
@@ -678,7 +679,7 @@ namespace Nullscent.Screens
                         _fontRenderer.DrawBox(bindBtnRect, bindBtnColor);
                         _fontRenderer.DrawBoxBorder(bindBtnRect, borderCol, 1);
 
-                        _game.Ui.Use(UiType.Section);
+                        ui.Use(UiType.Section);
                         string keyText = isBindingThis ? "Pulsa una tecla…" : keys[c].ToString();
                         _fontRenderer.DrawTextCentered(keyText, bindBtnRect.X + bindBtnRect.Width / 2, bindBtnRect.Y + bindBtnRect.Height / 2, isBindingThis ? Palette.Warning : Palette.Text);
                     }
@@ -723,7 +724,7 @@ namespace Nullscent.Screens
                         _fontRenderer.DrawBox(optRect, Palette.Selected);
                     }
 
-                    _game.Ui.Use(UiType.Label);
+                    ui.Use(UiType.Label);
                     Color optColor = optHovered || optSelected ? Palette.Text : Palette.Secondary;
                     _fontRenderer.DrawTextCentered(FitSelectorText(activeOpenSelector.SelectorOptions[o], optRect.Width - 14), optRect.X + optRect.Width / 2, optRect.Y + optRect.Height / 2, optColor);
                 }
@@ -731,7 +732,7 @@ namespace Nullscent.Screens
 
             var close = CloseBounds;
             _fontRenderer.DrawBox(close, close.Contains(mouseState.Position) ? Palette.Accent : Palette.Control);
-            _game.Ui.Use(UiType.Section);
+            ui.Use(UiType.Section);
             _fontRenderer.DrawTextCentered("Cerrar", close.Center.X, close.Center.Y, close.Contains(mouseState.Position) ? Palette.OnAccent : Palette.Text);
             spriteBatch.End();
         }

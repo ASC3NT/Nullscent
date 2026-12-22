@@ -17,6 +17,20 @@ namespace Nullscent.Core
         public static void RunAll()
         {
             UiPaletteSelfTests.RunAll();
+            Check(UiInputRouter.Consumed(true, false) && UiInputRouter.Consumed(false, true) &&
+                !UiInputRouter.Consumed(false, false), "modal frame routing");
+            var motion = UiTheme.Default.Motion;
+            var animation = new UiAnimation();
+            for (int i = 0; i < 6; i++) animation.Approach(1, motion.Blend(UiMotion.Menu, 1f / 60));
+            Check(Math.Abs(animation.Value - motion.Blend(UiMotion.Menu, .1f)) < .0001f &&
+                new UiMotion(true).Blend(UiMotion.Menu, 0) == 1, "frame independent and reduced motion");
+            Check(new UiScale(800, 600).Menu == .65f && new UiScale(3440, 1440).Menu == 1 &&
+                UiTheme.Default.Typography.Size(UiType.Body) == 16, "scale and type defaults");
+            foreach (var density in Enum.GetValues<UiDensity>())
+            {
+                int row = new UiMetrics(density).SettingsRow;
+                Check(UiLayout.VisibleRows(600, row) * row <= 430, "density fits");
+            }
             foreach (int height in new[] { 600, 720, 768, 1080 })
             {
                 int right = 20;

@@ -11,14 +11,15 @@ internal sealed class UiPalette
     // Relative tint strengths: navigation should be subtler than a confirmed selection.
     private const float SelectionTint = .28f, FocusTint = .21f, HoverFraction = .65f;
 
-    public static UiPalette Current { get; private set; } = new(
+    public static UiPalette Current => UiTheme.Current.Colors;
+    internal static UiPalette Default { get; } = new(
         accent: new Color(60, 190, 130),
         canvas: new Color(11, 13, 18),
         panel: new Color(28, 32, 39));
 
     // Call on the game thread between frames. Never mutate a palette during a draw.
     internal static void Apply(UiPalette palette) =>
-        Current = palette ?? throw new ArgumentNullException(nameof(palette));
+        UiTheme.Apply(UiTheme.Current with { Colors = palette ?? throw new ArgumentNullException(nameof(palette)) });
 
     public Color Canvas { get; }
     public Color CanvasText { get; }

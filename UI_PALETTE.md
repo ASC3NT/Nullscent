@@ -1,6 +1,6 @@
-# Paleta de la interfaz de Nullscent
+﻿# Paleta de la interfaz de Nullscent
 
-Para cambiar la identidad visual, edita `UiPalette.Current` en [UiPalette.cs](Nullscent/Ui/UiPalette.cs) y recompila. No hace falta editar ninguna pantalla ni la configuración del jugador.
+Para cambiar la identidad visual, edita `UiPalette.Default` en [UiPalette.cs](Nullscent/Ui/DesignSystem/UiPalette.cs) y recompila. No hace falta editar ninguna pantalla ni la configuración del jugador.
 
 | Base | Uso |
 | --- | --- |

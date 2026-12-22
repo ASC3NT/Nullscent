@@ -1,5 +1,7 @@
 # Agregar opciones a Settings
 
+Los colores de la interfaz se definen en [la guía de paleta](UI_PALETTE.md). Usa los roles existentes para los controles nuevos.
+
 Las filas están en `Nullscent/Screens/SettingsOverlay.Sections.cs`, agrupadas en métodos por categoría. Añade cada fila al método correspondiente.
 El orden de las categorías se define en `Initialize()` de `SettingsOverlay.cs`. Para una categoría nueva, crea un método con `AddSection("NOMBRE")` y sus filas, y llámalo allí antes de inicializar el estado de entrada.
 La biblioteca de osu!stable debe permanecer siempre como primera categoría; Display va después.
@@ -7,7 +9,7 @@ La biblioteca de osu!stable debe permanecer siempre como primera categoría; Dis
 ## Opción existente
 El ejemplo real de Show FPS usa un interruptor:
 ```csharp
-AddToggle("Show FPS", () => _settings.ShowFPS, value => { _settings.ShowFPS = value; _settings.Save(); });
+AddToggle("Mostrar FPS", () => _settings.ShowFPS, value => { _settings.ShowFPS = value; _settings.Save(); });
 ```
 
 `read` consulta el valor actual y `write` recibe el nuevo valor; ahí se aplica y se guarda. La fila no crea la función por sí sola.

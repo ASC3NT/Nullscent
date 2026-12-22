@@ -504,10 +504,10 @@ namespace Nullscent.Rulesets.Mania.UI
 
             if (stageLeft == null && stageRight == null)
             {
-                // Dibujar bordes laterales de pista predeterminados (Stage Sidebars) - estilo neón brillante (rosa)
+                // Dibujar bordes laterales de pista predeterminados (Stage Sidebars) - estilo neón
                 var leftBorderRect = new Rectangle(_stageX - 4, fieldTop, 4, fieldHeight);
                 var rightBorderRect = new Rectangle(_stageX + _stageWidth, fieldTop, 4, fieldHeight);
-                Color neonColor = new Color(255, 102, 171); // Magenta de osu!
+                Color neonColor = UiPalette.Current.Accent;
 
                 _spriteBatch.Draw(_whitePixel, leftBorderRect, neonColor);
                 _spriteBatch.Draw(_whitePixel, rightBorderRect, neonColor);

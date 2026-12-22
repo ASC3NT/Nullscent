@@ -109,9 +109,9 @@ namespace Nullscent.UI
 
             _spriteBatch.Begin(SpriteSortMode.Deferred, BlendState.NonPremultiplied);
 
-            // Draw background (semi-transparent dark)
+            // Draw background (theme surface)
             var bgRect = new Rectangle(0, 0, _screenWidth, _screenHeight);
-            _spriteBatch.Draw(_pixel, bgRect, new Color(15, 15, 20, (int)(225 * fadeAlpha)));
+            _spriteBatch.Draw(_pixel, bgRect, new Color(UiPalette.Current.Dialog, (int)(255 * fadeAlpha)));
 
             // Draw spinner circle (animated)
             DrawSpinner(fadeAlpha);
@@ -125,13 +125,13 @@ namespace Nullscent.UI
         private void DrawSpinner(float fadeAlpha)
         {
             // Draw outer ring (static)
-            DrawCircleOutline(_spinnerX, _spinnerY, SPINNER_RADIUS, Color.White * 0.3f * fadeAlpha, 3);
+            DrawCircleOutline(_spinnerX, _spinnerY, SPINNER_RADIUS, UiPalette.Current.Text * 0.3f * fadeAlpha, 3);
 
             // Draw rotating arc
-            DrawRotatingArc(_spinnerX, _spinnerY, SPINNER_RADIUS, (float)_spinnerRotation, Color.Cyan * fadeAlpha);
+            DrawRotatingArc(_spinnerX, _spinnerY, SPINNER_RADIUS, (float)_spinnerRotation, UiPalette.Current.AccentText * fadeAlpha);
 
             // Draw inner circle
-            DrawCircleOutline(_spinnerX, _spinnerY, SPINNER_RADIUS / 2, Color.White * 0.5f * fadeAlpha, 2);
+            DrawCircleOutline(_spinnerX, _spinnerY, SPINNER_RADIUS / 2, UiPalette.Current.Text * 0.5f * fadeAlpha, 2);
         }
 
         private void DrawCircleOutline(int x, int y, int radius, Color color, int thickness)
@@ -204,7 +204,7 @@ namespace Nullscent.UI
             loadingText += new string('.', dots);
 
             _fontRenderer.SetFontSize(24);
-            _fontRenderer.DrawTextCentered(loadingText, _spinnerX, _spinnerY + SPINNER_RADIUS + 30, Color.White * fadeAlpha);
+            _fontRenderer.DrawTextCentered(loadingText, _spinnerX, _spinnerY + SPINNER_RADIUS + 30, UiPalette.Current.Text * fadeAlpha);
         }
 
         public void Dispose()

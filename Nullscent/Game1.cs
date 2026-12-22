@@ -814,7 +814,7 @@ namespace Nullscent
                     
                     var bgRect = new Rectangle(x, y, width, height);
                     _fontRenderer.DrawBox(bgRect, new Color(20, 20, 25, 200) * alpha);
-                    _fontRenderer.DrawBoxBorder(bgRect, Color.HotPink * alpha, 2);
+                    _fontRenderer.DrawBoxBorder(bgRect, UiPalette.Current.Accent * alpha, 2);
                     
                     _fontRenderer.SetFontSize(14);
                     string volText = $"VOL: {(int)(_settings.MasterVolume * 100)}%";
@@ -832,7 +832,7 @@ namespace Nullscent
                     if (fillW > 0)
                     {
                         var barFillRect = new Rectangle(barX, barY, fillW, barH);
-                        _fontRenderer.DrawBox(barFillRect, Color.HotPink * alpha);
+                        _fontRenderer.DrawBox(barFillRect, UiPalette.Current.Accent * alpha);
                     }
                     
                     _spriteBatch.End();

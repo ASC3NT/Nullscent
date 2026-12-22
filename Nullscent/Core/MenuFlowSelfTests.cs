@@ -41,14 +41,17 @@ namespace Nullscent.Core
             }
             foreach (int height in new[] { 600, 720, 768, 1080 })
             {
-                int right = 20;
-                for (int i = 0; i < 6; i++)
+                for (int tabCount = 6; tabCount <= 7; tabCount++)
                 {
-                    var tab = Screens.SettingsOverlay.SectionBounds(0, height, i, 6);
-                    Check(tab.Left >= right && tab.Right <= 500 && tab.Bottom <= height &&
-                        tab.Top > 110 + Screens.SettingsOverlay.VisibleRows(height) * 44,
-                        "settings section navigation stays clear of controls");
-                    right = tab.Right;
+                    int right = 20;
+                    for (int i = 0; i < tabCount; i++)
+                    {
+                        var tab = Screens.SettingsOverlay.SectionBounds(0, height, i, tabCount);
+                        Check(tab.Left >= right && tab.Right <= 500 && tab.Bottom <= height &&
+                            tab.Top > 110 + Screens.SettingsOverlay.VisibleRows(height) * 44,
+                            $"settings section navigation stays clear of controls ({tabCount} tabs)");
+                        right = tab.Right;
+                    }
                 }
             }
             Check(new GameSettings().MasterVolume == .30f, "fresh master volume");

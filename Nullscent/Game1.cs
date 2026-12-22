@@ -96,6 +96,7 @@ namespace Nullscent
         private readonly PerformanceMonitor _performanceMonitor = new();
         private PerformanceOverlay? _performanceOverlay;
         private readonly FramePacing _pacing = new();
+        private readonly ThemeManager _themeManager = new(ThemeManager.ResolveDefaultPath());
         private long _nextRefreshRateCheck;
         private int _monitorRefreshRate = 60;
         private double _frameLimit;
@@ -107,6 +108,7 @@ namespace Nullscent
         public GameStateManager StateManager => _stateManager!;
         public TrueTypeFontRenderer FontRenderer => _fontRenderer!;
         internal UiContext Ui => new(UiTheme.Current, new UiScale(WindowWidth, WindowHeight), FontRenderer);
+        internal ThemeManager ThemeManager => _themeManager;
         public AudioEngine AudioEngine => _audioEngine!;
         public HitSoundPlayer HitSoundPlayer => _hitSoundPlayer!;
         public GameSettings Settings => _settings;
@@ -403,6 +405,9 @@ namespace Nullscent
             Console.WriteLine("[Game1] Initializing...");
 
             SettingsService.Instance.Initialize(_settings);
+            _themeManager.LoadOrDefault(out string? themeWarning);
+            if (!string.IsNullOrEmpty(themeWarning))
+                Notify(themeWarning, NoticeKind.Warning);
             Window.ClientSizeChanged += OnWindowSizeChanged;
             Console.WriteLine($"[Game1] Window: {WindowWidth}x{WindowHeight} (Fullscreen: {_lastValidFullscreen})");
 

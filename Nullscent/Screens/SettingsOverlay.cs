@@ -30,6 +30,7 @@ namespace Nullscent.Screens
         private OverlaySettingItem? _skinSelector;
         private OverlaySettingItem? _librarySelector;
         private OverlaySettingItem? _resolutionSelector;
+        private OverlaySettingItem? _themeActionsSelector;
         private List<(string Name, string? Path)> _skins = new();
         private readonly List<int> _sections = new();
         private int _jumpedSection = -1;
@@ -103,9 +104,10 @@ namespace Nullscent.Screens
             if (_skinSelector != null) _skinSelector.SelectorOptions = _skins.ConvertAll(s => s.Name).ToArray();
         }
         // Common row helpers. See the settings guide for examples.
-        private void AddSection(string title) => _settingItems.Add(OverlaySettingItem.CreateHeader(title));
+        private void AddSection(string title, string? tabLabel = null) => _settingItems.Add(OverlaySettingItem.CreateHeader(title, tabLabel));
         private void AddToggle(string name, Func<bool> read, Action<bool> write) => _settingItems.Add(OverlaySettingItem.CreateToggle(name, read, () => write(!read())));
-        private void AddSlider(string name, float min, float max, Func<float> read, Action<float> write, Func<float, string> format) => _settingItems.Add(OverlaySettingItem.CreateSlider(name, min, max, read, write, () => format(read())));
+        private void AddSlider(string name, float min, float max, Func<float> read, Action<float> write, Func<float, string> format, bool persistsInSettings = true) =>
+            _settingItems.Add(OverlaySettingItem.CreateSlider(name, min, max, read, write, () => format(read()), persistsInSettings));
         private void AddSelector(string name, string[] options, Func<int> read, Action<int> write) => _settingItems.Add(OverlaySettingItem.CreateSelector(name, options, read, write));
 
         public void Initialize()
@@ -117,6 +119,7 @@ namespace Nullscent.Screens
 
             AddLibrarySettings();
             AddDisplaySettings();
+            AddAppearanceSettings();
             AddSkinSettings();
             AddControlsSettings();
             AddGameplaySettings();
@@ -150,6 +153,8 @@ namespace Nullscent.Screens
         private void Close()
         {
             FinishDrag();
+            if (_game.ThemeManager.CancelPreview())
+                _game.Notify("Vista previa de tema cancelada.");
             IsOpen = false;
             _showKeybinds = false;
             _isBindingKey = false;
@@ -173,12 +178,13 @@ namespace Nullscent.Screens
             if (fraction == _lastDragFraction) return;
             _lastDragFraction = fraction;
             item.OnSliderChanged(item.MinSliderValue + fraction * (item.MaxSliderValue - item.MinSliderValue));
-            _dragChanged = true;
+            if (item.PersistsInSettings)
+                _dragChanged = true;
         }
 
         private Rectangle DropdownBounds(OverlaySettingItem item, int listX, int listWidth, int rowY)
         {
-            bool wide = item == _skinSelector || item == _librarySelector;
+            bool wide = item == _skinSelector || item == _librarySelector || item == _themeActionsSelector;
             var anchor = new Rectangle(wide ? listX : listX + listWidth - 225, rowY + 1, wide ? listWidth : 210, 22);
             return UiDropdown.Bounds(anchor, _game.WindowHeight, item.SelectorOptions.Length);
         }
@@ -579,8 +585,14 @@ namespace Nullscent.Screens
                     _fontRenderer.DrawBoxBorder(selectorRect, progress > 0.5f || item.IsSelectorOpen ? Palette.Accent : Palette.Text * 0.3f, 1);
 
                     ui.Use(UiType.Label);
-                    _fontRenderer.DrawTextCentered(FitSelectorText(item == _librarySelector ? (_game.StableLibraryPath == null ? "Desconectada" : "Solo lectura")
-                        : item == _resolutionSelector ? $"{_game.WindowWidth}×{_game.WindowHeight}" : item.GetValue(), selectorRect.Width - 24), selectorRect.X + (selectorRect.Width - 16) / 2, selectorRect.Y + selectorRect.Height / 2, Palette.Text);
+                    string selectorLabel = item == _librarySelector
+                        ? (_game.StableLibraryPath == null ? "Desconectada" : "Solo lectura")
+                        : item == _resolutionSelector
+                            ? $"{_game.WindowWidth}×{_game.WindowHeight}"
+                            : item == _themeActionsSelector
+                                ? (_game.ThemeManager.HasPendingPreview ? "Sin guardar…" : "Guardado")
+                                : item.GetValue();
+                    _fontRenderer.DrawTextCentered(FitSelectorText(selectorLabel, selectorRect.Width - 24), selectorRect.X + (selectorRect.Width - 16) / 2, selectorRect.Y + selectorRect.Height / 2, Palette.Text);
 
                     int arrowX = selectorRect.X + selectorRect.Width - 14;
                     int arrowY = selectorRect.Y + (selectorRect.Height - 10) / 2;
@@ -610,8 +622,8 @@ namespace Nullscent.Screens
                 {
                     var tab = SectionBounds((int)_currentX, _game.WindowHeight, i, _sections.Count);
                     bool hovered = tab.Contains(mouseState.Position);
-                    string title = _settingItems[_sections[i]].Name;
-                    if (title == "SKIN Y EFECTOS") title = "SKIN";
+                    var header = _settingItems[_sections[i]];
+                    string title = header.TabLabel ?? header.Name;
                     float scale = Math.Min(1f, (tab.Width - 6) / Math.Max(1f, _fontRenderer.MeasureText(title).X));
                     UiButton.Draw(ui, tab, title, i == active, hovered, scale: scale);
                 }
@@ -761,6 +773,8 @@ namespace Nullscent.Screens
         public Func<bool> ToggleEnabled { get; private init; } = () => false;
         public Action OnToggle { get; }
         public bool IsHeader { get; }
+        public string? TabLabel { get; private init; }
+        public bool PersistsInSettings { get; private init; } = true;
         public Rectangle? SliderBounds { get; set; }
 
         // Propiedades de selector dropdown
@@ -794,9 +808,12 @@ namespace Nullscent.Screens
             IsHeader = isHeader;
         }
 
-        public static OverlaySettingItem CreateSlider(string name, float min, float max, Func<float> getSlider, Action<float> onSliderChanged, Func<string> getValue)
+        public static OverlaySettingItem CreateSlider(string name, float min, float max, Func<float> getSlider, Action<float> onSliderChanged, Func<string> getValue, bool persistsInSettings = true)
         {
-            return new OverlaySettingItem(name, getValue, true, min, max, getSlider, onSliderChanged, false, () => {}, false);
+            return new OverlaySettingItem(name, getValue, true, min, max, getSlider, onSliderChanged, false, () => {}, false)
+            {
+                PersistsInSettings = persistsInSettings
+            };
         }
 
         public static OverlaySettingItem CreateToggle(string name, Func<bool> enabled, Action onToggle, Func<string>? inactiveLabel = null)
@@ -805,9 +822,12 @@ namespace Nullscent.Screens
                 false, 0, 0, () => 0, _ => {}, true, onToggle, false) { ToggleEnabled = enabled };
         }
 
-        public static OverlaySettingItem CreateHeader(string title)
+        public static OverlaySettingItem CreateHeader(string title, string? tabLabel = null)
         {
-            return new OverlaySettingItem(title, () => "", false, 0, 0, () => 0, _ => {}, false, () => {}, true);
+            return new OverlaySettingItem(title, () => "", false, 0, 0, () => 0, _ => {}, false, () => {}, true)
+            {
+                TabLabel = tabLabel
+            };
         }
 
         public static OverlaySettingItem CreateSelector(string name, string[] options, Func<int> getIndex, Action<int> onChanged)

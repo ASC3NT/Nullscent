@@ -78,10 +78,10 @@ namespace Nullscent.Screens
             _particles.Clear();
             int particleCount = 45;
             Color[] neonColors = new[] {
-                new Color(255, 102, 171), // Hot pink
-                new Color(186, 85, 211),  // Medium orchid
-                new Color(138, 43, 226),  // Blue violet
-                new Color(0, 191, 255)    // Deep sky blue
+                new Color(60, 190, 130), // Green
+                new Color(38, 150, 125), // Teal
+                new Color(90, 200, 170), // Mint
+                new Color(70, 160, 190) // Blue
             };
 
             for (int i = 0; i < particleCount; i++)
@@ -288,11 +288,22 @@ namespace Nullscent.Screens
             // Título principal con brillo neón
             _fontRenderer.SetFontSize(Math.Max(42, (int)MathF.Round(80f * uiScale)));
             _fontRenderer.DrawTextCentered("NULLSCENT", logoCenter, Color.DeepSkyBlue * 0.15f, 1.0f); // Sombra de brillo
-            _fontRenderer.DrawTextCentered("NULLSCENT", logoCenter - new Vector2(2, 2), Color.HotPink, pulse);
+            _fontRenderer.DrawTextCentered("NULLSCENT", logoCenter - new Vector2(2, 2), new Color(60, 190, 130), pulse);
 
             // Subtítulo
             _fontRenderer.SetFontSize(Math.Max(14, (int)MathF.Round(22f * uiScale)));
             _fontRenderer.DrawTextCentered("osu!mania Practice Client", logoCenter + new Vector2(0, 75f * uiScale), Color.Gray * 0.8f, 1.0f);
+
+            // Pulso visual decorativo, independiente del audio.
+            for (int bar = 0; bar < 13; bar++)
+            {
+                float wave = 0.5f + 0.5f * (float)Math.Sin(gameTime.TotalGameTime.TotalSeconds * 3.0 + bar * 0.65);
+                int barHeight = Math.Max(2, (int)MathF.Round((4f + wave * 12f) * uiScale));
+                int barWidth = Math.Max(2, (int)MathF.Round(3f * uiScale));
+                int barX = (int)MathF.Round(logoCenter.X + (bar - 6) * 9f * uiScale - barWidth / 2f);
+                int barY = (int)MathF.Round(logoCenter.Y + 112f * uiScale - barHeight / 2f);
+                _fontRenderer.DrawBox(new Rectangle(barX, barY, barWidth, barHeight), new Color(60, 190, 130) * (0.35f + wave * 0.35f));
+            }
 
             // BOTONES EN ARCO (LADO DERECHO)
             for (int i = 0; i < _buttons.Count; i++)
@@ -303,20 +314,22 @@ namespace Nullscent.Screens
                 var animBounds = ButtonBounds(i);
 
                 // Colores estilizados
-                Color bgNormal = new Color(25, 25, 35, 180);
-                Color bgHover = new Color(255, 102, 171, 55); // Magenta translúcido en hover
+                Color bgNormal = i == 0 ? new Color(28, 68, 52, 220) : new Color(25, 25, 35, 180);
+                Color bgHover = new Color(60, 190, 130, 55); // Magenta translúcido en hover
                 Color bgColor = Color.Lerp(bgNormal, bgHover, progress);
 
-                Color borderNormal = Color.White * 0.08f;
-                Color borderHover = Color.HotPink;
+                Color borderNormal = i == 0 ? new Color(60, 190, 130) * 0.55f : Color.White * 0.12f;
+                Color borderHover = new Color(60, 190, 130);
                 Color borderColor = Color.Lerp(borderNormal, borderHover, progress);
 
-                Color textNormal = _dimTextColor;
+                Color textNormal = i == 0 ? Color.White : _dimTextColor;
                 Color textHover = Color.White;
                 Color textColor = Color.Lerp(textNormal, textHover, progress);
 
                 // Fondo y borde del botón
                 _fontRenderer.DrawBox(animBounds, bgColor);
+                int markerWidth = Math.Max(2, (int)MathF.Round(4 * uiScale));
+                _fontRenderer.DrawBox(new Rectangle(animBounds.X, animBounds.Y, markerWidth, animBounds.Height), new Color(60, 190, 130) * (i == 0 ? 0.65f : 0.18f + progress * 0.62f));
                 _fontRenderer.DrawBoxBorder(animBounds, borderColor, progress > 0.5f ? 3 : 1);
 
                 // Dibujar texto
@@ -330,7 +343,7 @@ namespace Nullscent.Screens
                 if (progress > 0.1f)
                 {
                     // Pequeña sombra neón de fondo para el texto hovered
-                    _fontRenderer.DrawText(button.Text, textPos + new Vector2(1, 1), Color.HotPink * (progress * 0.5f), 1.0f);
+                    _fontRenderer.DrawText(button.Text, textPos + new Vector2(1, 1), new Color(60, 190, 130) * (progress * 0.5f), 1.0f);
                 }
                 _fontRenderer.DrawText(button.Text, textPos, textColor, 1.0f);
             }
@@ -354,7 +367,7 @@ namespace Nullscent.Screens
                 
                 // Marco
                 _fontRenderer.DrawBox(dialogRect, new Color(20, 20, 25, 240) * _exitOverlayAlpha);
-                _fontRenderer.DrawBoxBorder(dialogRect, Color.HotPink * _exitOverlayAlpha, 2);
+                _fontRenderer.DrawBoxBorder(dialogRect, new Color(60, 190, 130) * _exitOverlayAlpha, 2);
                 
                 // Texto
                 _fontRenderer.SetFontSize(16);
@@ -364,17 +377,17 @@ namespace Nullscent.Screens
                 var yesRect = new Rectangle(centerX - 130, centerY + 15, 105, 34);
                 var mouseState = _game.GetUiMouseState();
                 bool yesHover = yesRect.Contains(mouseState.X, mouseState.Y);
-                Color yesBg = yesHover ? Color.HotPink * 0.3f : new Color(35, 35, 45) * 0.7f;
+                Color yesBg = yesHover ? new Color(60, 190, 130) * 0.3f : new Color(35, 35, 45) * 0.7f;
                 _fontRenderer.DrawBox(yesRect, yesBg * _exitOverlayAlpha);
-                _fontRenderer.DrawBoxBorder(yesRect, (yesHover ? Color.HotPink : Color.Gray) * _exitOverlayAlpha, 1);
+                _fontRenderer.DrawBoxBorder(yesRect, (yesHover ? new Color(60, 190, 130) : Color.Gray) * _exitOverlayAlpha, 1);
                 _fontRenderer.DrawTextCentered("YES (Y)", centerX - 77, centerY + 30, Color.White * _exitOverlayAlpha);
                 
                 // Botón NO
                 var noRect = new Rectangle(centerX + 25, centerY + 15, 105, 34);
                 bool noHover = noRect.Contains(mouseState.X, mouseState.Y);
-                Color noBg = noHover ? Color.HotPink * 0.3f : new Color(35, 35, 45) * 0.7f;
+                Color noBg = noHover ? new Color(60, 190, 130) * 0.3f : new Color(35, 35, 45) * 0.7f;
                 _fontRenderer.DrawBox(noRect, noBg * _exitOverlayAlpha);
-                _fontRenderer.DrawBoxBorder(noRect, (noHover ? Color.HotPink : Color.Gray) * _exitOverlayAlpha, 1);
+                _fontRenderer.DrawBoxBorder(noRect, (noHover ? new Color(60, 190, 130) : Color.Gray) * _exitOverlayAlpha, 1);
                 _fontRenderer.DrawTextCentered("NO (N)", centerX + 77, centerY + 30, Color.White * _exitOverlayAlpha);
             }
 

@@ -51,9 +51,155 @@ namespace Nullscent.Screens
             // --- CATEGORÍA: GAMEPLAY ---
         }
 
+        private void AddAppearanceSettings()
+        {
+            AddSection("APARIENCIA", "TEMA");
+
+            UiTheme[] basePresets = { UiTheme.Default, ThemeManager.LightPreset, ThemeManager.SlatePreset };
+            AddSelector(
+                "Tema base",
+                new[] { "Nullscent (oscuro)", "Claro", "Pizarra", "Personalizado" },
+                () =>
+                {
+                    var current = UiTheme.Current.Colors;
+                    for (int i = 0; i < basePresets.Length; i++)
+                    {
+                        var c = basePresets[i].Colors;
+                        if (current.Canvas == c.Canvas && current.Panel == c.Panel)
+                            return i;
+                    }
+                    return 3;
+                },
+                index =>
+                {
+                    if (index < 0 || index >= basePresets.Length) return;
+                    var preset = basePresets[index];
+                    var current = UiTheme.Current;
+                    _game.ThemeManager.Preview(current with { Name = preset.Name, Colors = preset.Colors });
+                });
+
+            string[] accentNames = Array.ConvertAll(ThemeManager.AccentChoices, c => c.Name);
+            AddSelector(
+                "Color de acento",
+                accentNames,
+                () =>
+                {
+                    var brand = UiTheme.Current.Colors.BrandAccent;
+                    for (int i = 0; i < ThemeManager.AccentChoices.Length; i++)
+                        if (ThemeManager.AccentChoices[i].Color == brand) return i;
+                    return 0;
+                },
+                index =>
+                {
+                    if (index < 0 || index >= ThemeManager.AccentChoices.Length) return;
+                    var current = UiTheme.Current;
+                    var accent = ThemeManager.AccentChoices[index].Color;
+                    var palette = new UiPalette(accent, current.Colors.Canvas, current.Colors.Panel);
+                    _game.ThemeManager.Preview(current with { Colors = palette });
+                });
+
+            AddSelector(
+                "Densidad",
+                new[] { "Compacta", "Normal", "Cómoda" },
+                () => (int)UiTheme.Current.Density,
+                index =>
+                {
+                    if (index < 0 || index > 2) return;
+                    _game.ThemeManager.Preview(UiTheme.Current with { Density = (UiDensity)index });
+                });
+
+            AddSlider(
+                "Escala de texto",
+                0.90f, 1.10f,
+                () => UiTheme.Current.TypographyScale,
+                val =>
+                {
+                    float snapped = Math.Clamp(MathF.Round(val * 20f) / 20f, 0.90f, 1.10f);
+                    if (MathF.Abs(snapped - UiTheme.Current.TypographyScale) >= 0.001f)
+                        _game.ThemeManager.Preview(UiTheme.Current with { TypographyScale = snapped });
+                },
+                val => $"{MathF.Round(val * 100f):F0}%",
+                persistsInSettings: false);
+
+            AddToggle(
+                "Reducir movimiento",
+                () => UiTheme.Current.ReducedMotion,
+                val => _game.ThemeManager.Preview(UiTheme.Current with { ReducedMotion = val }));
+
+            _themeActionsSelector = OverlaySettingItem.CreateSelector(
+                "Acciones de tema",
+                new[]
+                {
+                    "Aplicar y guardar",
+                    "Cancelar cambios",
+                    "Restablecer por defecto",
+                    "Importar tema (.json)…",
+                    "Exportar tema (.json)…"
+                },
+                () => -1,
+                index =>
+                {
+                    try
+                    {
+                        if (index == 0)
+                        {
+                            _game.ThemeManager.Apply(UiTheme.Current);
+                            _game.Notify($"Tema «{UiTheme.Current.Name}» guardado.");
+                        }
+                        else if (index == 1)
+                        {
+                            if (_game.ThemeManager.CancelPreview())
+                                _game.Notify("Cambios de tema revertidos.");
+                            else
+                                _game.Notify("No hay cambios pendientes en el tema.");
+                        }
+                        else if (index == 2)
+                        {
+                            _game.ThemeManager.Reset();
+                            _game.Notify("Tema restablecido a Nullscent.");
+                        }
+                        else if (index == 3)
+                        {
+                            using var dialog = new System.Windows.Forms.OpenFileDialog
+                            {
+                                Title = "Importar tema de Nullscent",
+                                Filter = "Tema de Nullscent (*.json)|*.json",
+                                CheckFileExists = true
+                            };
+                            if (dialog.ShowDialog() == System.Windows.Forms.DialogResult.OK)
+                            {
+                                var imported = _game.ThemeManager.ImportAndPreview(dialog.FileName);
+                                _game.Notify($"Vista previa de «{imported.Name}». Elige «Aplicar y guardar» para conservarlo.");
+                            }
+                        }
+                        else if (index == 4)
+                        {
+                            using var dialog = new System.Windows.Forms.SaveFileDialog
+                            {
+                                Title = "Exportar tema de Nullscent",
+                                Filter = "Tema de Nullscent (*.json)|*.json",
+                                DefaultExt = "json",
+                                FileName = "nullscent-theme.json",
+                                OverwritePrompt = true
+                            };
+                            if (dialog.ShowDialog() == System.Windows.Forms.DialogResult.OK)
+                            {
+                                _game.ThemeManager.ExportCurrent(dialog.FileName, _game.StableLibraryPath);
+                                _game.Notify($"Tema exportado: {Path.GetFileName(dialog.FileName)}");
+                            }
+                        }
+                    }
+                    catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException)
+                    {
+                        _game.Notify(ex.Message, NoticeKind.Warning, ex);
+                    }
+                });
+            _settingItems.Add(_themeActionsSelector);
+        }
+
         private void AddSkinSettings()
         {
-            _settingItems.Add(OverlaySettingItem.CreateHeader("SKIN Y EFECTOS"));
+            AddSection("SKIN Y EFECTOS", "SKIN");
             // Selector de Skins
             _skinSelector = OverlaySettingItem.CreateSelector(
                 "Skin actual",

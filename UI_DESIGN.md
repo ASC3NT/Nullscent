@@ -29,3 +29,6 @@ Un único tema inmutable evita valores parciales al cambiar de paleta. Contexto 
 
 ## Controles y Ajustes
 Se comparten operaciones de dibujo y geometría en vez de crear un objeto por elemento. El dueño de cada pantalla conserva las acciones, el arrastre y el guardado al finalizar. Los desplegables abren arriba si falta espacio. Sin búsquedas con clausura por Draw. Banco 800: Ajustes 0,1380 ms p50, 160 B. Pruebas: extremos de slider, última fila, apertura inversa y límites de clic.
+
+## Menú principal y seguimiento de rendimiento
+Se conserva ButtonBounds para ratón y dibujo. UiAnimation guarda progreso; el número se forma al inicializar, no por fotograma. El movimiento reducido detiene partículas y notas decorativas. Ajustes toma un contexto por dibujo y no vuelve a medir etiquetas fijas del interruptor. Se prefirió esto a cachear una fuente global obsoleta. Revisar etiquetas al 110 % antes de exponer esa opción. La comparación alternada y sus límites están en docs/ui/RELEVO.md.

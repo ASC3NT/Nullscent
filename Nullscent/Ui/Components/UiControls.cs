@@ -25,7 +25,7 @@ internal static class UiToggle
         ui.Font.DrawBox(rect, enabled ? p.Accent : p.Track);
         ui.Font.DrawBoxBorder(rect, p.Outline, 1);
         ui.Use(UiType.Label);
-        ui.Font.DrawTextCentered(ui.Font.FitText(label, rect.Width - 6), rect.Center.X, rect.Center.Y,
+        ui.Font.DrawTextCentered(label, rect.Center.X, rect.Center.Y,
             enabled ? p.OnAccent : p.Text);
     }
 }

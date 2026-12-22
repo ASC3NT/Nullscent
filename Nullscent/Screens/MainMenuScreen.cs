@@ -22,7 +22,7 @@ namespace Nullscent.Screens
         private readonly TrueTypeFontRenderer _fontRenderer;
 
         private readonly List<MenuButton> _buttons = new();
-        private readonly List<float> _buttonHoverProgress = new();
+        private UiAnimation[] _buttonHoverProgress = Array.Empty<UiAnimation>();
         private int _selectedButtonIndex = 0;
 
 
@@ -58,15 +58,11 @@ namespace Nullscent.Screens
             Console.WriteLine("[MainMenuScreen] Initializing main menu...");
 
             _buttons.Clear();
-            _buttons.Add(new MenuButton("PLAY", OnPlayClicked));
-            _buttons.Add(new MenuButton("AJUSTES", OnSettingsClicked));
-            _buttons.Add(new MenuButton("EXIT", OnExitClicked));
+            _buttons.Add(new MenuButton(_buttons.Count, "PLAY", OnPlayClicked));
+            _buttons.Add(new MenuButton(_buttons.Count, "AJUSTES", OnSettingsClicked));
+            _buttons.Add(new MenuButton(_buttons.Count, "EXIT", OnExitClicked));
 
-            _buttonHoverProgress.Clear();
-            for (int i = 0; i < _buttons.Count; i++)
-            {
-                _buttonHoverProgress.Add(0f);
-            }
+            _buttonHoverProgress = new UiAnimation[_buttons.Count];
 
             _selectedButtonIndex = 0;
             _previousKeyState = Keyboard.GetState();
@@ -105,7 +101,7 @@ namespace Nullscent.Screens
             }
 
             float dt = (float)gameTime.ElapsedGameTime.TotalSeconds;
-            float blend = 1f - MathF.Exp(-12f * dt);
+            float blend = UiTheme.Current.Motion.Blend(UiMotion.Menu, dt);
             if (_showExitConfirmation)
             {
                 _exitOverlayAlpha += (1.0f - _exitOverlayAlpha) * blend;
@@ -126,7 +122,7 @@ namespace Nullscent.Screens
                 var yesRect = new Rectangle(centerX - 130, centerY + 15, 105, 34);
                 var noRect = new Rectangle(centerX + 25, centerY + 15, 105, 34);
                 
-                if (currentMouseState.LeftButton == ButtonState.Pressed && _prevMouseState.LeftButton == ButtonState.Released)
+                if (UiInputRouter.Pressed(_prevMouseState, currentMouseState))
                 {
                     if (yesRect.Contains(currentMouseState.X, currentMouseState.Y))
                     {
@@ -146,7 +142,8 @@ namespace Nullscent.Screens
 
             _exitOverlayAlpha += (0f - _exitOverlayAlpha) * blend;
 
-            _entranceProgress = Math.Min(1.0f, _entranceProgress + (float)gameTime.ElapsedGameTime.TotalSeconds * 2.5f);
+            if (UiTheme.Current.ReducedMotion) dt = 0;
+            _entranceProgress = UiTheme.Current.ReducedMotion ? 1 : Math.Min(1.0f, _entranceProgress + (float)gameTime.ElapsedGameTime.TotalSeconds * 2.5f);
 
             // Actualizar partículas
             for (int i = 0; i < _particles.Count; i++)
@@ -178,7 +175,7 @@ namespace Nullscent.Screens
                             _selectedButtonIndex = i;
                         }
 
-                        if (currentMouseState.LeftButton == ButtonState.Pressed && _prevMouseState.LeftButton == ButtonState.Released)
+                        if (UiInputRouter.Pressed(_prevMouseState, currentMouseState))
                         {
                             _selectedButtonIndex = i;
                             button.OnClick?.Invoke();
@@ -217,7 +214,7 @@ namespace Nullscent.Screens
             for (int i = 0; i < _buttons.Count; i++)
             {
                 float target = (i == _selectedButtonIndex) ? 1f : 0f;
-                _buttonHoverProgress[i] += (target - _buttonHoverProgress[i]) * blend;
+                _buttonHoverProgress[i].Approach(target, blend);
             }
 
             _previousKeyState = currentKeyState;
@@ -226,17 +223,17 @@ namespace Nullscent.Screens
             _inputManager.Update(gameTime.TotalGameTime.TotalMilliseconds);
         }
 
-        private float UiScale => Math.Clamp(Math.Min(_game.WindowWidth / 1280f, _game.WindowHeight / 720f), 0.65f, 1.0f);
+        private float UiScale => new UiScale(_game.WindowWidth, _game.WindowHeight).Menu;
 
         private Rectangle ButtonBounds(int index)
         {
             float uiScale = UiScale;
-            float progress = _buttonHoverProgress[index];
+            float progress = _buttonHoverProgress[index].Value;
             int padding = (int)MathF.Round(progress * 4f * uiScale);
             int entranceOffset = (int)MathF.Round(-180f * uiScale * (1f - EaseOutCubic(_entranceProgress)));
             int btnW = (int)MathF.Round(360f * uiScale);
             int btnH = (int)MathF.Round(74f * uiScale);
-            int rowStep = (int)MathF.Round(88f * uiScale);
+            int rowStep = (int)MathF.Round(UiTheme.Current.Metrics.MenuStep * uiScale);
             int hoverShift = (int)MathF.Round(progress * 12f * uiScale);
             int x = (int)MathF.Round(_game.WindowWidth * 0.08f) + entranceOffset + hoverShift - padding;
             int y = (int)MathF.Round(_game.WindowHeight * 0.38f) + index * rowStep - padding;
@@ -245,6 +242,7 @@ namespace Nullscent.Screens
 
         public void Draw(GameTime gameTime)
         {
+            var ui = _game.Ui;
             var spriteBatch = _game.SpriteBatch;
             spriteBatch.Begin(SpriteSortMode.Deferred, BlendState.NonPremultiplied);
 
@@ -260,36 +258,36 @@ namespace Nullscent.Screens
                 _fontRenderer.DrawBoxBorder(rect, tint * (p.Alpha * 1.5f), 1);
             }
 
-            float uiScale = UiScale;
+            float uiScale = ui.Scale.Menu;
             float ease = EaseOutCubic(_entranceProgress);
             int w = _game.WindowWidth;
             int h = _game.WindowHeight;
             int left = (int)(w * 0.08f - 140f * uiScale * (1f - ease));
             Color accent = Palette.CanvasAccent;
             Color pale = Palette.Highlight;
-            _fontRenderer.SetFontSize(Math.Max(12, (int)(16f * uiScale)));
+            ui.Use(UiType.Body, uiScale, 12);
             _fontRenderer.DrawText("NULLSCENT  /  PRACTICE CLIENT", new Vector2(left, h * 0.09f), accent, 1f);
-            _fontRenderer.SetFontSize(Math.Max(30, (int)(64f * uiScale)));
+            ui.Use(UiType.Display, uiScale, 30);
             _fontRenderer.DrawText("NULLSCENT", new Vector2(left, h * 0.14f), Palette.CanvasText, 1f);
-            _fontRenderer.SetFontSize(Math.Max(13, (int)(19f * uiScale)));
+            ui.Use(UiType.Subtitle, uiScale, 13);
             _fontRenderer.DrawText("osu!mania  /  practice your rhythm", new Vector2(left, h * 0.26f), Palette.CanvasText, 1f);
             _fontRenderer.DrawBox(new Rectangle(left, (int)(h * 0.32f), (int)(250f * uiScale), 2), accent * 0.55f);
             int laneX = (int)(w * 0.55f);
             int laneY = (int)(h * 0.15f);
             int laneW = (int)(w * 0.36f);
             int laneH = (int)(h * 0.68f);
-            _fontRenderer.SetFontSize(Math.Max(12, (int)(16f * uiScale)));
+            ui.Use(UiType.Body, uiScale, 12);
             _fontRenderer.DrawText("RHYTHM  /  PRACTICE", new Vector2(laneX, laneY - 24f * uiScale), accent, 1f);
             _fontRenderer.DrawBox(new Rectangle(laneX, laneY, laneW, laneH), Palette.Canvas);
             _fontRenderer.DrawBoxBorder(new Rectangle(laneX, laneY, laneW, laneH), accent * 0.45f, 1);
-            DrawPracticeLanes(new Rectangle(laneX, laneY, laneW, laneH), gameTime.TotalGameTime.TotalSeconds, accent, pale);
-            _fontRenderer.SetFontSize(Math.Max(12, (int)(15f * uiScale)));
+            DrawPracticeLanes(new Rectangle(laneX, laneY, laneW, laneH), UiTheme.Current.ReducedMotion ? .7 : gameTime.TotalGameTime.TotalSeconds, accent, pale);
+            ui.Use(UiType.Hint, uiScale, 12);
             _fontRenderer.DrawText("FOCUS  /  REPEAT  /  IMPROVE", new Vector2(laneX, laneY + laneH + 10f * uiScale), Palette.CanvasAccent, 1f);
 
             for (int i = 0; i < _buttons.Count; i++)
             {
                 var button = _buttons[i];
-                float progress = _buttonHoverProgress[i];
+                float progress = _buttonHoverProgress[i].Value;
 
                 var animBounds = ButtonBounds(i);
 
@@ -312,19 +310,19 @@ namespace Nullscent.Screens
                 _fontRenderer.DrawBox(new Rectangle(animBounds.X, animBounds.Y, markerWidth, animBounds.Height), Palette.Accent * (i == 0 ? 0.65f : 0.18f + progress * 0.62f));
                 _fontRenderer.DrawBoxBorder(animBounds, borderColor, progress > 0.5f ? 3 : 1);
 
-                _fontRenderer.SetFontSize(Math.Max(12, (int)(16f * uiScale)));
-                _fontRenderer.DrawText($"0{i + 1}", new Vector2(animBounds.X + 16f * uiScale, animBounds.Y + 14f * uiScale), Palette.AccentText, 1f);
-                _fontRenderer.SetFontSize(Math.Max(16, (int)(25f * uiScale)));
+                ui.Use(UiType.Body, uiScale, 12);
+                _fontRenderer.DrawText(button.Number, new Vector2(animBounds.X + 16f * uiScale, animBounds.Y + 14f * uiScale), Palette.AccentText, 1f);
+                ui.Use(UiType.MenuAction, uiScale, 16);
                 var labelPos = new Vector2(animBounds.X + 58f * uiScale, animBounds.Y + 8f * uiScale);
                 _fontRenderer.DrawText(button.Text, labelPos, textColor, 1f);
-                _fontRenderer.SetFontSize(Math.Max(10, (int)(14f * uiScale)));
+                ui.Use(UiType.Section, uiScale, 10);
                 string description = i == 0 ? "Browse maps" : i == 1 ? "Personaliza el juego" : "Leave Nullscent";
                 _fontRenderer.DrawText(description, new Vector2(animBounds.X + 58f * uiScale, animBounds.Y + 42f * uiScale), Palette.SoftText, 1f);
                 _fontRenderer.DrawText(">", new Vector2(animBounds.Right - 26f * uiScale, animBounds.Y + 21f * uiScale), Palette.AccentText, 1f);
             }
 
             // Pie de página de controles
-            _fontRenderer.SetFontSize(Math.Max(12, (int)(16 * uiScale)));
+            ui.Use(UiType.Body, uiScale, 12);
             string footer = "UP/DOWN/WS: Navigate  |  ENTER: Select  |  ESC: Exit";
             _fontRenderer.DrawTextCentered(footer, new Vector2(_game.WindowWidth / 2, _game.WindowHeight - 35), Palette.CanvasText, 1.0f);
 
@@ -345,7 +343,7 @@ namespace Nullscent.Screens
                 _fontRenderer.DrawBoxBorder(dialogRect, Palette.Accent * _exitOverlayAlpha, 2);
                 
                 // Texto
-                _fontRenderer.SetFontSize(16);
+                ui.Use(UiType.Body);
                 _fontRenderer.DrawTextCentered("REALLY EXIT NULLSCENT?", centerX, centerY - 30, Palette.Text * _exitOverlayAlpha);
                 
                 // Botón YES
@@ -449,11 +447,13 @@ namespace Nullscent.Screens
     /// </summary>
     internal class MenuButton
     {
+        public string Number { get; }
         public string Text { get; }
         public Action? OnClick { get; }
 
-        public MenuButton(string text, Action? onClick = null)
+        public MenuButton(int index, string text, Action? onClick = null)
         {
+            Number = (index + 1).ToString("D2");
             Text = text;
             OnClick = onClick;
         }

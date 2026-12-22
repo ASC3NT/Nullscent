@@ -33,15 +33,14 @@ namespace Nullscent.Screens
         private List<(string Name, string? Path)> _skins = new();
         private readonly List<int> _sections = new();
         private int _jumpedSection = -1;
-        private const int RowHeight = 44;
-        private const int FirstRow = 110;
-        internal static int VisibleRows(int height) => Math.Max(1, (height - FirstRow - 60) / RowHeight);
+        private static int RowHeight => UiTheme.Current.Metrics.SettingsRow;
+        private const int FirstRow = UiMetrics.FirstRow;
+        internal static int VisibleRows(int height) => UiLayout.VisibleRows(height, RowHeight);
 
         internal static Rectangle SectionBounds(int left, int height, int index, int count)
         {
             const int width = (int)PANEL_WIDTH - 40;
-            int x = index * width / count;
-            return new Rectangle(left + 20 + x, height - 48, (index + 1) * width / count - x - 3, 32);
+            return UiLayout.Cell(new Rectangle(left + 20, height - 48, width, 32), index, count, 3);
         }
         private int _scrollOffset = 0;
 
@@ -52,7 +51,7 @@ namespace Nullscent.Screens
         // Animación de deslizamiento
         public bool IsOpen { get; private set; } = false;
         private float _currentX = -PANEL_WIDTH - 30f;
-        private const float PANEL_WIDTH = 520f;
+        private const float PANEL_WIDTH = UiMetrics.PanelWidth;
 
         // Arrastre de sliders
         private int _draggingIndex = -1;
@@ -60,7 +59,7 @@ namespace Nullscent.Screens
         private bool _dragChanged;
         private bool _dismissalPending;
         private int _dropdownOffset;
-        private const int OptionHeight = 26;
+        private const int OptionHeight = UiDropdown.OptionHeight;
 
         // Configuración visual de Keybinds en el panel
         private bool _isBindingKey;
@@ -170,7 +169,7 @@ namespace Nullscent.Screens
 
         private void ApplySlider(OverlaySettingItem item, Rectangle bounds, int mouseX)
         {
-            float fraction = Math.Clamp((float)(mouseX - bounds.X) / bounds.Width, 0f, 1f);
+            float fraction = UiSlider.Fraction(bounds, mouseX);
             if (fraction == _lastDragFraction) return;
             _lastDragFraction = fraction;
             item.OnSliderChanged(item.MinSliderValue + fraction * (item.MaxSliderValue - item.MinSliderValue));
@@ -179,11 +178,9 @@ namespace Nullscent.Screens
 
         private Rectangle DropdownBounds(OverlaySettingItem item, int listX, int listWidth, int rowY)
         {
-            int height = OptionHeight * Math.Min(item.SelectorOptions.Length, Math.Max(1, (_game.WindowHeight - 96) / OptionHeight));
-            int y = Math.Clamp(rowY + 23, 65, Math.Max(65, _game.WindowHeight - height - 12));
-            return item == _skinSelector || item == _librarySelector
-                ? new Rectangle(listX, y, listWidth, height)
-                : new Rectangle(listX + listWidth - 225, y, 210, height);
+            bool wide = item == _skinSelector || item == _librarySelector;
+            var anchor = new Rectangle(wide ? listX : listX + listWidth - 225, rowY + 1, wide ? listWidth : 210, 22);
+            return UiDropdown.Bounds(anchor, _game.WindowHeight, item.SelectorOptions.Length);
         }
 
         private int GetFirstOption(OverlaySettingItem item, Rectangle bounds) =>
@@ -196,7 +193,7 @@ namespace Nullscent.Screens
         {
 
             float targetX = IsOpen ? 0f : -PANEL_WIDTH - 20f;
-            _currentX = MathHelper.Lerp(_currentX, targetX, 1f - MathF.Exp(-dt * 22f));
+            _currentX = MathHelper.Lerp(_currentX, targetX, UiTheme.Current.Motion.Blend(UiMotion.Panel, dt));
 
             if (!isActive)
             {
@@ -206,8 +203,7 @@ namespace Nullscent.Screens
                 return;
             }
 
-            bool clicked = currentMouseState.LeftButton == ButtonState.Pressed &&
-                _prevMouseState.LeftButton == ButtonState.Released;
+            bool clicked = UiInputRouter.Pressed(_prevMouseState, currentMouseState);
 
             if (!IsOpen)
             {
@@ -263,7 +259,7 @@ namespace Nullscent.Screens
                 return;
             }
 
-            const int ih = RowHeight;
+            int ih = RowHeight;
             int maxVisibleItems = VisibleRows(_game.WindowHeight);
 
             int lx = (int)_currentX + 20;
@@ -281,6 +277,7 @@ namespace Nullscent.Screens
                     _hoverProgressArray = new float[_settingItems.Count];
                 }
 
+                float hoverBlend = UiTheme.Current.Motion.Blend(10, dt);
                 for (int i = 0; i < _settingItems.Count; i++)
                 {
                     if (_settingItems[i].IsHeader) continue;
@@ -295,7 +292,7 @@ namespace Nullscent.Screens
                     }
 
                     float target = active ? 1.0f : 0.0f;
-                    _hoverProgressArray[i] += (target - _hoverProgressArray[i]) * dt * 10f;
+                    _hoverProgressArray[i] = MathHelper.Lerp(_hoverProgressArray[i], target, hoverBlend);
                 }
 
                 int wheelDelta = currentMouseState.ScrollWheelValue - _prevMouseState.ScrollWheelValue;
@@ -412,7 +409,7 @@ namespace Nullscent.Screens
                         if (dropdownRect.Contains(currentMouseState.Position))
                         {
                             int firstOption = GetFirstOption(openSelector, dropdownRect);
-                            int clickedOption = firstOption + (currentMouseState.Y - dropdownRect.Y) / OptionHeight;
+                            int clickedOption = UiDropdown.Hit(dropdownRect, currentMouseState.Position, firstOption);
                             openSelector.OnSelectorChanged?.Invoke(clickedOption);
                         }
                         openSelector.IsSelectorOpen = false;
@@ -508,7 +505,7 @@ namespace Nullscent.Screens
                 _fontRenderer.DrawBox(shadowLine, Color.Black * (0.18f * (1.0f - (i / 15f))));
             }
 
-            const int ih = RowHeight;
+            int ih = RowHeight;
             int maxVisibleItems = VisibleRows(_game.WindowHeight);
 
             int lx = (int)_currentX + 20;
@@ -517,11 +514,11 @@ namespace Nullscent.Screens
             // Offsets de deslizamiento lateral entre los dos sub-paneles
 
             // Título de Configuración (desliza con el panel estándar)
-            _fontRenderer.SetFontSize(32);
+            _game.Ui.Use(UiType.Page);
             if (!_showKeybinds) _fontRenderer.DrawText("AJUSTES", new Vector2(lx + 10, 25), Palette.AccentText, 1.0f);
             if (!_showKeybinds && _game.StableLibraryPath is { } libraryPath && _scrollOffset < 2)
             {
-                _fontRenderer.SetFontSize(12);
+                _game.Ui.Use(UiType.Label);
                 _fontRenderer.DrawText(FitSelectorText(libraryPath, lw - 20), lx + 10, 65, Palette.Secondary);
             }
 
@@ -538,7 +535,7 @@ namespace Nullscent.Screens
                 {
                     _fontRenderer.DrawBox(new Rectangle(lx, yPos - 5, lw, ih - 6), Palette.Panel);
                     _fontRenderer.DrawBox(new Rectangle(lx, yPos - 5, 3, ih - 6), Palette.Accent * 0.6f);
-                    _fontRenderer.SetFontSize(14);
+                    _game.Ui.Use(UiType.Section);
                     _fontRenderer.DrawText(item.Name, new Vector2(lx + 10, yPos + 4), Palette.AccentText, 1.0f);
                     // Línea decorativa
                     var lineRect = new Rectangle(lx + 10, yPos + 22, lw - 20, 1);
@@ -557,7 +554,7 @@ namespace Nullscent.Screens
                 }
 
                 // Nombre
-                _fontRenderer.SetFontSize(16);
+                _game.Ui.Use(UiType.Body);
                 Color textColor = Color.Lerp(Palette.Secondary, Palette.Text, progress);
                 _fontRenderer.DrawText(FitSelectorText(item.Name, item.IsSelector ? lw - 250 : item.IsSlider ? lw - 195 : lw - 165),
                     new Vector2(lx + 12, yPos), textColor, 1.0f);
@@ -566,18 +563,12 @@ namespace Nullscent.Screens
                 {
                     var sliderRect = new Rectangle(lx + lw - 170, yPos + 6, 110, 16);
                     item.SliderBounds = sliderRect;
-                    DrawSlider(sliderRect, item.GetSliderValue(), item.MinSliderValue, item.MaxSliderValue, item.GetValue(), progress > 0.5f);
+                    UiSlider.Draw(_game.Ui, sliderRect, item.GetSliderValue(), item.MinSliderValue, item.MaxSliderValue, item.GetValue(), progress > 0.5f);
                 }
                 else if (item.IsToggle)
                 {
                     var toggleRect = new Rectangle(lx + lw - 140, yPos + 1, 125, 22);
-                    bool isON = item.ToggleEnabled();
-                    Color pillColor = isON ? Palette.Accent : Palette.Track;
-                    _fontRenderer.DrawBox(toggleRect, pillColor);
-                    _fontRenderer.DrawBoxBorder(toggleRect, Palette.Text * 0.4f, 1);
-
-                    _fontRenderer.SetFontSize(12);
-                    _fontRenderer.DrawTextCentered(item.GetValue(), toggleRect.X + toggleRect.Width / 2, toggleRect.Y + toggleRect.Height / 2, isON ? Palette.OnAccent : Palette.Text);
+                    UiToggle.Draw(_game.Ui, toggleRect, item.GetValue(), item.ToggleEnabled());
                 }
                 else if (item.IsSelector)
                 {
@@ -586,13 +577,13 @@ namespace Nullscent.Screens
                     _fontRenderer.DrawBox(selectorRect, selectorColor);
                     _fontRenderer.DrawBoxBorder(selectorRect, progress > 0.5f || item.IsSelectorOpen ? Palette.Accent : Palette.Text * 0.3f, 1);
 
-                    _fontRenderer.SetFontSize(12);
+                    _game.Ui.Use(UiType.Label);
                     _fontRenderer.DrawTextCentered(FitSelectorText(item == _librarySelector ? (_game.StableLibraryPath == null ? "Desconectada" : "Solo lectura")
                         : item == _resolutionSelector ? $"{_game.WindowWidth}×{_game.WindowHeight}" : item.GetValue(), selectorRect.Width - 24), selectorRect.X + (selectorRect.Width - 16) / 2, selectorRect.Y + selectorRect.Height / 2, Palette.Text);
 
                     int arrowX = selectorRect.X + selectorRect.Width - 14;
                     int arrowY = selectorRect.Y + (selectorRect.Height - 10) / 2;
-                    _fontRenderer.SetFontSize(10);
+                    _game.Ui.Use(UiType.Micro);
                     _fontRenderer.DrawText(item.IsSelectorOpen ? "^" : "v", new Vector2(arrowX, arrowY - 2), Palette.AccentText);
                 }
             }
@@ -601,32 +592,27 @@ namespace Nullscent.Screens
             if (_settingItems.Count > maxVisibleItems && !_showKeybinds)
             {
                 int track = maxVisibleItems * ih - 6;
-                int scrollbarHeight = Math.Max(20, track * maxVisibleItems / _settingItems.Count);
-                float scrollPercent = (float)_scrollOffset / (_settingItems.Count - maxVisibleItems);
-                int scrollbarY = FirstRow - 5 + (int)((track - scrollbarHeight) * scrollPercent);
-                var scrollbarRect = new Rectangle(lx + lw + 6, scrollbarY, 3, scrollbarHeight);
+                var scrollbarRect = UiScrollbar.Thumb(new Rectangle(lx + lw + 6, FirstRow - 5, 3, track),
+                    maxVisibleItems, _settingItems.Count, _scrollOffset);
                 _fontRenderer.DrawBox(scrollbarRect, Palette.Accent);
             }
 
             if (!_showKeybinds)
             {
-                int active = _sections.FindLastIndex(row => row <= startIndex);
+                int active = _sections.Count - 1;
+                while (active > 0 && _sections[active] > startIndex) active--;
                 if (_jumpedSection >= startIndex && _jumpedSection < endIndex)
                     active = _sections.IndexOf(_jumpedSection);
 
-                _fontRenderer.SetFontSize(12);
+                _game.Ui.Use(UiType.Label);
                 for (int i = 0; i < _sections.Count; i++)
                 {
                     var tab = SectionBounds((int)_currentX, _game.WindowHeight, i, _sections.Count);
                     bool hovered = tab.Contains(mouseState.Position);
-                    var fill = i == active ? Palette.Accent :
-                        hovered ? Palette.Hover : Palette.Control;
-                    _fontRenderer.DrawBox(tab, fill);
                     string title = _settingItems[_sections[i]].Name;
                     if (title == "SKIN Y EFECTOS") title = "SKIN";
                     float scale = Math.Min(1f, (tab.Width - 6) / Math.Max(1f, _fontRenderer.MeasureText(title).X));
-                    _fontRenderer.DrawTextCentered(title, tab.Center.X, tab.Center.Y,
-                        i == active ? Palette.OnAccent : Palette.Text, scale);
+                    UiButton.Draw(_game.Ui, tab, title, i == active, hovered, scale: scale);
                 }
             }
 
@@ -637,7 +623,7 @@ namespace Nullscent.Screens
                 int kY = FirstRow;
 
                 // Título de la sección
-                _fontRenderer.SetFontSize(24);
+                _game.Ui.Use(UiType.Title);
                 _fontRenderer.DrawText("ASIGNACIÓN DE TECLAS", new Vector2(kX + 10, 20), Palette.AccentText, 1.0f);
 
                 // Botón "Back"
@@ -645,7 +631,7 @@ namespace Nullscent.Screens
                 bool backHovered = backRect.Contains(mouseState.X, mouseState.Y);
                 _fontRenderer.DrawBox(backRect, backHovered ? Palette.Track : Palette.Control);
                 _fontRenderer.DrawBoxBorder(backRect, backHovered ? Palette.Accent : Palette.Outline, 1);
-                _fontRenderer.SetFontSize(12);
+                _game.Ui.Use(UiType.Label);
                 _fontRenderer.DrawTextCentered("< Volver", backRect.X + backRect.Width / 2, backRect.Y + backRect.Height / 2, Palette.Text);
 
                 // Selector de K (4K - 7K)
@@ -666,7 +652,7 @@ namespace Nullscent.Screens
                     _fontRenderer.DrawBox(btnRect, btnBg);
                     _fontRenderer.DrawBoxBorder(btnRect, isBtnActive ? Palette.Text : Palette.Outline, 1);
 
-                    _fontRenderer.SetFontSize(14);
+                    _game.Ui.Use(UiType.Section);
                     _fontRenderer.DrawTextCentered($"{k}K", btnX + btnW / 2, selectorY + btnH / 2, isBtnActive ? Palette.OnAccent : Palette.Text);
                 }
 
@@ -680,7 +666,7 @@ namespace Nullscent.Screens
                         int rowY = keyRowsY + c * (rowH + 6);
                         if (rowY > _game.WindowHeight - 20) break; // Culling por si sale de pantalla
 
-                        _fontRenderer.SetFontSize(14);
+                        _game.Ui.Use(UiType.Section);
                         _fontRenderer.DrawText($"Columna {c + 1}:", new Vector2(kX + 20, rowY + 5), Palette.Text, 1.0f);
 
                         var bindBtnRect = new Rectangle(kX + 130, rowY, lw - 140, rowH);
@@ -692,7 +678,7 @@ namespace Nullscent.Screens
                         _fontRenderer.DrawBox(bindBtnRect, bindBtnColor);
                         _fontRenderer.DrawBoxBorder(bindBtnRect, borderCol, 1);
 
-                        _fontRenderer.SetFontSize(14);
+                        _game.Ui.Use(UiType.Section);
                         string keyText = isBindingThis ? "Pulsa una tecla…" : keys[c].ToString();
                         _fontRenderer.DrawTextCentered(keyText, bindBtnRect.X + bindBtnRect.Width / 2, bindBtnRect.Y + bindBtnRect.Height / 2, isBindingThis ? Palette.Warning : Palette.Text);
                     }
@@ -737,7 +723,7 @@ namespace Nullscent.Screens
                         _fontRenderer.DrawBox(optRect, Palette.Selected);
                     }
 
-                    _fontRenderer.SetFontSize(12);
+                    _game.Ui.Use(UiType.Label);
                     Color optColor = optHovered || optSelected ? Palette.Text : Palette.Secondary;
                     _fontRenderer.DrawTextCentered(FitSelectorText(activeOpenSelector.SelectorOptions[o], optRect.Width - 14), optRect.X + optRect.Width / 2, optRect.Y + optRect.Height / 2, optColor);
                 }
@@ -745,31 +731,12 @@ namespace Nullscent.Screens
 
             var close = CloseBounds;
             _fontRenderer.DrawBox(close, close.Contains(mouseState.Position) ? Palette.Accent : Palette.Control);
-            _fontRenderer.SetFontSize(14);
+            _game.Ui.Use(UiType.Section);
             _fontRenderer.DrawTextCentered("Cerrar", close.Center.X, close.Center.Y, close.Contains(mouseState.Position) ? Palette.OnAccent : Palette.Text);
             spriteBatch.End();
         }
 
         private string FitSelectorText(string value, int maxWidth) => _fontRenderer.FitText(value, maxWidth);
-
-        private void DrawSlider(Rectangle bounds, float value, float min, float max, string displayValue, bool highlighted)
-        {
-            var trackRect = new Rectangle(bounds.X, bounds.Y + bounds.Height / 2 - 2, bounds.Width, 4);
-            _fontRenderer.DrawBox(trackRect, Palette.Track);
-
-            float percent = Math.Clamp((value - min) / (max - min), 0f, 1f);
-            int fillW = (int)(bounds.Width * percent);
-            var fillRect = new Rectangle(bounds.X, bounds.Y + bounds.Height / 2 - 2, fillW, 4);
-            _fontRenderer.DrawBox(fillRect, Palette.Accent);
-
-            int knobX = bounds.X + fillW;
-            var knobRect = new Rectangle(knobX - 4, bounds.Y + bounds.Height / 2 - 6, 8, 12);
-            _fontRenderer.DrawBox(knobRect, Palette.Text);
-            _fontRenderer.DrawBoxBorder(knobRect, highlighted ? Palette.Accent : Palette.Outline, 1);
-
-            _fontRenderer.SetFontSize(12);
-            _fontRenderer.DrawText(displayValue, new Vector2(bounds.X + bounds.Width + 8, bounds.Y + bounds.Height / 2 - 6), Palette.Text, 1.0f);
-        }
 
         private bool IsKeyPressed(KeyboardState currentState, Keys key)
         {

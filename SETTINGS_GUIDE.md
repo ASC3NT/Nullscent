@@ -2,6 +2,7 @@
 
 Las filas están en `Nullscent/Screens/SettingsOverlay.Sections.cs`, agrupadas en métodos por categoría. Añade cada fila al método correspondiente.
 El orden de las categorías se define en `Initialize()` de `SettingsOverlay.cs`. Para una categoría nueva, crea un método con `AddSection("NOMBRE")` y sus filas, y llámalo allí antes de inicializar el estado de entrada.
+La biblioteca de osu!stable debe permanecer siempre como primera categoría; Display va después.
 
 ## Opción existente
 El ejemplo real de Show FPS usa un interruptor:

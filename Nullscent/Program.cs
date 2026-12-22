@@ -53,6 +53,7 @@ namespace Nullscent
                     Rulesets.Mania.UI.HitErrorBarSelfTests.RunAll();
                     Rulesets.Mania.Difficulty.ManiaStarSelfTests.RunAll();
                     Beatmap.ManiaScrollSelfTests.RunAll();
+                    ThemeSelfTests.RunAll();
                     Core.MenuFlowSelfTests.RunAll();
                     Core.LibrarySelfTests.RunAll();
                     return;

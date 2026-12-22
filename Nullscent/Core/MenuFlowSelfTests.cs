@@ -87,6 +87,26 @@ namespace Nullscent.Core
                 Check(importBtn.Right < modsBtn.X && modsBtn.Right < sortX && sortX < searchX && searchX < w - 80,
                     $"SongSelect top bar elements do not overlap at width {w}");
             }
+            var emptySet = new BeatmapSet();
+            Check(emptySet.MaxStarsAt(1.0) == null, "empty beatmap set returns null max stars");
+            var mixedRatingsSet = new BeatmapSet
+            {
+                Difficulties =
+                {
+                    new BeatmapDifficulty { FilePath = "unrated.osu" },
+                    new BeatmapDifficulty { FilePath = "rated1.osu", StarRatings = new Rulesets.Mania.Difficulty.ManiaStarRatings(3.2, 2.5, 4.1) },
+                    new BeatmapDifficulty { FilePath = "rated2.osu", StarRatings = new Rulesets.Mania.Difficulty.ManiaStarRatings(4.8, 3.6, 6.2) }
+                }
+            };
+            Check(Math.Abs((mixedRatingsSet.MaxStarsAt(1.0) ?? 0) - 4.8) < 1e-9 &&
+                  Math.Abs((mixedRatingsSet.MaxStarsAt(0.75) ?? 0) - 3.6) < 1e-9 &&
+                  Math.Abs((mixedRatingsSet.MaxStarsAt(1.5) ?? 0) - 6.2) < 1e-9,
+                "allocation-free MaxStarsAt preserves nullable semantics across rates");
+            Check(SongSelectScreen.SmoothHighlight(0f, true, 0.016f, new UiMotion(Reduced: true)) == 1f &&
+                  SongSelectScreen.SmoothHighlight(1f, false, 0.016f, new UiMotion(Reduced: true)) == 0f,
+                "SongSelect SmoothHighlight snaps immediately under ReducedMotion");
+            Check(SongSelectScreen.SmoothHighlight(0f, true, 0.016f, new UiMotion(Reduced: false)) is > 0f and < 1f,
+                "SongSelect SmoothHighlight blends smoothly under normal motion");
 
             var list = new SongList();
             list.LoadBeatmapSets(new()

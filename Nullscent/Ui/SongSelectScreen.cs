@@ -74,7 +74,7 @@ namespace Nullscent.UI
         private CancellationTokenSource? _gameplayLoadCancellation;
         private float _outgoingFade;
         private string? _loadError;
-        private const int CarouselItemHeight = 60;
+        private static int CardHeight => UiTheme.Current.Metrics.CardHeight;
         private const int CarouselTop = 80;
         private int _keyboardFocus = -1;
         private int _lastHoverWindowStart, _lastHoverWindowEnd;
@@ -91,9 +91,9 @@ namespace Nullscent.UI
         private void ScrollToFocus(bool snapSmooth = false)
         {
             if (_keyboardFocus < 0) return;
-            int visibleCards = Math.Max(1, (_game.WindowHeight - CarouselTop - 40) / CarouselItemHeight);
+            int visibleCards = Math.Max(1, (_game.WindowHeight - CarouselTop - 40) / CardHeight);
             _scrollOffset = Math.Clamp(_keyboardFocus - visibleCards / 2, 0, MaxCarouselScroll);
-            if (snapSmooth) _smoothScrollOffset = _scrollOffset;
+            if (snapSmooth || UiTheme.Current.Motion.Reduced) _smoothScrollOffset = _scrollOffset;
         }
 
         internal static int MoveCarouselFocus(int index, int count, int direction)
@@ -179,21 +179,21 @@ namespace Nullscent.UI
         private ManiaGameplayRuleset? _lastRankingsRuleset;
 
         private int MaxCarouselScroll => Math.Max(0, _carouselItems.Count -
-            Math.Max(1, (_game.WindowHeight - CarouselTop - 40) / CarouselItemHeight));
+            Math.Max(1, (_game.WindowHeight - CarouselTop - 40) / CardHeight));
 
-        private Rectangle CarouselBounds(CarouselItem item, int index)
+        private Rectangle CarouselBounds(CarouselItem item, int index, int cardHeight)
         {
             int panelWidth = (int)(_game.WindowWidth * 0.45f);
             int panelHeight = _game.WindowHeight - CarouselTop - 40;
-            int y = CarouselTop + (int)((index - _smoothScrollOffset) * CarouselItemHeight);
+            int y = CarouselTop + (int)((index - _smoothScrollOffset) * cardHeight);
             int centreY = CarouselTop + panelHeight / 2;
-            float distance = Math.Abs(y + CarouselItemHeight / 2 - centreY) / (float)Math.Max(1, centreY);
+            float distance = Math.Abs(y + cardHeight / 2 - centreY) / (float)Math.Max(1, centreY);
             int x = _game.WindowWidth - panelWidth + (int)(150f * (1f - EaseOutCubic(_entranceProgress)))
                 + 10 + (int)(distance * distance * 40f);
             if (!item.IsSetHeader) x += 25;
             if (IsCarouselSelected(item)) x -= item.IsSetHeader ? 10 : 15;
             x -= (int)(item.Focus * 16 + item.Hover * 10);
-            return new Rectangle(x, y, panelWidth - (item.IsSetHeader ? 20 : 45), CarouselItemHeight);
+            return new Rectangle(x, y, panelWidth - (item.IsSetHeader ? 20 : 45), cardHeight);
         }
 
         private bool IsCarouselSelected(CarouselItem item) => item.SetIndex == _songList!.SelectedSetIndex &&
@@ -202,9 +202,10 @@ namespace Nullscent.UI
         private int HitCarouselCard(Point point)
         {
             if (point.Y < CarouselTop || point.Y >= _game.WindowHeight - 40) return -1;
+            int cardHeight = CardHeight;
             for (int i = FirstVisibleCard; i < EndVisibleCard; i++)
             {
-                if (CarouselBounds(_carouselItems[i], i).Contains(point)) return i;
+                if (CarouselBounds(_carouselItems[i], i, cardHeight).Contains(point)) return i;
             }
             return -1;
         }
@@ -221,20 +222,24 @@ namespace Nullscent.UI
             _lastHoverWindowStart = start;
             _lastHoverWindowEnd = end;
 
+            var motion = UiTheme.Current.Motion;
             for (int i = start; i < end; i++)
             {
                 var card = _carouselItems[i];
-                card.Hover = SmoothHighlight(card.Hover, hovered == i, delta);
-                card.Focus = SmoothHighlight(card.Focus, _keyboardFocus == i, delta);
+                card.Hover = SmoothHighlight(card.Hover, hovered == i, delta, motion);
+                card.Focus = SmoothHighlight(card.Focus, _keyboardFocus == i, delta, motion);
             }
         }
 
         internal static float SmoothHighlight(float value, bool active, float delta) =>
-            MathHelper.Lerp(value, active ? 1 : 0, 1f - MathF.Exp(-delta * (active ? 28 : 11)));
+            SmoothHighlight(value, active, delta, UiTheme.Current.Motion);
+
+        internal static float SmoothHighlight(float value, bool active, float delta, UiMotion motion) =>
+            MathHelper.Lerp(value, active ? 1 : 0, motion.Blend(active ? UiMotion.HighlightIn : UiMotion.HighlightOut, delta));
 
         private int FirstVisibleCard => Math.Max(0, (int)MathF.Floor(_smoothScrollOffset));
         private int EndVisibleCard => Math.Min(_carouselItems.Count, FirstVisibleCard +
-            Math.Max(1, (_game.WindowHeight - CarouselTop) / CarouselItemHeight) + 2);
+            Math.Max(1, (_game.WindowHeight - CarouselTop) / CardHeight) + 2);
         private Texture2D? _currentBackgroundTexture;
         private string? _currentBackgroundKey;
         private const double BackgroundDebounceMs = 75.0;
@@ -249,8 +254,6 @@ namespace Nullscent.UI
         private (int Generation, string Directory, DecodedBackground? Decoded)? _completedBackground;
         public enum SortMode { Artist, Title, Stars, BPM, Length }
         private SortMode _currentSortMode = SortMode.Artist;
-
-        private static UiPalette Palette => UiPalette.Current;
 
         public SongSelectScreen(
             Game game,
@@ -344,7 +347,10 @@ namespace Nullscent.UI
                 return;
             }
 
-            _entranceProgress = Math.Min(1.0f, _entranceProgress + (float)gameTime.ElapsedGameTime.TotalSeconds * 3.0f);
+            var motion = UiTheme.Current.Motion;
+            _entranceProgress = motion.Reduced
+                ? 1.0f
+                : Math.Min(1.0f, _entranceProgress + (float)gameTime.ElapsedGameTime.TotalSeconds * 3.0f);
 
             var currentKeyboardState = Keyboard.GetState();
             var currentMouseState = _game.GetUiMouseState();
@@ -408,7 +414,7 @@ namespace Nullscent.UI
             _scrollOffset = Math.Clamp(_scrollOffset, 0, MaxCarouselScroll);
             _smoothScrollOffset = Math.Clamp(_smoothScrollOffset, 0, MaxCarouselScroll);
             _smoothScrollOffset = MathHelper.Lerp(_smoothScrollOffset, _scrollOffset,
-                1f - MathF.Exp(-20f * (float)gameTime.ElapsedGameTime.TotalSeconds));
+                UiTheme.Current.Motion.Blend(20f, (float)gameTime.ElapsedGameTime.TotalSeconds));
             if (Math.Abs(_smoothScrollOffset - _scrollOffset) < 0.01f) _smoothScrollOffset = _scrollOffset;
 
             // Actualizar reloj maestro de audio para permitir bucle de preview
@@ -590,7 +596,7 @@ namespace Nullscent.UI
                         if (!_leftDragging && Math.Abs(deltaY) >= DragThresholdPx)
                             _leftDragging = true;
                         if (_leftDragging)
-                            _scrollOffset = ApplyDragScroll(_leftDragStartScroll, deltaY, CarouselItemHeight, MaxCarouselScroll);
+                            _scrollOffset = ApplyDragScroll(_leftDragStartScroll, deltaY, CardHeight, MaxCarouselScroll);
                     }
                     else if (leftReleased && _leftPressedInCarousel)
                     {
@@ -1129,48 +1135,48 @@ namespace Nullscent.UI
 
         public void Draw(GameTime gameTime)
         {
-            _graphicsDevice.Clear(Palette.Canvas);
-
             if (_fontRenderer == null)
                 return;
+
+            UiContext ui = _game.Ui;
+            var palette = ui.Theme.Colors;
+            _graphicsDevice.Clear(palette.Canvas);
 
             _spriteBatch.Begin();
 
             if (_isScanning)
             {
-                DrawScanningScreen();
+                DrawScanningScreen(ui);
             }
             else if (_songList != null)
             {
-                DrawSongSelectUI();
+                DrawSongSelectUI(ui);
 
                 if (_showModsOverlay)
                 {
-                    DrawModsOverlay(_game.WindowWidth, _game.WindowHeight);
+                    DrawModsOverlay(ui, _game.WindowWidth, _game.WindowHeight);
                 }
             }
 
             if (_pendingGameplay != null)
             {
-                _fontRenderer.DrawBox(new Rectangle(0, 0, _game.WindowWidth, _game.WindowHeight), Color.Black * _outgoingFade);
-                _fontRenderer.SetFontSize(24);
-                _fontRenderer.DrawTextCentered("Preparing beatmap…", _game.WindowWidth / 2,
+                ui.Font.DrawBox(new Rectangle(0, 0, _game.WindowWidth, _game.WindowHeight), Color.Black * _outgoingFade);
+                ui.Use(UiType.Title);
+                ui.Font.DrawTextCentered("Preparing beatmap…", _game.WindowWidth / 2,
                     _game.WindowHeight / 2, Color.White * _outgoingFade);
             }
             else if (_loadError != null)
             {
-                _fontRenderer.SetFontSize(18);
-                _fontRenderer.DrawTextCentered(_loadError, _game.WindowWidth / 2, 64, Color.White);
+                ui.Use(UiType.Lead);
+                ui.Font.DrawTextCentered(_loadError, _game.WindowWidth / 2, 64, palette.Error);
             }
 
             _spriteBatch.End();
         }
 
-        private void DrawScanningScreen()
+        private void DrawScanningScreen(UiContext ui)
         {
-            if (_fontRenderer == null)
-                return;
-
+            var palette = ui.Theme.Colors;
             int centerX = _game.WindowWidth / 2;
             int centerY = _game.WindowHeight / 2;
             var progress = _game.BeatmapScanProgress;
@@ -1187,15 +1193,15 @@ namespace Nullscent.UI
                 details = $"{progress.Total:N0} archivos revisados  ·  transcurrido {FormatDuration(progress.Elapsed)}";
             }
 
-            _fontRenderer.SetFontSize(18);
-            _fontRenderer.DrawTextCentered(title, centerX, centerY - 34, Palette.Text, 1.2f);
-            _fontRenderer.DrawTextCentered(details, centerX, centerY + 2, Palette.Secondary, 0.84f);
+            ui.Use(UiType.Lead);
+            ui.Font.DrawTextCentered(title, centerX, centerY - 34, palette.Text, 1.2f);
+            ui.Font.DrawTextCentered(details, centerX, centerY + 2, palette.Secondary, 0.84f);
 
             int barWidth = Math.Clamp(_game.WindowWidth - 100, 160, 520);
             int barHeight = 8;
             int barX = centerX - barWidth / 2;
             int barY = centerY + 28;
-            _fontRenderer.DrawBox(new Rectangle(barX, barY, barWidth, barHeight), Palette.Panel);
+            ui.Font.DrawBox(new Rectangle(barX, barY, barWidth, barHeight), palette.Panel);
 
             int fillWidth;
             int fillX = barX;
@@ -1210,7 +1216,7 @@ namespace Nullscent.UI
                 fillX += (int)((barWidth - fillWidth) * phase);
             }
             if (fillWidth > 0)
-                _fontRenderer.DrawBox(new Rectangle(fillX, barY, fillWidth, barHeight), Palette.Accent);
+                ui.Font.DrawBox(new Rectangle(fillX, barY, fillWidth, barHeight), palette.Accent);
         }
 
         private static string FormatDuration(TimeSpan duration)
@@ -1221,11 +1227,12 @@ namespace Nullscent.UI
                 : $"{(int)duration.TotalMinutes:00}:{duration.Seconds:00}";
         }
 
-        private void DrawSongSelectUI()
+        private void DrawSongSelectUI(UiContext ui)
         {
-            if (_fontRenderer == null || _songList == null)
+            if (_songList == null)
                 return;
 
+            var palette = ui.Theme.Colors;
             int screenWidth = _game.WindowWidth;
             int screenHeight = _game.WindowHeight;
 
@@ -1241,16 +1248,16 @@ namespace Nullscent.UI
             int bottomOffset = (int)(80f * (1f - ease));
 
             // Panel derecho: Lista de beatmaps (desliza desde la derecha)
-            DrawBeatmapList();
+            DrawBeatmapList(ui);
 
             // Panel izquierdo: Metadata (desliza desde la izquierda)
-            DrawMetadataPanel(screenWidth, screenHeight, leftOffset);
+            DrawMetadataPanel(ui, screenWidth, screenHeight, leftOffset);
 
             // Barra superior: Búsqueda (desliza desde arriba)
-            DrawSearchBar(screenWidth, topOffset);
+            DrawSearchBar(ui, screenWidth, topOffset);
 
             // Footer: Controles (desliza desde abajo)
-            DrawFooter(screenWidth, screenHeight, bottomOffset);
+            DrawFooter(ui, screenWidth, screenHeight, bottomOffset);
             if (_game.LibraryIndex.IsRunning)
             {
                 var progress = _game.BeatmapScanProgress;
@@ -1258,94 +1265,87 @@ namespace Nullscent.UI
                     ? $"Estrellas: {progress.Current:N0}/{progress.Total:N0}" + (progress.EstimatedRemaining is { } eta
                         ? $" · ~{FormatDuration(eta)} restantes" : "")
                     : $"Actualizando biblioteca: {progress.Current:N0} mapas revisados";
-                _fontRenderer.SetFontSize(14);
-                _fontRenderer.DrawText(status, 18, screenHeight - 53, Palette.Secondary);
+                ui.Use(UiType.Section);
+                ui.Font.DrawText(status, 18, screenHeight - 53, palette.Secondary);
             }
         }
 
-        private void DrawBeatmapList()
+        private void DrawBeatmapList(UiContext ui)
         {
-            if (_fontRenderer == null || _songList == null) return;
+            if (_songList == null) return;
+            int cardHeight = ui.Theme.Metrics.CardHeight;
             for (int i = FirstVisibleCard; i < EndVisibleCard; i++)
             {
                 var item = _carouselItems[i];
-                var bounds = CarouselBounds(item, i);
+                var bounds = CarouselBounds(item, i, cardHeight);
                 if (bounds.Y >= _game.WindowHeight - 40) break;
                 bool selected = IsCarouselSelected(item);
                 if (item.IsSetHeader)
-                    DrawCarouselSetHeader(item.Set, bounds.X, bounds.Y, bounds.Width, bounds.Height, selected, item.Hover, item.Focus);
+                    DrawCarouselSetHeader(ui, item.Set, bounds, selected, item.Hover, item.Focus);
                 else
-                    DrawCarouselDifficultyItem(item.Difficulty!, bounds.X, bounds.Y, bounds.Width, bounds.Height, selected, item.Hover, item.Focus);
+                    DrawCarouselDifficultyItem(ui, item.Difficulty!, bounds, selected, item.Hover, item.Focus);
             }
         }
 
-        private Color DrawCarouselRow(Rectangle bounds, bool selected, float hover, float focus)
+        private void DrawCarouselSetHeader(UiContext ui, BeatmapSet set, Rectangle bounds, bool isSelected, float hover, float focus)
         {
-            var row = Palette.Row(selected, hover, focus);
-            _fontRenderer!.DrawBox(bounds, row.Fill);
-            _fontRenderer.DrawBoxBorder(bounds, row.Border, 1);
-            if (focus > .02f)
-                _fontRenderer.DrawBox(new Rectangle(bounds.X, bounds.Y, 3, bounds.Height), Palette.Highlight * focus);
-            return row.Title;
-        }
+            var palette = ui.Theme.Colors;
+            Color titleColor = UiCard.Draw(ui, bounds, isSelected, hover, focus);
+            Color artistColor = isSelected ? palette.Secondary : palette.Muted;
+            int textWidth = Math.Max(40, bounds.Width - 95);
 
-        private void DrawCarouselSetHeader(BeatmapSet set, int x, int y, int width, int height, bool isSelected, float hover, float focus)
-        {
-            if (_fontRenderer == null) return;
-            Color titleColor = DrawCarouselRow(new Rectangle(x, y, width, height), isSelected, hover, focus);
-            Color artistColor = isSelected ? Palette.Secondary : Palette.Muted;
-            
-            _fontRenderer.SetFontSize(16);
-            _fontRenderer.DrawText(_fontRenderer.FitText(set.DisplayTitle, width - 95), x + 15, y + 8, titleColor);
-            _fontRenderer.SetFontSize(12);
-            _fontRenderer.DrawText(_fontRenderer.FitText(set.DisplayArtist, width - 95), x + 15, y + 28, artistColor);
-            
+            ui.Use(UiType.Body);
+            ui.Font.DrawText(ui.Font.FitText(set.DisplayTitle, textWidth), bounds.X + 15, bounds.Y + 8, titleColor);
+            ui.Use(UiType.Label);
+            ui.Font.DrawText(ui.Font.FitText(set.DisplayArtist, textWidth), bounds.X + 15, bounds.Y + 28, artistColor);
+
             if (set.MaxStarsAt(_starRate) is double stars)
             {
-                _fontRenderer.SetFontSize(14);
-                _fontRenderer.DrawTextRight(FormatStars(stars), x + width - 15, y + 18, Palette.Rating);
+                ui.Use(UiType.Section);
+                ui.Font.DrawTextRight(FormatStars(stars), bounds.Right - 15, bounds.Y + 18, palette.Rating);
             }
         }
 
-        private void DrawCarouselDifficultyItem(BeatmapDifficulty diff, int x, int y, int width, int height, bool isSelected, float hover, float focus)
+        private void DrawCarouselDifficultyItem(UiContext ui, BeatmapDifficulty diff, Rectangle bounds, bool isSelected, float hover, float focus)
         {
-            if (_fontRenderer == null) return;
-            Color titleColor = DrawCarouselRow(new Rectangle(x, y, width, height), isSelected, hover, focus);
+            var palette = ui.Theme.Colors;
+            Color titleColor = UiCard.Draw(ui, bounds, isSelected, hover, focus);
             string keyText = $"[{diff.KeyCount}K] ";
-            _fontRenderer.SetFontSize(14);
-            _fontRenderer.DrawText(keyText, x + 15, y + 8, isSelected ? Palette.Highlight : Palette.Secondary);
-            int nameX = x + 18 + (int)MathF.Ceiling(_fontRenderer.MeasureText(keyText).X);
-            _fontRenderer.DrawText(_fontRenderer.FitText(diff.DifficultyName, x + width - 76 - nameX), nameX, y + 8, titleColor);
-            
-            _fontRenderer.SetFontSize(12);
-            _fontRenderer.DrawText(_fontRenderer.FitText($"BPM: {diff.BPM:F0}  OD: {diff.OverallDifficulty:F1}  HP: {diff.HPDrainRate:F1}",
-                width - 95), x + 15, y + 28, isSelected ? Palette.Secondary : Palette.Muted);
-            
-            _fontRenderer.SetFontSize(14);
-            _fontRenderer.DrawTextRight(FormatStars(diff.StarRatings?.AtRate(_starRate)), x + width - 15, y + 18, Palette.Rating);
+            ui.Use(UiType.Section);
+            ui.Font.DrawText(keyText, bounds.X + 15, bounds.Y + 8, isSelected ? palette.Highlight : palette.Secondary);
+            int nameX = bounds.X + 18 + (int)MathF.Ceiling(ui.Font.MeasureText(keyText).X);
+            ui.Font.DrawText(ui.Font.FitText(diff.DifficultyName, Math.Max(30, bounds.Right - 76 - nameX)), nameX, bounds.Y + 8, titleColor);
+
+            ui.Use(UiType.Label);
+            ui.Font.DrawText(ui.Font.FitText($"BPM: {diff.BPM:F0}  OD: {diff.OverallDifficulty:F1}  HP: {diff.HPDrainRate:F1}",
+                Math.Max(40, bounds.Width - 95)), bounds.X + 15, bounds.Y + 28, isSelected ? palette.Secondary : palette.Muted);
+
+            ui.Use(UiType.Section);
+            ui.Font.DrawTextRight(FormatStars(diff.StarRatings?.AtRate(_starRate)), bounds.Right - 15, bounds.Y + 18, palette.Rating);
         }
 
         private static string FormatStars(double? stars) => stars is double rating ? $"{rating:F2}★" : "—★";
 
-        private void DrawMetadataPanel(int screenWidth, int screenHeight, int offsetX)
+        private void DrawMetadataPanel(UiContext ui, int screenWidth, int screenHeight, int offsetX)
         {
-            if (_fontRenderer == null || _songList == null)
+            if (_songList == null)
                 return;
 
+            var palette = ui.Theme.Colors;
             int panelX = 20 + offsetX;
             int panelWidth = (int)(screenWidth * 0.50f);
             int panelHeight = screenHeight - 120;
             int panelY = 80;
 
             var panelRect = new Rectangle(panelX, panelY, panelWidth, panelHeight);
-            _fontRenderer.DrawBox(panelRect, Palette.Panel);
-            _fontRenderer.DrawBoxBorder(panelRect, Color.White * 0.1f, 1);
+            ui.Font.DrawBox(panelRect, palette.Panel);
+            ui.Font.DrawBoxBorder(panelRect, Color.White * 0.1f, 1);
 
             var selectedSet = _songList.SelectedBeatmapSet;
             if (selectedSet == null)
             {
-                _fontRenderer.SetFontSize(18);
-                _fontRenderer.DrawTextCentered("No beatmap selected", panelX + panelWidth / 2, panelY + panelHeight / 2, Palette.Secondary);
+                ui.Use(UiType.Lead);
+                ui.Font.DrawTextCentered("No beatmap selected", panelX + panelWidth / 2, panelY + panelHeight / 2, palette.Secondary);
                 return;
             }
 
@@ -1364,32 +1364,30 @@ namespace Nullscent.UI
                 var crop = new Rectangle((_currentBackgroundTexture.Width - sourceWidth) / 2,
                     (_currentBackgroundTexture.Height - sourceHeight) / 2, Math.Max(1, sourceWidth), Math.Max(1, sourceHeight));
                 _spriteBatch.Draw(_currentBackgroundTexture, destRect, crop, Color.White * 0.85f);
-                _fontRenderer.DrawBoxBorder(destRect, Palette.Accent * 0.7f, 2);
+                ui.Font.DrawBoxBorder(destRect, palette.Accent * 0.7f, 2);
                 y += imgH + 15;
             }
 
             // Título y artista
-            _fontRenderer.SetFontSize(22);
-            _fontRenderer.DrawText(_fontRenderer.FitText(selectedSet.DisplayTitle, panelWidth - 40), x, y, Palette.Text);
+            ui.Use(UiType.SongTitle);
+            ui.Font.DrawText(ui.Font.FitText(selectedSet.DisplayTitle, panelWidth - 40), x, y, palette.Text);
             y += 26;
-            _fontRenderer.SetFontSize(16);
-            _fontRenderer.DrawText(_fontRenderer.FitText(selectedSet.DisplayArtist, panelWidth - 40), x, y, Palette.Secondary);
+            ui.Use(UiType.Body);
+            ui.Font.DrawText(ui.Font.FitText(selectedSet.DisplayArtist, panelWidth - 40), x, y, palette.Secondary);
             y += 24;
 
             // Metadata de la dificultad seleccionada
             var selectedDiff = _songList.SelectedDifficulty;
             if (selectedDiff != null)
             {
-                _fontRenderer.SetFontSize(18);
+                ui.Use(UiType.Lead);
                 string diffNameText = $"{selectedDiff.KeyCount}K · {selectedDiff.DifficultyName}";
-                _fontRenderer.DrawText(_fontRenderer.FitText(diffNameText, panelWidth - 118), x, y, Palette.AccentText);
-                _fontRenderer.DrawTextRight(FormatStars(selectedDiff.StarRatings?.AtRate(_starRate)), panelX + panelWidth - 20, y, Palette.Rating);
+                ui.Font.DrawText(ui.Font.FitText(diffNameText, panelWidth - 118), x, y, palette.AccentText);
+                ui.Font.DrawTextRight(FormatStars(selectedDiff.StarRatings?.AtRate(_starRate)), panelX + panelWidth - 20, y, palette.Rating);
                 y += 30;
-            }
-            if (selectedDiff != null)
-            {
-                _fontRenderer.SetFontSize(14);
-                _fontRenderer.DrawText("DIFFICULTY STATS:", x, y, Palette.AccentText);
+
+                ui.Use(UiType.Section);
+                ui.Font.DrawText("DIFFICULTY STATS:", x, y, palette.AccentText);
                 y += 20;
 
                 // Dibujar barras de progreso para OD y HP adaptadas al ancho del panel (sin desbordar en 800x600)
@@ -1400,35 +1398,35 @@ namespace Nullscent.UI
                 int hpStartX = x + halfWidth + 16;
 
                 // BPM y Duración
-                _fontRenderer.SetFontSize(12);
+                ui.Use(UiType.Label);
                 string statsLine = $"BPM: {selectedDiff.BPM:F0}   |   Length: {FormatTime(selectedDiff.Length)}   |   Objects: {selectedDiff.ObjectCount}";
-                _fontRenderer.DrawText(_fontRenderer.FitText(statsLine, innerWidth), x, y, Palette.Secondary);
+                ui.Font.DrawText(ui.Font.FitText(statsLine, innerWidth), x, y, palette.Secondary);
                 y += 18;
 
                 // Overall Difficulty (OD)
-                _fontRenderer.DrawText("OD", x, y, Palette.Secondary);
+                ui.Font.DrawText("OD", x, y, palette.Secondary);
                 var odBgRect = new Rectangle(x + 30, y + 3, statBarW, statBarH);
-                _fontRenderer.DrawBox(odBgRect, Palette.Track);
+                ui.Font.DrawBox(odBgRect, palette.Track);
                 var odFillRect = new Rectangle(x + 30, y + 3, (int)(statBarW * Math.Clamp(selectedDiff.OverallDifficulty / 10.0, 0.0, 1.0)), statBarH);
-                _fontRenderer.DrawBox(odFillRect, Palette.Accent);
-                _fontRenderer.DrawText($"{selectedDiff.OverallDifficulty:F1}", x + 30 + statBarW + 8, y, Palette.Text);
+                ui.Font.DrawBox(odFillRect, palette.Accent);
+                ui.Font.DrawText($"{selectedDiff.OverallDifficulty:F1}", x + 30 + statBarW + 8, y, palette.Text);
 
                 // HP Drain
-                _fontRenderer.DrawText("HP", hpStartX, y, Palette.Secondary);
+                ui.Font.DrawText("HP", hpStartX, y, palette.Secondary);
                 var hpBgRect = new Rectangle(hpStartX + 30, y + 3, statBarW, statBarH);
-                _fontRenderer.DrawBox(hpBgRect, Palette.Track);
+                ui.Font.DrawBox(hpBgRect, palette.Track);
                 var hpFillRect = new Rectangle(hpStartX + 30, y + 3, (int)(statBarW * Math.Clamp(selectedDiff.HPDrainRate / 10.0, 0.0, 1.0)), statBarH);
-                _fontRenderer.DrawBox(hpFillRect, Palette.Highlight);
-                _fontRenderer.DrawText($"{selectedDiff.HPDrainRate:F1}", hpStartX + 30 + statBarW + 8, y, Palette.Text);
+                ui.Font.DrawBox(hpFillRect, palette.Highlight);
+                ui.Font.DrawText($"{selectedDiff.HPDrainRate:F1}", hpStartX + 30 + statBarW + 8, y, palette.Text);
 
                 y += 24;
 
                 // Rankings locales
                 int panelBottom = panelY + panelHeight - 10;
                 if (y + 20 > panelBottom) return;
-                _fontRenderer.SetFontSize(14);
-                _fontRenderer.DrawText(_settings.GameplayRuleset == ManiaGameplayRuleset.Stable
-                    ? "LOCAL RANKINGS · SCOREV1:" : "LOCAL RANKINGS · NORMALIZED:", x, y, Palette.AccentText);
+                ui.Use(UiType.Section);
+                ui.Font.DrawText(_settings.GameplayRuleset == ManiaGameplayRuleset.Stable
+                    ? "LOCAL RANKINGS · SCOREV1:" : "LOCAL RANKINGS · NORMALIZED:", x, y, palette.AccentText);
                 y += 20;
 
                 var localScores = _selectedScores;
@@ -1436,13 +1434,14 @@ namespace Nullscent.UI
                 {
                     if (y + 14 <= panelBottom)
                     {
-                        _fontRenderer.SetFontSize(12);
-                        _fontRenderer.DrawText(_fontRenderer.FitText("No scores set yet (play this map to set a record!)", innerWidth), x, y, Palette.Muted);
+                        ui.Use(UiType.Label);
+                        ui.Font.DrawText(ui.Font.FitText("No scores set yet (play this map to set a record!)", innerWidth), x, y, palette.Muted);
                     }
                 }
                 else
                 {
                     int displayCount = Math.Min(3, localScores.Count);
+                    ui.Use(UiType.Label);
                     for (int i = 0; i < displayCount; i++)
                     {
                         if (y + 16 > panelBottom) break;
@@ -1450,12 +1449,11 @@ namespace Nullscent.UI
                         string modsStr = score.Mods == "None" ? "" : $" +{score.Mods}";
                         string rankingText = $"#{i + 1} {score.PlayerName} - {score.Score:N0} ({score.Accuracy:F2}%){modsStr}";
 
-                        Color gradeColor = score.Grade.Contains("SS") || score.Grade.Contains("S") ? Color.Gold : Palette.Secondary;
-                        if (score.Grade.Contains("XH") || score.Grade.Contains("SH")) gradeColor = Color.LightPink;
+                        Color gradeColor = score.Grade.Contains("SS") || score.Grade.Contains("S") ? palette.Rating : palette.Secondary;
+                        if (score.Grade.Contains("XH") || score.Grade.Contains("SH")) gradeColor = palette.Highlight;
 
-                        _fontRenderer.SetFontSize(12);
-                        _fontRenderer.DrawText($"[{score.Grade}]", x, y, gradeColor);
-                        _fontRenderer.DrawText(_fontRenderer.FitText(rankingText, Math.Max(60, innerWidth - 40)), x + 40, y, Palette.Text);
+                        ui.Font.DrawText($"[{score.Grade}]", x, y, gradeColor);
+                        ui.Font.DrawText(ui.Font.FitText(rankingText, Math.Max(60, innerWidth - 40)), x + 40, y, palette.Text);
                         y += 18;
                     }
                 }
@@ -1480,65 +1478,57 @@ namespace Nullscent.UI
             return (importRect, modsRect, sortX, searchX);
         }
 
-        private void DrawSearchBar(int screenWidth, int offsetY)
+        private void DrawSearchBar(UiContext ui, int screenWidth, int offsetY)
         {
-            if (_fontRenderer == null)
-                return;
-
+            var palette = ui.Theme.Colors;
             int barHeight = 60;
             var barRect = new Rectangle(0, offsetY, screenWidth, barHeight);
-            _fontRenderer.DrawBox(barRect, Palette.Bar);
+            ui.Font.DrawBox(barRect, palette.Bar);
 
-            bool compact = screenWidth < 1024;
+            bool compact = ui.Scale.Compact;
             var (importButtonRect, modsButtonRect, sortX, searchX) = GetTopBarLayout(screenWidth, offsetY);
 
             // Logo/título
-            _fontRenderer.SetFontSize(compact ? 18 : 20);
-            _fontRenderer.DrawText("Nullscent", compact ? 14 : 20, 16 + offsetY, Palette.AccentText);
+            ui.Use(compact ? UiType.Lead : UiType.Heading);
+            ui.Font.DrawText("Nullscent", compact ? 14 : 20, 16 + offsetY, palette.AccentText);
 
             var mouseState = _game.GetUiMouseState();
+            UiType buttonRole = compact ? UiType.Section : UiType.Body;
 
             // Botón de Importar (.osz)
-            _fontRenderer.SetFontSize(compact ? 14 : 16);
             bool isImportHovered = importButtonRect.Contains(mouseState.X, mouseState.Y);
-            Color importBtnColor = Palette.Accent;
-            _fontRenderer.DrawBox(importButtonRect, importBtnColor);
-            if (isImportHovered) _fontRenderer.DrawBoxBorder(importButtonRect, Palette.OnAccent, 2);
-            _fontRenderer.DrawTextCentered("Import .osz", importButtonRect.X + importButtonRect.Width / 2, importButtonRect.Y + importButtonRect.Height / 2, Palette.OnAccent);
+            UiButton.Draw(ui, importButtonRect, "Import .osz", active: true, hovered: isImportHovered, role: buttonRole);
+            if (isImportHovered) ui.Font.DrawBoxBorder(importButtonRect, palette.OnAccent, 2);
 
             // Botón de Mods
             bool isModsHovered = modsButtonRect.Contains(mouseState.X, mouseState.Y);
             string modsText = _activeMods.Count > 0 ? $"Mods ({_activeMods.Count})" : "Mods (F1)";
-            Color modsBtnColor = _showModsOverlay ? Palette.Accent : (isModsHovered ? Palette.Hover : Palette.Control);
-            _fontRenderer.DrawBox(modsButtonRect, modsBtnColor);
-            _fontRenderer.DrawTextCentered(modsText, modsButtonRect.X + modsButtonRect.Width / 2, modsButtonRect.Y + modsButtonRect.Height / 2, _showModsOverlay ? Palette.OnAccent : Palette.Text);
+            UiButton.Draw(ui, modsButtonRect, modsText, active: _showModsOverlay, hovered: isModsHovered, role: buttonRole);
 
             // Búsqueda con tamaño de fuente controlado para evitar desbordes
-            _fontRenderer.SetFontSize(compact ? 14 : 16);
+            ui.Use(buttonRole);
             string searchDisplay = string.IsNullOrEmpty(_searchText) ? "keys=4 tag:SV" : _searchText;
-            Color searchColor = string.IsNullOrEmpty(_searchText) ? Palette.Muted : Palette.Text;
+            Color searchColor = string.IsNullOrEmpty(_searchText) ? palette.Muted : palette.Text;
 
-            string sortLabel = _fontRenderer.FitText($"Sort: [F2] {_currentSortMode}", Math.Max(40, searchX - sortX - 8));
-            _fontRenderer.DrawText(sortLabel, sortX, 20 + offsetY, Palette.AccentText);
+            string sortLabel = ui.Font.FitText($"Sort: [F2] {_currentSortMode}", Math.Max(40, searchX - sortX - 8));
+            ui.Font.DrawText(sortLabel, sortX, 20 + offsetY, palette.AccentText);
             string searchPrefix = "Search: ";
-            _fontRenderer.DrawText(searchPrefix, searchX, 20 + offsetY, Palette.Secondary);
-            int prefixWidth = (int)MathF.Ceiling(_fontRenderer.MeasureText(searchPrefix).X) + 4;
-            string truncatedSearch = _fontRenderer.FitText(searchDisplay, Math.Max(30, screenWidth - searchX - prefixWidth - 12));
-            _fontRenderer.DrawText(truncatedSearch, searchX + prefixWidth, 20 + offsetY, searchColor);
+            ui.Font.DrawText(searchPrefix, searchX, 20 + offsetY, palette.Secondary);
+            int prefixWidth = (int)MathF.Ceiling(ui.Font.MeasureText(searchPrefix).X) + 4;
+            string truncatedSearch = ui.Font.FitText(searchDisplay, Math.Max(30, screenWidth - searchX - prefixWidth - 12));
+            ui.Font.DrawText(truncatedSearch, searchX + prefixWidth, 20 + offsetY, searchColor);
         }
 
-        private void DrawFooter(int screenWidth, int screenHeight, int offsetY)
+        private void DrawFooter(UiContext ui, int screenWidth, int screenHeight, int offsetY)
         {
-            if (_fontRenderer == null)
-                return;
-
+            var palette = ui.Theme.Colors;
             int footerY = screenHeight - 40 + offsetY;
             var footerRect = new Rectangle(0, footerY, screenWidth, 40);
-            _fontRenderer.DrawBox(footerRect, Palette.Bar);
+            ui.Font.DrawBox(footerRect, palette.Bar);
 
-            _fontRenderer.SetFontSize(screenWidth < 1024 ? 13 : 15);
-            string controls = _fontRenderer.FitText("← / → Songs   ↑ / ↓ Browse   Enter Select / Play   Esc Back", Math.Max(120, screenWidth - 24));
-            _fontRenderer.DrawTextCentered(controls, screenWidth / 2, footerY + 12, Palette.Secondary);
+            ui.Use(ui.Scale.Compact ? UiType.Caption : UiType.Hint);
+            string controls = ui.Font.FitText("← / → Songs   ↑ / ↓ Browse   Enter Select / Play   Esc Back", Math.Max(120, screenWidth - 24));
+            ui.Font.DrawTextCentered(controls, screenWidth / 2, footerY + 12, palette.Secondary);
         }
 
         private bool IsKeyPressed(KeyboardState current, Keys key)
@@ -1584,12 +1574,12 @@ namespace Nullscent.UI
             new ModItem("Autoplay", "AT", typeof(ManiaModAutoplay), "Watch the game play itself")
         };
 
-        private void DrawModsOverlay(int screenWidth, int screenHeight)
+        private void DrawModsOverlay(UiContext ui, int screenWidth, int screenHeight)
         {
-            if (_fontRenderer == null) return;
+            var palette = ui.Theme.Colors;
 
             // Fondo negro semi-transparente para toda la pantalla
-            _fontRenderer.DrawBox(new Rectangle(0, 0, screenWidth, screenHeight), new Color(0, 0, 0, 150));
+            ui.Font.DrawBox(new Rectangle(0, 0, screenWidth, screenHeight), new Color(0, 0, 0, 150));
 
             int panelW = 600;
             int panelH = 420;
@@ -1598,11 +1588,11 @@ namespace Nullscent.UI
 
             // Panel de mods
             var panelRect = new Rectangle(panelX, panelY, panelW, panelH);
-            _fontRenderer.DrawBox(panelRect, Palette.Dialog);
-            _fontRenderer.DrawBoxBorder(panelRect, Palette.Accent, 4);
+            ui.Font.DrawBox(panelRect, palette.Dialog);
+            ui.Font.DrawBoxBorder(panelRect, palette.Accent, 4);
 
-            _fontRenderer.SetFontSize(36);
-            _fontRenderer.DrawTextCentered("MODIFIERS (Click to toggle)", panelX + panelW / 2, panelY + 30, Palette.Text);
+            ui.Use(UiType.Banner);
+            ui.Font.DrawTextCentered("MODIFIERS (Click to toggle)", panelX + panelW / 2, panelY + 30, palette.Text);
 
             int cols = 3;
             int btnW = 160;
@@ -1624,27 +1614,25 @@ namespace Nullscent.UI
                 bool isHovered = btnRect.Contains(mouseState.X, mouseState.Y);
                 bool isActive = _activeMods.Any(m => m.GetType() == mod.ModType);
 
-                Color bgColor = isActive ? Palette.Accent : (isHovered ? Palette.Hover : Palette.Control);
-                Color borderColor = isActive ? Palette.Highlight : (isHovered ? Palette.Accent : Palette.Outline);
-                Color textColor = isActive ? Palette.OnAccent : (isHovered ? Palette.Text : Palette.Secondary);
+                Color bgColor = isActive ? palette.Accent : (isHovered ? palette.Hover : palette.Control);
+                Color borderColor = isActive ? palette.Highlight : (isHovered ? palette.Accent : palette.Outline);
+                Color textColor = isActive ? palette.OnAccent : (isHovered ? palette.Text : palette.Secondary);
 
-                _fontRenderer.DrawBox(btnRect, bgColor);
-                _fontRenderer.DrawBoxBorder(btnRect, borderColor, 2);
+                ui.Font.DrawBox(btnRect, bgColor);
+                ui.Font.DrawBoxBorder(btnRect, borderColor, 2);
 
-                _fontRenderer.SetFontSize(28);
-                _fontRenderer.DrawTextCentered(mod.Acronym, x + btnW / 2, y + 25, textColor);
+                ui.Use(UiType.Mod);
+                ui.Font.DrawTextCentered(mod.Acronym, x + btnW / 2, y + 25, textColor);
 
-                _fontRenderer.SetFontSize(16);
-                _fontRenderer.DrawTextCentered(mod.Name, x + btnW / 2, y + 55, textColor * 0.9f);
+                ui.Use(UiType.Body);
+                ui.Font.DrawTextCentered(mod.Name, x + btnW / 2, y + 55, textColor * 0.9f);
             }
 
             // Botón cerrar
             var closeBtnRect = new Rectangle(panelX + (panelW - 150) / 2, panelY + panelH - 50, 150, 36);
             bool isCloseHovered = closeBtnRect.Contains(mouseState.X, mouseState.Y);
-            _fontRenderer.DrawBox(closeBtnRect, isCloseHovered ? Palette.Accent : Palette.Control);
-            _fontRenderer.DrawBoxBorder(closeBtnRect, Color.White * 0.5f, 1);
-            _fontRenderer.SetFontSize(18);
-            _fontRenderer.DrawTextCentered("Close (ESC)", closeBtnRect.X + closeBtnRect.Width / 2, closeBtnRect.Y + closeBtnRect.Height / 2, isCloseHovered ? Palette.OnAccent : Palette.Text);
+            UiButton.Draw(ui, closeBtnRect, "Close (ESC)", active: isCloseHovered, hovered: isCloseHovered, role: UiType.Lead);
+            ui.Font.DrawBoxBorder(closeBtnRect, palette.Outline, 1);
         }
 
         public void Cleanup()

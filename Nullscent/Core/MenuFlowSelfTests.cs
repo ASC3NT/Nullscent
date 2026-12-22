@@ -17,6 +17,14 @@ namespace Nullscent.Core
         public static void RunAll()
         {
             UiPaletteSelfTests.RunAll();
+            var control = new Rectangle(10, 450, 110, 22);
+            var options = UiDropdown.Bounds(control, 600, 6);
+            Check(options.Bottom == control.Top && UiDropdown.Hit(options, options.Location, 3) == 3 &&
+                UiDropdown.Hit(options, control.Location, 3) == -1, "upward dropdown and exclusive edges");
+            Check(UiSlider.Fraction(control, -10) == 0 && UiSlider.Fraction(control, 65) == .5f &&
+                UiSlider.Fraction(control, 200) == 1, "slider capture outside track");
+            Check(UiScrollbar.Thumb(new Rectangle(0, 0, 3, 300), 10, 100, 90).Bottom == 300,
+                "scrollbar reaches final row");
             Check(UiInputRouter.Consumed(true, false) && UiInputRouter.Consumed(false, true) &&
                 !UiInputRouter.Consumed(false, false), "modal frame routing");
             var motion = UiTheme.Default.Motion;

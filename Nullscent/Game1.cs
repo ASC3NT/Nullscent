@@ -106,6 +106,7 @@ namespace Nullscent
         public SpriteBatch SpriteBatch => _spriteBatch!;
         public GameStateManager StateManager => _stateManager!;
         public TrueTypeFontRenderer FontRenderer => _fontRenderer!;
+        internal UiContext Ui => new(UiTheme.Current, new UiScale(WindowWidth, WindowHeight), FontRenderer);
         public AudioEngine AudioEngine => _audioEngine!;
         public HitSoundPlayer HitSoundPlayer => _hitSoundPlayer!;
         public GameSettings Settings => _settings;

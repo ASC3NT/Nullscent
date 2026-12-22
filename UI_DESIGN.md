@@ -26,3 +26,6 @@ Antes: suite determinista completa correcta, incluidas 5768 paletas y biblioteca
 
 ## Decisión: composición mínima
 Un único tema inmutable evita valores parciales al cambiar de paleta. Contexto y métricas son tipos de valor, sin árbol retenido ni reflexión por fotograma. No se duplica la conversión del puntero de Game1. Se conserva el consumo de entrada durante el cierre modal. El escalado usa el viewport interno, no vuelve a aplicar DPI. Banco 800: 0,0631 / 0,1328 ms p50, sin aumento de bytes.
+
+## Controles y Ajustes
+Se comparten operaciones de dibujo y geometría en vez de crear un objeto por elemento. El dueño de cada pantalla conserva las acciones, el arrastre y el guardado al finalizar. Los desplegables abren arriba si falta espacio. Sin búsquedas con clausura por Draw. Banco 800: Ajustes 0,1380 ms p50, 160 B. Pruebas: extremos de slider, última fila, apertura inversa y límites de clic.

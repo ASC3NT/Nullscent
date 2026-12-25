@@ -17,6 +17,7 @@ using System.IO;
 using System.Diagnostics;
 using System.Linq;
 using System.Threading.Tasks;
+using System.Threading;
 
 namespace Nullscent
 {
@@ -51,8 +52,16 @@ namespace Nullscent
         internal async Task SuspendLibraryForGameplay()
         {
             _menuLibrarySuspended = true;
+            _catalogCancellation?.Cancel();
             await Task.WhenAll(_libraryIndex.Pause(), _fileDropManager?.ActiveImport ?? Task.CompletedTask,
-                _openingLibrary ?? (Task)Task.CompletedTask, _skinCatalogRefresh ?? Task.CompletedTask);
+                _openingLibrary ?? (Task)Task.CompletedTask, WaitForCatalogIdle());
+        }
+
+        private async Task WaitForCatalogIdle()
+        {
+            if (_skinCatalogRefresh is not { } scan) return;
+            try { await scan; }
+            catch (Exception) when (scan.IsCanceled || scan.IsFaulted) { /* UpdateLibrary handles completion. */ }
         }
 
         internal void ResumeMenuLibrary()
@@ -62,8 +71,9 @@ namespace Nullscent
                 _libraryIndex.Resume();
         }
         private bool _refreshSkinCatalog;
-        private bool _selectStoredSkin;
-        private Task? _skinCatalogRefresh;
+        private CancellationTokenSource? _catalogCancellation;
+        private Task<SkinCatalog>? _skinCatalogRefresh;
+        private long _catalogStart;
         private readonly GameSettings _settings;
         private FileDropManager? _fileDropManager;
         private TrueTypeFontRenderer? _fontRenderer;
@@ -216,24 +226,29 @@ namespace Nullscent
                 if (_scanPausedForImport && !imports.IsBusy)
                 {
                     _scanPausedForImport = false;
-                    _libraryIndex.Resume();
+                    if (_stateManager?.CurrentScreen is SongSelectScreen) _libraryIndex.Resume();
                 }
             }
-            if (_skinCatalogRefresh?.IsCompleted == true)
+            if (_skinCatalogRefresh is { IsCompleted: true } scan)
             {
-                if (_skinCatalogRefresh.Exception is { } error)
-                    Notify("No se pudo actualizar el catálogo de skins.", NoticeKind.Error, error);
                 _skinCatalogRefresh = null;
-                if (!_refreshSkinCatalog && _selectStoredSkin)
+                _catalogCancellation?.Dispose();
+                _catalogCancellation = null;
+                if (scan.IsCanceled) _refreshSkinCatalog = true;
+                else if (scan.Exception is { } error)
+                    Notify("No se pudo actualizar el catálogo de skins.", NoticeKind.Error, error);
+                else if (!_refreshSkinCatalog)
                 {
-                    _selectStoredSkin = false;
-                    ActivateStoredSkin();
+                    _skinCatalog!.Publish(scan.Result);
+                    Console.WriteLine($"[Perf] Skin catalog: {_skinCatalog.Entries.Count} entries, elapsed={Stopwatch.GetElapsedTime(_catalogStart).TotalMilliseconds:F0}ms");
                 }
             }
             if (_refreshSkinCatalog && _skinCatalogRefresh == null && _skinCatalog != null)
             {
                 _refreshSkinCatalog = false;
-                _skinCatalogRefresh = _skinCatalog.RefreshAsync();
+                _catalogStart = Stopwatch.GetTimestamp();
+                _catalogCancellation = new CancellationTokenSource();
+                _skinCatalogRefresh = _skinCatalog.ScanAsync(_catalogCancellation.Token);
             }
         }
 
@@ -506,7 +521,8 @@ namespace Nullscent
                     ResumeMenuLibrary();
                 else if (next == GameState.MainMenu)
                 {
-                    _menuLibrarySuspended = true;
+                    // Pause beatmap work only. Keep skin discovery, settings and imports responsive.
+                    _menuLibrarySuspended = false;
                     _ = _libraryIndex.Pause();
                 }
                 _transitionAlpha = 1.0;
@@ -529,7 +545,7 @@ namespace Nullscent
             _skinCatalog = new SkinCatalog(skinsRoot, builtInSkinsRoot, _settings.LegacySkinCompatibilityMode);
             _skinCatalog.SetExternalRoot(_stableLibrary?.Skins);
             _refreshSkinCatalog = true;
-            _selectStoredSkin = true;
+            if (selectedSkin != null) ActivateStoredSkin(selectedSkin);
             _fileDropManager = new FileDropManager(Window, _settings.SongsDirectory, skinsRoot, _skinCatalog);
             _fileDropManager.OnBeatmapImported += path =>
             {
@@ -595,22 +611,25 @@ namespace Nullscent
             Console.WriteLine("[Game1] Started Song Select screen");
         }
 
-        private void ActivateStoredSkin()
+        // Finish one activation during loading, never halfway through menu interaction or first play.
+        private void ActivateStoredSkin(string selected)
         {
-            var (_, selected) = _settings.ResolveSkinPaths();
-            if (selected?.StartsWith("builtin:", StringComparison.OrdinalIgnoreCase) == true)
+            long start = Stopwatch.GetTimestamp();
+            try
             {
-                string key = selected["builtin:".Length..];
-                selected = _skinCatalog!.Entries.FirstOrDefault(entry => entry.IsNative &&
-                    Path.GetFileName(entry.Directory).Equals(key, StringComparison.OrdinalIgnoreCase))?.Directory;
+                var validation = _skinCatalog!.ResolveStored(selected);
+                if (validation == null)
+                    Notify("La skin guardada no está disponible. Se usará la interna.", NoticeKind.Warning);
+                else if (!_skinManager!.TryActivate(validation))
+                    Notify(validation.Errors.LastOrDefault() ?? "No se pudo activar la skin guardada.", NoticeKind.Warning);
+                else
+                    _hitSoundPlayer!.SkinDirectory = _skinManager.CurrentSkinDirectory;
             }
-            if (selected == null) return;
-            var validation = _skinCatalog!.Entries.FirstOrDefault(entry =>
-                entry.Directory.Equals(selected, StringComparison.OrdinalIgnoreCase));
-            if (validation == null || !_skinManager!.TryActivate(validation))
-                Notify("No se pudo activar la skin guardada.", NoticeKind.Warning);
-            else
-                _hitSoundPlayer!.SkinDirectory = _skinManager.CurrentSkinDirectory;
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+            {
+                Notify("No se pudo leer la skin guardada.", NoticeKind.Warning, ex);
+            }
+            Console.WriteLine($"[Perf] Stored skin including validation: {Stopwatch.GetElapsedTime(start).TotalMilliseconds:F1}ms");
         }
 
         protected override void Update(GameTime gameTime)
@@ -1141,6 +1160,8 @@ namespace Nullscent
             {
                 Console.WriteLine("[Game1] Disposing resources...");
 
+                _catalogCancellation?.Cancel();
+                _catalogCancellation?.Dispose();
                 _libraryIndex.Invalidate();
                 _stateManager?.Cleanup();
                 _audioEngine?.Dispose();

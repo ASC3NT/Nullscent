@@ -23,11 +23,11 @@ namespace Nullscent.Skin
         private SkinAssetResolver _internalAssets;
         private SkinAssetResolver _assets;
         private bool _highResolutionSkinAssets;
-        private readonly Dictionary<Texture2D, ResolvedSkinAsset> _assetInfo = new();
-        private readonly Dictionary<string, IReadOnlyList<Texture2D>?> _animationCache = new(StringComparer.OrdinalIgnoreCase);
-        private readonly Dictionary<int, ResolvedManiaKeymode> _resolvedKeymodes = new();
-        private readonly Dictionary<string, ResolvedNumberSet> _resolvedNumberSets = new(StringComparer.OrdinalIgnoreCase);
-        private readonly HashSet<string> _reportedDiagnostics = new(StringComparer.OrdinalIgnoreCase);
+        private Dictionary<Texture2D, ResolvedSkinAsset> _assetInfo = new();
+        private Dictionary<string, IReadOnlyList<Texture2D>?> _animationCache = new(StringComparer.OrdinalIgnoreCase);
+        private Dictionary<int, ResolvedManiaKeymode> _resolvedKeymodes = new();
+        private Dictionary<string, ResolvedNumberSet> _resolvedNumberSets = new(StringComparer.OrdinalIgnoreCase);
+        private HashSet<string> _reportedDiagnostics = new(StringComparer.OrdinalIgnoreCase);
         private Texture2D? _blankTexture;
         private LegacySkinCompatibilityMode _legacyCompatibilityMode;
 
@@ -69,11 +69,13 @@ namespace Nullscent.Skin
                 Validation = manager.CurrentValidation;
                 CompatibilityMode = manager._legacyCompatibilityMode;
                 HighResolutionSkinAssets = manager._highResolutionSkinAssets;
-                AssetInfo = new Dictionary<Texture2D, ResolvedSkinAsset>(manager._assetInfo);
-                AnimationCache = new Dictionary<string, IReadOnlyList<Texture2D>?>(manager._animationCache, StringComparer.OrdinalIgnoreCase);
-                ResolvedKeymodes = new Dictionary<int, ResolvedManiaKeymode>(manager._resolvedKeymodes);
-                ResolvedNumberSets = new Dictionary<string, ResolvedNumberSet>(manager._resolvedNumberSets, StringComparer.OrdinalIgnoreCase);
-                ReportedDiagnostics = new HashSet<string>(manager._reportedDiagnostics, StringComparer.OrdinalIgnoreCase);
+                // Activation assigns fresh caches before resolving the candidate.
+                // Rollback can then restore the original dictionaries without copying entries.
+                AssetInfo = manager._assetInfo;
+                AnimationCache = manager._animationCache;
+                ResolvedKeymodes = manager._resolvedKeymodes;
+                ResolvedNumberSets = manager._resolvedNumberSets;
+                ReportedDiagnostics = manager._reportedDiagnostics;
             }
         }
 
@@ -144,6 +146,7 @@ namespace Nullscent.Skin
             try
             {
                 LegacySkinCompatibilityMode candidateCompatibilityMode = compatibilityModeOverride ?? _legacyCompatibilityMode;
+                var sw = System.Diagnostics.Stopwatch.StartNew();
                 ManiaSkinDefinition definition;
                 if (validation.IsNative)
                     definition = validation.Definition ?? NativeSkinAdapter.Load(validation.Directory);
@@ -152,10 +155,10 @@ namespace Nullscent.Skin
                 else
                     definition = SkinSourceDecoder.Load(validation.Directory, out _, candidateCompatibilityMode);
 
-                var sw = System.Diagnostics.Stopwatch.StartNew();
+                double definitionMs = sw.Elapsed.TotalMilliseconds;
                 candidate = new SkinAssetResolver(_graphicsDevice, validation.Directory, _highResolutionSkinAssets);
                 PredecodeSkinAssets(candidate, definition);
-                double predecodeMs = sw.Elapsed.TotalMilliseconds;
+                double preparedMs = sw.Elapsed.TotalMilliseconds;
 
                 // Pre-resolve UI/menu overlays only; Mania keymode animations and HUD glyphs
                 // are prepared eagerly inside TryCommitActivation without uploading unused static duplicates.
@@ -170,7 +173,7 @@ namespace Nullscent.Skin
                     double totalMs = sw.Elapsed.TotalMilliseconds;
                     double vramMiB = _assets.UploadedVramBytes / (1024.0 * 1024.0);
                     Console.WriteLine(FormattableString.Invariant(
-                        $"[Perf] SkinManager.TryActivate({Path.GetFileName(validation.Directory)}): predecode={predecodeMs:F1}ms, gpuUpload={totalMs - predecodeMs:F1}ms, total={totalMs:F1}ms, vram={vramMiB:F1}MiB"));
+                        $"[Perf] SkinManager.TryActivate({Path.GetFileName(validation.Directory)}): definition={definitionMs:F1}ms, predecode={preparedMs - definitionMs:F1}ms, uploadAndCommit={totalMs - preparedMs:F1}ms, total={totalMs:F1}ms, vram={vramMiB:F1}MiB"));
                 }
                 return committed;
             }
@@ -233,6 +236,10 @@ namespace Nullscent.Skin
                 candidateAssets = string.IsNullOrWhiteSpace(CurrentSkinDirectory)
                     ? candidateInternalAssets
                     : new SkinAssetResolver(_graphicsDevice, CurrentSkinDirectory, preferHighResolution);
+
+                // Use the same frame preference and parallel decoding as initial activation.
+                if (!ReferenceEquals(candidateAssets, candidateInternalAssets))
+                    PredecodeSkinAssets(candidateAssets, _currentDefinition);
 
                 SkinAssetResolver preparedAssets = candidateAssets;
                 SkinAssetResolver preparedInternalAssets = candidateInternalAssets;
@@ -346,11 +353,11 @@ namespace Nullscent.Skin
 
         private void ClearResolvedState()
         {
-            _assetInfo.Clear();
-            _animationCache.Clear();
-            _resolvedKeymodes.Clear();
-            _resolvedNumberSets.Clear();
-            _reportedDiagnostics.Clear();
+            _assetInfo = new Dictionary<Texture2D, ResolvedSkinAsset>();
+            _animationCache = new Dictionary<string, IReadOnlyList<Texture2D>?>(StringComparer.OrdinalIgnoreCase);
+            _resolvedKeymodes = new Dictionary<int, ResolvedManiaKeymode>();
+            _resolvedNumberSets = new Dictionary<string, ResolvedNumberSet>(StringComparer.OrdinalIgnoreCase);
+            _reportedDiagnostics = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         }
 
         private void RestoreRuntimeState(SkinRuntimeState state, SkinAssetResolver failedAssets,
@@ -364,16 +371,11 @@ namespace Nullscent.Skin
             _legacyCompatibilityMode = state.CompatibilityMode;
             _highResolutionSkinAssets = state.HighResolutionSkinAssets;
 
-            _assetInfo.Clear();
-            foreach (var pair in state.AssetInfo) _assetInfo.Add(pair.Key, pair.Value);
-            _animationCache.Clear();
-            foreach (var pair in state.AnimationCache) _animationCache.Add(pair.Key, pair.Value);
-            _resolvedKeymodes.Clear();
-            foreach (var pair in state.ResolvedKeymodes) _resolvedKeymodes.Add(pair.Key, pair.Value);
-            _resolvedNumberSets.Clear();
-            foreach (var pair in state.ResolvedNumberSets) _resolvedNumberSets.Add(pair.Key, pair.Value);
-            _reportedDiagnostics.Clear();
-            foreach (string diagnostic in state.ReportedDiagnostics) _reportedDiagnostics.Add(diagnostic);
+            _assetInfo = state.AssetInfo;
+            _animationCache = state.AnimationCache;
+            _resolvedKeymodes = state.ResolvedKeymodes;
+            _resolvedNumberSets = state.ResolvedNumberSets;
+            _reportedDiagnostics = state.ReportedDiagnostics;
 
             var disposed = new HashSet<SkinAssetResolver>();
             if (!ReferenceEquals(failedAssets, state.Assets) && !ReferenceEquals(failedAssets, state.InternalAssets)

@@ -12,18 +12,24 @@ namespace Nullscent
         [STAThread]
         public static void Main(string[] args)
         {
+            bool diagnosticRun = false;
+#if DEBUG
+            diagnosticRun = args.Length > 0 && (args[0] == "--skin-tests" ||
+                args[0].StartsWith("--skin-visual-", StringComparison.Ordinal));
+#endif
+            string logName = diagnosticRun ? "nullscent-tests.log" : "nullscent_log.txt";
             string logPath;
             FileStream fileStream;
             try
             {
-                logPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "nullscent_log.txt");
+                logPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, logName);
                 fileStream = new FileStream(logPath, FileMode.Create, FileAccess.Write, FileShare.ReadWrite);
             }
             catch
             {
                 string appDataFolder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Nullscent");
                 Directory.CreateDirectory(appDataFolder);
-                logPath = Path.Combine(appDataFolder, "nullscent_log.txt");
+                logPath = Path.Combine(appDataFolder, logName);
                 fileStream = new FileStream(logPath, FileMode.Create, FileAccess.Write, FileShare.ReadWrite);
             }
 
@@ -220,6 +226,7 @@ namespace Nullscent
                     Console.WriteLine($"[FATAL] Unhandled WinForms ThreadException: {threadArgs.Exception.GetType().Name} (0x{threadArgs.Exception.HResult:X8}) - {threadArgs.Exception.Message}");
                     Console.WriteLine(threadArgs.Exception.StackTrace);
                     Core.ClientNotifications.WriteDiagnostic(Core.NoticeKind.Error, "Error no controlado en la ventana de Nullscent", threadArgs.Exception);
+                    Environment.ExitCode = 1;
                     activeGame?.Exit();
                 };
 
@@ -229,20 +236,18 @@ namespace Nullscent
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[FATAL] Unhandled Crash: {ex.GetType().Name} - {ex.Message}");
-                Console.WriteLine(ex.StackTrace);
-                Core.ClientNotifications.WriteDiagnostic(Core.NoticeKind.Error, "Cierre inesperado de Nullscent", ex);
-#if DEBUG
-                if (args.Length > 0 && (args[0] == "--skin-tests" || args[0] == "--skin-visual-smoke" || args[0] == "--skin-visual-switch-smoke"
-                    || args[0] == "--skin-visual-profile-smoke" || args[0] == "--skin-visual-resize-smoke"
-                    || args[0] == "--skin-visual-timeline-smoke" || args[0] == "--skin-visual-cycle-smoke"
-                    || args[0] == "--skin-visual-at-ln-smoke" || args[0] == "--skin-visual-at-ln-autocomplete-smoke"
-                    || args[0] == "--skin-visual-profile-cycle-smoke"
-                    || args[0] == "--skin-visual-hd-cycle-smoke")) Environment.ExitCode = 1;
-#endif
+                Environment.ExitCode = 1;
+                if (diagnosticRun)
+                    Console.WriteLine($"[TEST FAILED] {args[0]} {ex}");
+                else
+                {
+                    Console.WriteLine($"[FATAL] Unhandled Crash: {ex}");
+                    Core.ClientNotifications.WriteDiagnostic(Core.NoticeKind.Error, "Cierre inesperado de Nullscent", ex);
+                }
             }
             finally
             {
+                Console.SetOut(originalOut);
                 logWriter.Close();
                 fileStream.Close();
             }

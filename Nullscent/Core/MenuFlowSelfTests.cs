@@ -898,6 +898,14 @@ namespace Nullscent.Core
 
         private static void TestDisplayModeController()
         {
+            var startup = new DisplayModeController();
+            Check(startup.PrepareStartup(1280, 720, WindowDisplayMode.Windowed) == WindowDisplayMode.Windowed &&
+                !startup.HasPending, "windowed startup has no deferred reset");
+            var safe = startup.PrepareStartup(1920, 1080, WindowDisplayMode.ExclusiveFullscreen);
+            Check(safe == WindowDisplayMode.Borderless &&
+                !startup.TryBeginNextTransition(false, false, 1920, 1080, safe, 1, out _) &&
+                startup.TryBeginNextTransition(true, false, 1920, 1080, safe, 2, out var first) &&
+                first.Mode == WindowDisplayMode.ExclusiveFullscreen, "defer exclusive startup until active");
             var ctrl = new DisplayModeController();
 
             // 1. Rapid requests coalesce into the latest request (no redundant intermediate resets)

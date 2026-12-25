@@ -34,6 +34,15 @@ internal sealed class DisplayModeController
     public bool HasPending => _pending.HasValue;
     public int ConsecutiveRecoveries => _consecutiveRecoveries;
 
+    // MonoGame creates the first swap chain before Game.Initialize. Exclusive mode
+    // must go through the same foreground gate and recovery budget as later changes.
+    public WindowDisplayMode PrepareStartup(int width, int height, WindowDisplayMode requested)
+    {
+        if (requested != WindowDisplayMode.ExclusiveFullscreen) return requested;
+        Request(width, height, requested);
+        return WindowDisplayMode.Borderless;
+    }
+
     public void Request(int width, int height, WindowDisplayMode mode)
     {
         if (width <= 0 || height <= 0)

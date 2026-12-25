@@ -84,6 +84,7 @@ namespace Nullscent.UI
                     return;
                 worker.Run(() => BeatmapLibraryCache.TrySave(cachePath, new PersistentBeatmapCache
                 {
+                    RatingAlgorithmVersion = PersistentBeatmapCache.CurrentRatingAlgorithmVersion,
                     LocalRoot = BeatmapLibraryCache.NormalizeRoot(local),
                     ExternalRoot = external == null ? null : BeatmapLibraryCache.NormalizeRoot(external),
                     Entries = entries
@@ -92,14 +93,28 @@ namespace Nullscent.UI
 
             PersistentBeatmapCache? disk = null;
             if (!string.IsNullOrWhiteSpace(cachePath))
-                worker.Run(() => disk = BeatmapLibraryCache.TryLoad(cachePath), cancellation);
+                worker.Run(() => disk = BeatmapLibraryCache.TryLoad(cachePath, external), cancellation);
             bool matchingCache = disk != null && BeatmapLibraryCache.MatchesRoots(disk, local, external);
+            bool ratingsCompatible = disk?.RatingAlgorithmVersion == PersistentBeatmapCache.CurrentRatingAlgorithmVersion;
+            string? normalizedExternal = string.IsNullOrWhiteSpace(external) ? null : BeatmapLibraryCache.NormalizeRoot(external);
+            bool sameExternalRoot = disk != null && string.Equals(disk.ExternalRoot, normalizedExternal, StringComparison.OrdinalIgnoreCase);
+            bool skipExternalDiscovery = !matchingCache && !forceRescan && sameExternalRoot && normalizedExternal != null
+                && disk!.Entries.Any(e => !string.IsNullOrEmpty(e.FilePath) && StableLibrary.Contains(normalizedExternal, e.FilePath));
             var previous = new Dictionary<string, CachedBeatmapEntry>(StringComparer.OrdinalIgnoreCase);
             if (disk != null)
             {
                 foreach (var entry in disk.Entries)
                     if (!string.IsNullOrEmpty(entry.FilePath))
+                    {
+                        if (!ratingsCompatible && entry.Mode == 3)
+                        {
+                            entry.StarNormal = null;
+                            entry.StarHalfTime = null;
+                            entry.StarDoubleTime = null;
+                            entry.RatingChecked = false;
+                        }
                         previous[entry.FilePath] = entry;
+                    }
             }
 
             bool needsDiscovery = !matchingCache || forceRescan || previous.Count == 0;
@@ -112,9 +127,21 @@ namespace Nullscent.UI
             {
                 Report(BeatmapScanPhase.Discovering, 0, 0);
                 Dictionary<string, CachedBeatmapEntry>? hints = null;
-                if (external != null && stableDatabase != null)
+                if (external != null && stableDatabase != null && !skipExternalDiscovery)
                     worker.Run(() => hints = StableBeatmapDatabase.Read(stableDatabase, external, cancellation), cancellation);
-                foreach (string root in new[] { external, local }.OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase))
+                if (skipExternalDiscovery)
+                {
+                    foreach (var entry in previous.Values)
+                        if (StableLibrary.Contains(normalizedExternal!, entry.FilePath))
+                        {
+                            entries.Add(entry);
+                            seen.Add(entry.FilePath);
+                        }
+                }
+                IEnumerable<string> roots = skipExternalDiscovery
+                    ? new[] { local }
+                    : new[] { external, local }.OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase);
+                foreach (string root in roots)
                 {
                     using var files = StableLibrary.EnumerateMapFiles(root).GetEnumerator();
                     bool hasFile = false;
@@ -193,9 +220,12 @@ namespace Nullscent.UI
             if (pending > 0)
             {
                 var ratedByHash = new Dictionary<string, ManiaStarRatings?>(StringComparer.OrdinalIgnoreCase);
-                foreach (var entry in entries)
-                    if (entry.Mode == 3 && entry.Hash.Length > 0 && entry.ToStarRatings() is { } stars)
-                        ratedByHash.TryAdd(entry.Hash, stars);
+                worker.Run(() =>
+                {
+                    foreach (var entry in entries)
+                        if (entry.Mode == 3 && entry.Hash.Length > 0 && entry.ToStarRatings() is { } stars)
+                            ratedByHash.TryAdd(entry.Hash, stars);
+                }, cancellation);
 
                 int cursor = 0;
                 int processed = 0;

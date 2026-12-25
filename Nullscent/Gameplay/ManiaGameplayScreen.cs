@@ -866,7 +866,7 @@ namespace Nullscent.Gameplay
         private Task<PreparedManiaMap>? _retry;
         private void Retry()
         {
-            _retry ??= Task.Run(() => PreparedManiaMap.From(_originalBeatmap!, _activeMods));
+            _retry ??= Task.Run(() => _prepared.Retry(_activeMods));
         }
 
         private void CompleteRetry()
@@ -921,6 +921,7 @@ namespace Nullscent.Gameplay
                 _game, _graphicsDevice, _spriteBatch, _stateManager, _audioEngine, _inputManager,
                 _settings, _scoreProcessor!, _originalBeatmap!, _maniaBeatmap!, _activeMods
             );
+            resultsScreen.SessionMap = _prepared;
             _stateManager.ChangeState(GameState.Results, resultsScreen);
         }
 

@@ -49,6 +49,7 @@ namespace Nullscent.UI
         private List<BeatmapSet>? _appliedSnapshot;
         private Task<List<BeatmapSet>>? _libraryScan;
         private Task? _scanIdleBeforeGameplay;
+        private long _preparationStart;
         private string? _directoryToSelect;
         private string _searchText = string.Empty;
         private float _scrollOffset;
@@ -286,6 +287,7 @@ namespace Nullscent.UI
         public void Initialize()
         {
             Console.WriteLine("[SongSelectScreen] Initializing...");
+            _audioEngine.ReleaseTrack();
             _fontRenderer = _game.FontRenderer;
             _fontRenderer?.SetFontSize(18);
             _songList = new SongList();
@@ -734,6 +736,7 @@ namespace Nullscent.UI
             CancelPendingMedia();
             _loadError = null;
             _outgoingFade = 0f;
+            _preparationStart = System.Diagnostics.Stopwatch.GetTimestamp();
             _scanIdleBeforeGameplay = Task.WhenAll(_game.SuspendLibraryForGameplay(), _mediaIdle);
             _gameplayLoadCancellation = new CancellationTokenSource();
             _pendingGameplay = PreparedManiaMap.Load(difficulty.FilePath, _activeMods.ToArray(),
@@ -764,6 +767,8 @@ namespace Nullscent.UI
                 var gameplay = new ManiaGameplayScreen(_game, _graphicsDevice, _spriteBatch, _stateManager,
                     _audioEngine, _inputManager, _hitSoundPlayer, _settings, prepared, _activeMods);
                 _stateManager.ChangeState(GameState.Gameplay, gameplay);
+                var elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(_preparationStart);
+                Console.WriteLine($"[Perf] Preparing Beatmap: {elapsed.TotalMilliseconds:F0}ms, audio={(audio?.InMemory == true ? "RAM" : "stream")}");
             }
             catch (Exception ex)
             {

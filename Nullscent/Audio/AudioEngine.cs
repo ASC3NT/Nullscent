@@ -40,6 +40,8 @@ namespace Nullscent.Audio
         private double _globalOffsetMs;
         private double _rateMultiplier = 1.0;
         private bool _settingsSubscribed = false;
+        private float _masterVolume = 1.0f;
+        private float _streamVolume = 1.0f;
 
         /// <summary>
         /// Posición actual de reproducción en milisegundos (master clock).
@@ -82,42 +84,37 @@ namespace Nullscent.Audio
         public double LengthMs { get; private set; }
 
         /// <summary>
-        /// Volumen global (0.0 - 1.0).
+        /// Volumen global normalizado de UI (0.0 - 1.0). Internamente aplica curva perceptual en BASS.
         /// </summary>
         public float Volume
         {
-            get => Bass.GlobalStreamVolume / 10000f;
+            get => _masterVolume;
             set
             {
-                int val = (int)(Math.Clamp(value, 0f, 1f) * 10000);
-                Bass.GlobalStreamVolume = val;
-                Bass.GlobalSampleVolume = val;
+                _masterVolume = Math.Clamp(value, 0f, 1f);
+                if (_isInitialized)
+                {
+                    int val = AudioVolumeCurve.ToBassGlobalVolume(_masterVolume);
+                    Bass.GlobalStreamVolume = val;
+                    Bass.GlobalSampleVolume = val;
+                }
             }
         }
 
-        ///<summary>
-        ///Volumen del stream de musica actual (0.0 - 1.0).
-        ///Solo afecta el track actual, no el volumen global.
-        ///</summary>
+        /// <summary>
+        /// Volumen normalizado del stream de música actual (0.0 - 1.0).
+        /// Solo afecta el track actual, no el volumen global.
+        /// </summary>
         public float StreamVolume
         {
-            get
-            {
-                if (_currentStream == 0) return 1.0f;
-                //Bass.ChannelGetAttribute retorna bool (exito), el valor va en 'out float volume'
-                if (Bass.ChannelGetAttribute(_currentStream, ChannelAttribute.Volume, out float volume))
-                {
-                    return volume;
-                }
-                return 1.0f;
-            }
+            get => _streamVolume;
             set
             {
-                if(_currentStream != 0 && _isInitialized)
+                _streamVolume = Math.Clamp(value, 0f, 1f);
+                if (_currentStream != 0 && _isInitialized)
                 {
-                    float clampedVolume = Math.Clamp(value, 0f, 1f);
-                    //Bass.ChannelSetAttribute retorna bool (exito)
-                    bool success = Bass.ChannelSetAttribute(_currentStream, ChannelAttribute.Volume, clampedVolume);
+                    float amplitude = AudioVolumeCurve.ToAmplitude(_streamVolume);
+                    bool success = Bass.ChannelSetAttribute(_currentStream, ChannelAttribute.Volume, amplitude);
                     if (!success)
                     {
                         Console.WriteLine($"[AudioEngine] Failed to set stream volume");
@@ -146,9 +143,8 @@ namespace Nullscent.Audio
                 return false;
             }
 
-            // Volumen al 100% por defecto
-            Bass.GlobalStreamVolume = 10000;
-            Bass.GlobalSampleVolume = 10000;
+            // Aplicar volumen maestro inicial con curva perceptual
+            Volume = Core.SettingsService.Instance.MasterVolume;
 
             Console.WriteLine($"[AudioEngine] Initialized successfully at {sampleRate}Hz");
 
@@ -422,8 +418,8 @@ namespace Nullscent.Audio
                 float targetFreq = Math.Max(100f, (float)(info.Frequency * _rateMultiplier * clampedSpeed));
                 Bass.ChannelSetAttribute(_currentStream, ChannelAttribute.Frequency, targetFreq);
             }
-            float baseMusicVol = Math.Clamp(Core.SettingsService.Instance.MusicVolume, 0f, 1f);
-            Bass.ChannelSetAttribute(_currentStream, ChannelAttribute.Volume, baseMusicVol * clampedVol);
+            float baseMusicAmp = AudioVolumeCurve.ToAmplitude(Core.SettingsService.Instance.MusicVolume);
+            Bass.ChannelSetAttribute(_currentStream, ChannelAttribute.Volume, baseMusicAmp * clampedVol);
         }
 
         /// <summary>

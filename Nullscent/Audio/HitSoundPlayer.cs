@@ -233,8 +233,8 @@ namespace Nullscent.Audio
                 return;
             }
 
-            // Aplicar volumen
-            float finalVolume = volume ?? _hitsoundVolume;
+            // Aplicar volumen con curva perceptual y headroom relativo respecto de la música
+            float finalVolume = AudioVolumeCurve.ToHitsoundAmplitude(volume ?? _hitsoundVolume);
             Bass.ChannelSetAttribute(channel, ChannelAttribute.Volume, finalVolume);
 
             // Reproducir

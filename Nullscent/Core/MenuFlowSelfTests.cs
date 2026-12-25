@@ -56,6 +56,20 @@ namespace Nullscent.Core
                 }
             }
             Check(new GameSettings().MasterVolume == .30f, "fresh master volume");
+            Check(Audio.AudioVolumeCurve.ToAmplitude(0f) == 0f &&
+                  Audio.AudioVolumeCurve.ToAmplitude(-0.5f) == 0f &&
+                  Audio.AudioVolumeCurve.ToAmplitude(1f) == 1f &&
+                  Audio.AudioVolumeCurve.ToAmplitude(1.5f) == 1f,
+                "AudioVolumeCurve clamps endpoints cleanly");
+            Check(Audio.AudioVolumeCurve.ToAmplitude(0.30f) is > 0.04f and < 0.06f &&
+                  Audio.AudioVolumeCurve.ToAmplitude(0.50f) is > 0.15f and < 0.20f &&
+                  Audio.AudioVolumeCurve.ToAmplitude(0.75f) > Audio.AudioVolumeCurve.ToAmplitude(0.50f),
+                "AudioVolumeCurve maps 30%-75% into a comfortable perceptual range");
+            Check(Audio.AudioVolumeCurve.ToBassGlobalVolume(0f) == 0 &&
+                  Audio.AudioVolumeCurve.ToBassGlobalVolume(1f) == 10000 &&
+                  Audio.AudioVolumeCurve.ToHitsoundAmplitude(0f) == 0f &&
+                  Audio.AudioVolumeCurve.ToHitsoundAmplitude(0.80f) < Audio.AudioVolumeCurve.ToAmplitude(0.80f),
+                "AudioVolumeCurve hitsound headroom stays below music amplitude at equal slider level");
             Check(Game1.MapClientToViewport(new Point(960, 540), new Point(1920, 1080), new Point(1280, 720)) ==
                 new Point(640, 360), "fullscreen scaled pointer");
             Check(Game1.MapClientToViewport(new Point(-1, 0), new Point(1920, 1080), new Point(1280, 720)).X == -1,

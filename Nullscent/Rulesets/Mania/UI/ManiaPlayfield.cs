@@ -1153,10 +1153,8 @@ namespace Nullscent.Rulesets.Mania.UI
                         LongNoteRenderDiagnostics.TraceStateEvent("key-release", ln, _index, currentTime,
                             stateBeforeRelease, tailJudgedBeforeRelease, drawableLN.IsJudged, _isPressed);
 #endif
-                        if (ln.TailJudged && ln.TailResult != HitResult.Miss)
-                        {
-                            PlayNoteHitsound(ln);
-                        }
+                        // En osu!mania nativo las colas de LN no reproducen hitsound al soltarse
+                        // (solo ocurría históricamente en mapas convertidos de osu!standard).
                     }
                 }
             }

@@ -42,6 +42,8 @@ namespace Nullscent.Rulesets.Mania.UI
         private readonly int _displayKeyCount;
         private readonly string? _backgroundDirectory;
         private string? _scoreSaveNotice;
+        internal IReadOnlyList<HitErrorSample>? HitErrorSamples { get; set; }
+        private HitTimingStats _timingStats;
 
         private TrueTypeFontRenderer? _fontRenderer;
         private KeyboardState _previousKeyboardState;
@@ -119,6 +121,8 @@ namespace Nullscent.Rulesets.Mania.UI
             _pixel.SetData(new[] { Color.White });
             LoadBackground();
 
+            _timingStats = HitTimingStats.Compute(HitErrorSamples, ManiaModRate.From(_activeMods));
+
             if (_savedScore != null)
             {
                 string modeLabel = _savedScore.IsScoreV1 ? "ScoreV1" : "Normalized";
@@ -156,6 +160,8 @@ namespace Nullscent.Rulesets.Mania.UI
                 OkCount = _scoreProcessor.Statistics.GetValueOrDefault(HitResult.Ok),
                 MehCount = _scoreProcessor.Statistics.GetValueOrDefault(HitResult.Meh),
                 MissCount = _scoreProcessor.Statistics.GetValueOrDefault(HitResult.Miss),
+                UnstableRate = _timingStats.HasData ? _timingStats.UnstableRate : null,
+                MeanOffsetMs = _timingStats.HasData ? _timingStats.MeanMs : null,
                 Grade = _scoreProcessor.Rank.ToString(),
                 Mods = modsText,
                 Date = System.DateTime.Now
@@ -333,6 +339,72 @@ namespace Nullscent.Rulesets.Mania.UI
                 _fontRenderer.SetFontSize(Math.Max(48, (int)MathF.Round(124f * uiScale * stampScale)));
                 _fontRenderer.DrawTextCentered(rankText, rankCenterX, rankCenterY,
                     WithAlpha(RankColour(finalRank), rankAlpha), 1.0f);
+            }
+
+            // Precision analytics (UR, Mean early/late, MA:PA ratio) + temporal error scatter graph
+            int perfectCount = breakdown[0].Count;
+            int greatCount = breakdown[1].Count;
+            string maPa = HitTimingStats.FormatMaPaRatio(perfectCount, greatCount);
+            double? urVal = _savedScore?.UnstableRate ?? (_timingStats.HasData ? _timingStats.UnstableRate : (double?)null);
+            double? meanVal = _savedScore?.MeanOffsetMs ?? (_timingStats.HasData ? _timingStats.MeanMs : (double?)null);
+            string urText = urVal.HasValue ? $"UR: {urVal.Value:F1}" : "UR: —";
+            string meanText = meanVal.HasValue
+                ? $"Media: {(meanVal.Value >= 0 ? "+" : "")}{meanVal.Value:F1} ms ({(Math.Abs(meanVal.Value) < 0.5 ? "Exacto" : meanVal.Value < 0 ? "Early" : "Late")})"
+                : "Media: —";
+            string analyticsLine = $"{urText}   ·   {meanText}   ·   MA:PA {maPa}";
+
+            int graphY = gridStartY + 3 * rowStep + (int)MathF.Round(8f * uiScale);
+            int graphBottomLimit = screenHeight - (int)MathF.Round(86f * uiScale);
+            if (graphY + 20 < graphBottomLimit)
+            {
+                _fontRenderer.SetFontSize(Math.Max(12, (int)MathF.Round(14f * uiScale)));
+                _fontRenderer.DrawTextCentered(analyticsLine, screenWidth / 2, graphY,
+                    WithAlpha(UiPalette.Current.AccentText, statsP), 1.0f);
+                graphY += (int)MathF.Round(22f * uiScale);
+            }
+
+            if (_pixel != null && HitErrorSamples != null && HitErrorSamples.Count > 0 && graphY + 36 < graphBottomLimit)
+            {
+                int graphW = Math.Min(screenWidth - 120, (int)MathF.Round(760f * uiScale));
+                int graphH = Math.Min(78, graphBottomLimit - graphY);
+                var graphRect = new Rectangle((screenWidth - graphW) / 2, graphY, graphW, graphH);
+                _spriteBatch.Draw(_pixel, graphRect, WithAlpha(UiPalette.Current.Canvas, 0.80f * statsP));
+                _fontRenderer.DrawBoxBorder(graphRect, WithAlpha(UiPalette.Current.Outline, 0.7f * statsP), 1);
+
+                int midY = graphRect.Y + graphRect.Height / 2;
+                _spriteBatch.Draw(_pixel, new Rectangle(graphRect.X + 1, midY, graphRect.Width - 2, 1),
+                    WithAlpha(UiPalette.Current.Accent, 0.55f * statsP));
+
+                double minT = HitErrorSamples[0].TimeMs;
+                double maxT = HitErrorSamples[HitErrorSamples.Count - 1].TimeMs;
+                double spanT = Math.Max(1.0, maxT - minT);
+                double rate = ManiaModRate.From(_activeMods);
+                const double maxRangeMs = 120.0;
+
+                for (int i = 0; i < HitErrorSamples.Count; i++)
+                {
+                    var sample = HitErrorSamples[i];
+                    float fx = (float)Math.Clamp((sample.TimeMs - minT) / spanT, 0.0, 1.0);
+                    int px = graphRect.X + 4 + (int)MathF.Round(fx * Math.Max(1, graphRect.Width - 8));
+                    if (sample.Result == HitResult.Miss)
+                    {
+                        _spriteBatch.Draw(_pixel, new Rectangle(px, graphRect.Y + 2, 2, graphRect.Height - 4),
+                            WithAlpha(UiPalette.Current.Error, 0.65f * statsP));
+                        continue;
+                    }
+                    double realOffset = double.IsFinite(sample.OffsetMs) ? sample.OffsetMs / rate : 0.0;
+                    float fy = (float)Math.Clamp(realOffset / maxRangeMs, -1.0, 1.0);
+                    int py = midY + (int)MathF.Round(fy * (graphRect.Height / 2f - 4f));
+                    Color dotColor = sample.Result switch
+                    {
+                        HitResult.Perfect => new Color(160, 235, 255),
+                        HitResult.Great => new Color(255, 225, 90),
+                        HitResult.Good => new Color(110, 235, 140),
+                        HitResult.Ok => new Color(100, 175, 255),
+                        _ => new Color(210, 150, 255)
+                    };
+                    _spriteBatch.Draw(_pixel, new Rectangle(px - 1, py - 1, 3, 3), WithAlpha(dotColor, 0.9f * statsP));
+                }
             }
 
             // Footer notice & instructions

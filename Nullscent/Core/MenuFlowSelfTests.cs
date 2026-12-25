@@ -155,6 +155,21 @@ namespace Nullscent.Core
             var srSample = new Rulesets.Mania.Difficulty.ManiaStarRatings(4.0, 3.0, 6.0);
             Check(Math.Abs(srSample.AtRate(1.25) - 5.0) < 1e-9 && Math.Abs(srSample.AtRate(0.50) - 2.0) < 1e-9 && Math.Abs(srSample.AtRate(2.00) - 8.0) < 1e-9,
                 "ManiaStarRatings interpolates custom rates smoothly across 0.50x-2.00x");
+            var errSamples = new List<Rulesets.Mania.Scoring.HitErrorSample>
+            {
+                new(1000, -15, Rulesets.Mania.Judgements.HitResult.Great),
+                new(2000, 0, Rulesets.Mania.Judgements.HitResult.Perfect),
+                new(3000, 15, Rulesets.Mania.Judgements.HitResult.Great),
+                new(4000, 999, Rulesets.Mania.Judgements.HitResult.Miss)
+            };
+            var stats1x = Rulesets.Mania.Scoring.HitTimingStats.Compute(errSamples, 1.0);
+            var statsDt = Rulesets.Mania.Scoring.HitTimingStats.Compute(errSamples, 1.5);
+            double expectedStd = Math.Sqrt(150.0);
+            Check(stats1x.SampleCount == 3 && Math.Abs(stats1x.MeanMs) < 1e-9 && Math.Abs(stats1x.UnstableRate - expectedStd * 10.0) < 1e-6
+                && Math.Abs(statsDt.UnstableRate - (expectedStd / 1.5) * 10.0) < 1e-6
+                && Rulesets.Mania.Scoring.HitTimingStats.FormatMaPaRatio(300, 100) == "3.00:1"
+                && Rulesets.Mania.Scoring.HitTimingStats.FormatMaPaRatio(50, 0) == "50:0",
+                "HitTimingStats computes real-time UR, mean offset, rate scaling, and MA:PA ratio excluding misses");
 
             var list = new SongList();
             list.LoadBeatmapSets(new()

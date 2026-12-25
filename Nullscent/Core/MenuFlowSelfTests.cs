@@ -133,6 +133,10 @@ namespace Nullscent.Core
                 new BeatmapSet { Title = "Gamma Beta", Difficulties = { new BeatmapDifficulty { FilePath = "g.osu", Hash = "h4" } } }
             });
             searchList.SearchQuery = "beta";
+            var reversed = searchList.AllBeatmapSets.Reverse().ToList();
+            var view = SongSelectScreen.PrepareList(reversed, SongSelectScreen.SortMode.Title, 1, "beta");
+            Check(view.FilteredBeatmapSets.Count == 2 && view.SelectedDifficulty?.FilePath == "b1.osu"
+                && reversed[0].Title == "Gamma Beta", "background sort filters without mutating the published list");
             Check(searchList.FilteredBeatmapSets.Count == 2 && searchList.SelectedDifficulty?.FilePath == "b1.osu",
                 "search narrows to matching sets");
             searchList.SelectNextDifficulty();

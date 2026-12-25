@@ -47,6 +47,8 @@ namespace Nullscent.UI
         private SongList? _songList;
         private bool _isScanning = true;
         private List<BeatmapSet>? _appliedSnapshot;
+        private Task<SongList>? _preparedList;
+        private (List<BeatmapSet> Source, SortMode Sort, double Rate, string Query) _listRequest;
         private Task<List<BeatmapSet>>? _libraryScan;
         private Task? _scanIdleBeforeGameplay;
         private long _preparationStart;
@@ -117,10 +119,10 @@ namespace Nullscent.UI
             return Math.Clamp(startScroll - deltaY / (float)itemHeight, 0f, maxScroll);
         }
 
-        private class CarouselItem
+        private struct CarouselItem
         {
             public bool IsSetHeader { get; set; }
-            public BeatmapSet Set { get; set; } = null!;
+            public required BeatmapSet Set { get; set; }
             public BeatmapDifficulty? Difficulty { get; set; }
             public int SetIndex { get; set; }
             public int DifficultyIndex { get; set; }
@@ -218,7 +220,9 @@ namespace Nullscent.UI
             for (int i = _lastHoverWindowStart; i < Math.Min(_lastHoverWindowEnd, _carouselItems.Count); i++)
             {
                 if (i >= start && i < end) continue;
-                _carouselItems[i].Hover = _carouselItems[i].Focus = 0;
+                var previous = _carouselItems[i];
+                previous.Hover = previous.Focus = 0;
+                _carouselItems[i] = previous;
             }
             _lastHoverWindowStart = start;
             _lastHoverWindowEnd = end;
@@ -229,6 +233,7 @@ namespace Nullscent.UI
                 var card = _carouselItems[i];
                 card.Hover = SmoothHighlight(card.Hover, hovered == i, delta, motion);
                 card.Focus = SmoothHighlight(card.Focus, _keyboardFocus == i, delta, motion);
+                _carouselItems[i] = card;
             }
         }
 
@@ -737,7 +742,8 @@ namespace Nullscent.UI
             _loadError = null;
             _outgoingFade = 0f;
             _preparationStart = System.Diagnostics.Stopwatch.GetTimestamp();
-            _scanIdleBeforeGameplay = Task.WhenAll(_game.SuspendLibraryForGameplay(), _mediaIdle);
+            _scanIdleBeforeGameplay = Task.WhenAll(_game.SuspendLibraryForGameplay(), _mediaIdle,
+                _preparedList ?? Task.CompletedTask);
             _gameplayLoadCancellation = new CancellationTokenSource();
             _pendingGameplay = PreparedManiaMap.Load(difficulty.FilePath, _activeMods.ToArray(),
                 _scanIdleBeforeGameplay, _audioEngine.CurrentDevice, _settings.GameplayRuleset == ManiaGameplayRuleset.Stable,
@@ -809,20 +815,39 @@ namespace Nullscent.UI
             if (_songList == null)
                 return;
             var snapshot = _game.LibraryIndex.Snapshot;
+            // Only one sort/filter job at a time. Coalesce updates while navigating and
+            // discard a stale result if the library, search, rate or sort changed.
+            if (snapshot != null && snapshot != _appliedSnapshot &&
+                (_preparedList == null || _preparedList.IsCompleted &&
+                    _listRequest != (snapshot, _currentSortMode, _starRate, _searchText)))
+            {
+                var request = _listRequest = (snapshot, _currentSortMode, _starRate, _searchText);
+                _preparedList = Task.Run(() => PrepareList(request.Source, request.Sort, request.Rate, request.Query));
+            }
+            if (_preparedList is { IsFaulted: true } failed)
+            {
+                _game.Notify("No se pudo ordenar la biblioteca.", NoticeKind.Error, failed.Exception!.GetBaseException());
+                _appliedSnapshot = _listRequest.Source;
+                _preparedList = null;
+                _isScanning = false;
+            }
             if (snapshot != null && !ReferenceEquals(snapshot, _appliedSnapshot) &&
+                _preparedList is { IsCompletedSuccessfully: true } ready &&
+                _listRequest == (snapshot, _currentSortMode, _starRate, _searchText) &&
                 (_isScanning || (!_leftPressedInCarousel && !_rightScrolling && _repeatingArrow == Keys.None &&
                     Math.Abs(_smoothScrollOffset - _scrollOffset) < .15f)))
             {
                 var selection = _songList.SelectedDifficulty;
                 string? path = selection?.FilePath ?? _game.SongSelectState.SelectedDifficultyPath;
                 string? hash = selection?.Hash ?? _game.SongSelectState.SelectedDifficultyHash;
-                var focused = _keyboardFocus >= 0 && _keyboardFocus < _carouselItems.Count
+                CarouselItem? focused = _keyboardFocus >= 0 && _keyboardFocus < _carouselItems.Count
                     ? _carouselItems[_keyboardFocus] : null;
                 int anchorIndex = _carouselItems.Count == 0 ? -1 : Math.Min(FirstVisibleCard, _carouselItems.Count - 1);
-                var anchor = anchorIndex < 0 ? null : _carouselItems[anchorIndex];
+                CarouselItem? anchor = anchorIndex < 0 ? null : _carouselItems[anchorIndex];
                 float scroll = _scrollOffset;
                 float smoothScroll = _smoothScrollOffset;
-                ApplySorting(snapshot);
+                _songList = ready.Result;
+                _preparedList = null;
 
                 bool selectedNew = false;
                 if (_directoryToSelect != null && selection == null)
@@ -865,7 +890,7 @@ namespace Nullscent.UI
             if (_libraryScan is { IsCompleted: true } scan)
             {
                 _libraryScan = null;
-                _isScanning = false;
+                if (_preparedList == null) _isScanning = false;
                 if (scan.Exception is { } error)
                     _game.Notify("No se pudo actualizar la biblioteca de mapas.", NoticeKind.Error, error.GetBaseException());
             }
@@ -874,10 +899,10 @@ namespace Nullscent.UI
                 _game.Notify("La biblioteca se está completando en segundo plano. Un disco lento puede afectar los menús; el proceso se pausa antes de jugar.", NoticeKind.Warning);
         }
 
-        private int FindCarouselItem(CarouselItem? previous) => previous == null ? -1 : _carouselItems.FindIndex(item =>
-            item.IsSetHeader == previous.IsSetHeader && (item.IsSetHeader
-                ? item.Set.GroupKey == previous.Set.GroupKey
-                : string.Equals(item.Difficulty?.FilePath, previous.Difficulty?.FilePath, StringComparison.OrdinalIgnoreCase)));
+        private int FindCarouselItem(CarouselItem? previous) => previous is not { } old ? -1 : _carouselItems.FindIndex(item =>
+            item.IsSetHeader == old.IsSetHeader && (item.IsSetHeader
+                ? item.Set.GroupKey == old.Set.GroupKey
+                : string.Equals(item.Difficulty?.FilePath, old.Difficulty?.FilePath, StringComparison.OrdinalIgnoreCase)));
 
         private void CancelPendingMedia()
         {
@@ -1068,13 +1093,10 @@ namespace Nullscent.UI
             }
         }
 
-        private void ApplySorting(List<BeatmapSet>? snapshot = null)
+        internal static SongList PrepareList(IReadOnlyList<BeatmapSet> source, SortMode sort, double rate, string query)
         {
-            if (_songList == null) return;
-            var selectedDiffPath = snapshot == null ? _songList.SelectedDifficulty?.FilePath : null;
-
-            var sets = new List<BeatmapSet>(snapshot is null ? _songList.AllBeatmapSets : snapshot);
-            switch (_currentSortMode)
+            var sets = new List<BeatmapSet>(source);
+            switch (sort)
             {
                 case SortMode.Artist:
                     sets = sets.OrderBy(set => set.DisplayArtist, StringComparer.OrdinalIgnoreCase)
@@ -1084,7 +1106,7 @@ namespace Nullscent.UI
                     sets.Sort((a, b) => string.Compare(a.DisplayTitle, b.DisplayTitle, StringComparison.OrdinalIgnoreCase));
                     break;
                 case SortMode.Stars:
-                    sets = sets.OrderByDescending(set => set.MaxStarsAt(_starRate)).ToList();
+                    sets = sets.OrderByDescending(set => set.MaxStarsAt(rate)).ToList();
                     break;
                 case SortMode.BPM:
                     sets.Sort((a, b) => {
@@ -1102,10 +1124,17 @@ namespace Nullscent.UI
                     break;
             }
 
-            _songList.LoadBeatmapSets(sets);
-            _songList.SearchQuery = _searchText;
-            if (snapshot != null)
-                return; // Snapshot application restores the selection and focus together.
+            var list = new SongList();
+            list.LoadBeatmapSets(sets);
+            if (query.Length != 0) list.SearchQuery = query;
+            return list;
+        }
+
+        private void ApplySorting()
+        {
+            if (_songList == null) return;
+            var selectedDiffPath = _songList.SelectedDifficulty?.FilePath;
+            _songList = PrepareList(_songList.AllBeatmapSets, _currentSortMode, _starRate, _searchText);
             if (selectedDiffPath != null)
             {
                 _songList.TrySelectDifficultyByPath(selectedDiffPath);

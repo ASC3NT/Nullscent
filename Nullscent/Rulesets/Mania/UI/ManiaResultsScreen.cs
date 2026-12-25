@@ -43,6 +43,7 @@ namespace Nullscent.Rulesets.Mania.UI
         private readonly string? _backgroundDirectory;
         private string? _scoreSaveNotice;
         internal IReadOnlyList<HitErrorSample>? HitErrorSamples { get; set; }
+        internal string? NonScoringNotice { get; set; }
         private HitTimingStats _timingStats;
 
         private TrueTypeFontRenderer? _fontRenderer;
@@ -132,6 +133,12 @@ namespace Nullscent.Rulesets.Mania.UI
 
             if (_scoreProcessor == null || _beatmap == null)
                 return;
+
+            if (!string.IsNullOrWhiteSpace(NonScoringNotice))
+            {
+                _scoreSaveNotice = NonScoringNotice;
+                return;
+            }
 
             if (_activeMods.Any(mod => mod is ManiaModAutoplay))
             {

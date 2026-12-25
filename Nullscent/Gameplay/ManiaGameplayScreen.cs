@@ -62,6 +62,8 @@ namespace Nullscent.Gameplay
         private bool _settingsSuspended;
         private double _firstNoteTime;
         private double _lastObjectEndTime;
+        private double _fullMapEndTime;
+        internal PracticeSectionConfig? PracticeSection { get; set; }
         private double[] _noteStartTimes = Array.Empty<double>();
         private SkipWindow? _activeSkipWindow;
         private double _skipFade;
@@ -150,9 +152,20 @@ namespace Nullscent.Gameplay
                 ? 1.4
                 : _activeMods.Any(m => m is ManiaModEasy) ? 1.0 / 1.4 : 1.0;
 
+            _fullMapEndTime = _maniaBeatmap.HitObjects.Count > 0
+                ? _maniaBeatmap.HitObjects.Max(h => h is Rulesets.Mania.Objects.HoldNote hold ? Math.Max(hold.StartTime, hold.EndTime) : h.StartTime)
+                : 0.0;
+            IReadOnlyList<Rulesets.Mania.Objects.ManiaHitObject> activeObjects = PracticeSection?.IsActive == true
+                ? PracticeSection.FilterObjects(_maniaBeatmap.HitObjects)
+                : _maniaBeatmap.HitObjects;
+            int activeHoldCount = 0;
+            for (int i = 0; i < activeObjects.Count; i++)
+                if (activeObjects[i] is Rulesets.Mania.Objects.HoldNote) activeHoldCount++;
+            int activeNoteCount = activeObjects.Count - activeHoldCount;
+
             _scoreProcessor = new ManiaScoreProcessor(
-                _prepared.NoteCount,
-                _prepared.HoldCount,
+                activeNoteCount,
+                activeHoldCount,
                 _originalBeatmap.HPDrainRate,
                 _settings.HealthDrainEnabled,
                 _activeMods,
@@ -191,12 +204,12 @@ namespace Nullscent.Gameplay
             );
             _playfield.Beatmap = _originalBeatmap;
 
-            // Poblar las columnas con las notas del mapa
-            _noteStartTimes = _maniaBeatmap.HitObjects.Select(h => h.StartTime).OrderBy(t => t).ToArray();
-            _lastObjectEndTime = _maniaBeatmap.HitObjects.Count > 0
-                ? _maniaBeatmap.HitObjects.Max(h => h is Rulesets.Mania.Objects.HoldNote hold ? Math.Max(hold.StartTime, hold.EndTime) : h.StartTime)
+            // Poblar las columnas con las notas del mapa (o de la sección A-B si está activa)
+            _noteStartTimes = activeObjects.Select(h => h.StartTime).OrderBy(t => t).ToArray();
+            _lastObjectEndTime = activeObjects.Count > 0
+                ? activeObjects.Max(h => h is Rulesets.Mania.Objects.HoldNote hold ? Math.Max(hold.StartTime, hold.EndTime) : h.StartTime)
                 : 0.0;
-            foreach (var hitObject in _maniaBeatmap.HitObjects)
+            foreach (var hitObject in activeObjects)
             {
                 _playfield.AddHitObject(hitObject);
             }
@@ -248,6 +261,11 @@ namespace Nullscent.Gameplay
                 ManiaModRate.From(_activeMods), _audioEngine.GlobalOffsetMs);
             _gameplayClock = new GameplayClock(_audioEngine, leadIn);
             _gameplayClock.Start();
+            if (PracticeSection?.StartTimeMs is double sectionStart && sectionStart > 0)
+            {
+                double preRoll = PracticeSectionConfig.PreRollRealMs * speedMultiplier;
+                _gameplayClock.Seek(Math.Max(0.0, sectionStart - preRoll));
+            }
             _currentTime = _gameplayClock.CurrentTime;
 
             _isInitialized = true;
@@ -372,6 +390,40 @@ namespace Nullscent.Gameplay
 
             HandleScrollSpeedInput(keyboardState);
 
+            bool f8Pressed = keyboardState.IsKeyDown(Keys.F8) && _previousKeyboardState.IsKeyUp(Keys.F8);
+            bool f9Pressed = keyboardState.IsKeyDown(Keys.F9) && _previousKeyboardState.IsKeyUp(Keys.F9);
+            bool backspacePressed = keyboardState.IsKeyDown(Keys.Back) && _previousKeyboardState.IsKeyUp(Keys.Back);
+            if (!_isFailed && _loadingScreen?.IsActive != true && _retry == null)
+            {
+                if (f8Pressed)
+                {
+                    bool shift = keyboardState.IsKeyDown(Keys.LeftShift) || keyboardState.IsKeyDown(Keys.RightShift);
+                    if (shift)
+                    {
+                        PracticeSection = null;
+                        _game.Notify("Sección A–B limpiada");
+                    }
+                    else
+                    {
+                        double startA = Math.Max(0.0, _currentTime);
+                        PracticeSection = PracticeSectionConfig.Normalize(startA, PracticeSection?.EndTimeMs, _fullMapEndTime, loopEnabled: true);
+                        _game.Notify($"Punto A fijado en {TimeSpan.FromMilliseconds(startA):m\\:ss}");
+                    }
+                }
+                else if (f9Pressed)
+                {
+                    double endB = Math.Max(0.0, _currentTime);
+                    PracticeSection = PracticeSectionConfig.Normalize(PracticeSection?.StartTimeMs ?? 0.0, endB, _fullMapEndTime, loopEnabled: true);
+                    _game.Notify($"Punto B fijado en {TimeSpan.FromMilliseconds(endB):m\\:ss} (bucle activo)");
+                }
+                else if (backspacePressed && PracticeSection?.IsActive == true)
+                {
+                    Retry();
+                    _previousKeyboardState = keyboardState;
+                    return;
+                }
+            }
+
             bool escapePressed = keyboardState.IsKeyDown(Keys.Escape);
             if (escapePressed && !_wasEscapePressed && !_isPaused && !_isFailed)
                 Pause();
@@ -387,6 +439,20 @@ namespace Nullscent.Gameplay
 
                 _previousKeyboardState = keyboardState;
                 return;
+            }
+
+            if (PracticeSection?.IsActive == true && _fontRenderer != null)
+            {
+                _spriteBatch.Begin(SpriteSortMode.Deferred, BlendState.NonPremultiplied);
+                var pUi = _game.Ui;
+                pUi.Use(UiType.Label);
+                string badge = PracticeSection.FormatBadge();
+                int badgeW = (int)MathF.Ceiling(_fontRenderer.MeasureText(badge).X) + 18;
+                var badgeRect = new Rectangle(14, 14, Math.Min(_game.WindowWidth - 28, badgeW), 26);
+                _fontRenderer.DrawBox(badgeRect, pUi.Theme.Colors.Panel * 0.85f);
+                _fontRenderer.DrawBoxBorder(badgeRect, pUi.Theme.Colors.Accent * 0.8f, 1);
+                _fontRenderer.DrawText(_fontRenderer.FitText(badge, badgeRect.Width - 14), badgeRect.X + 9, badgeRect.Y + 5, pUi.Theme.Colors.AccentText);
+                _spriteBatch.End();
             }
 
             if (_isFailed && _failOverlay != null)
@@ -524,6 +590,13 @@ namespace Nullscent.Gameplay
             bool mapCompleted = GameplayCompletionRules.ShouldComplete(
                 _scoreProcessor.TotalJudgements, _scoreProcessor.TotalHitObjects,
                 _currentTime, _lastObjectEndTime, audioFinished);
+
+            if (PracticeSection != null && PracticeSection.ShouldLoopAt(_currentTime, _lastObjectEndTime) && !_isPaused && !_isFailed && _retry == null)
+            {
+                Retry();
+                _previousKeyboardState = keyboardState;
+                return;
+            }
 
             if (mapCompleted && !_isPaused && !_isFailed)
             {
@@ -764,6 +837,20 @@ namespace Nullscent.Gameplay
                 _pauseOverlay.Draw(gameTime);
             }
 
+            if (PracticeSection?.IsActive == true && _fontRenderer != null)
+            {
+                _spriteBatch.Begin(SpriteSortMode.Deferred, BlendState.NonPremultiplied);
+                var pUi = _game.Ui;
+                pUi.Use(UiType.Label);
+                string badge = PracticeSection.FormatBadge();
+                int badgeW = (int)MathF.Ceiling(_fontRenderer.MeasureText(badge).X) + 18;
+                var badgeRect = new Rectangle(14, 14, Math.Min(_game.WindowWidth - 28, badgeW), 26);
+                _fontRenderer.DrawBox(badgeRect, pUi.Theme.Colors.Panel * 0.85f);
+                _fontRenderer.DrawBoxBorder(badgeRect, pUi.Theme.Colors.Accent * 0.8f, 1);
+                _fontRenderer.DrawText(_fontRenderer.FitText(badge, badgeRect.Width - 14), badgeRect.X + 9, badgeRect.Y + 5, pUi.Theme.Colors.AccentText);
+                _spriteBatch.End();
+            }
+
             if (_isFailed && _failOverlay != null)
             {
                 _failOverlay.Draw(gameTime);
@@ -903,7 +990,10 @@ namespace Nullscent.Gameplay
             try
             {
                 var next = new ManiaGameplayScreen(_game, _graphicsDevice, _spriteBatch, _stateManager, _audioEngine,
-                    _inputManager, _hitSoundPlayer, _settings, retry.GetAwaiter().GetResult(), _activeMods);
+                    _inputManager, _hitSoundPlayer, _settings, retry.GetAwaiter().GetResult(), _activeMods)
+                {
+                    PracticeSection = PracticeSection?.Clone()
+                };
                 _stateManager.ChangeState(GameState.Gameplay, next);
             }
             catch (Exception ex)
@@ -957,6 +1047,7 @@ namespace Nullscent.Gameplay
             );
             resultsScreen.SessionMap = _prepared;
             resultsScreen.HitErrorSamples = _hitErrorSamples;
+            if (PracticeSection?.IsActive == true) resultsScreen.NonScoringNotice = "Modo Práctica A–B · no guardado en récords";
             _stateManager.ChangeState(GameState.Results, resultsScreen);
         }
 

@@ -42,6 +42,40 @@ namespace Nullscent.Core
         bool HadGc,
         bool IsSpike);
 
+    // Keep only counters and the worst sample. No logging or allocation in the render loop.
+    internal sealed class MenuFrameSummary
+    {
+        internal int Frames, Above16, Above33, WithGc, WithBackgroundWork;
+        internal FrameSample Worst;
+        private bool _busyAtPeak;
+        private double _limitAtPeak;
+
+        internal void Add(FrameSample sample, bool busy, double limit)
+        {
+            Frames++;
+            if (sample.FrameMs > 16)
+            {
+                Above16++;
+                if (sample.FrameMs > 33) Above33++;
+                if (sample.HadGc) WithGc++;
+                if (busy) WithBackgroundWork++;
+            }
+            if (sample.FrameMs <= Worst.FrameMs) return;
+            Worst = sample;
+            _busyAtPeak = busy;
+            _limitAtPeak = limit;
+        }
+
+        internal void Report(string screen)
+        {
+            if (Frames == 0) return;
+            Console.WriteLine($"[Perf] {screen} foreground frames={Frames} >16ms={Above16} >33ms={Above33} " +
+                $"over16WithGC={WithGc} over16WithLibraryWork={WithBackgroundWork} worst={Worst.FrameMs:F2}ms " +
+                $"update={Worst.UpdateMs:F2} draw={Worst.DrawMs:F2} present={Worst.PresentMs:F2} " +
+                $"gc={Worst.HadGc} library={_busyAtPeak} limit={_limitAtPeak:F1}");
+        }
+    }
+
     /// <summary>
     /// Low-overhead, zero-per-frame-allocation performance monitor inspired by osu!lazer's FPSCounter
     /// and adapted to MonoGame's sequential Update -> Draw -> EndDraw(Present) loop.

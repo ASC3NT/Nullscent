@@ -1344,21 +1344,42 @@ namespace Nullscent.UI
         {
             var palette = ui.Theme.Colors;
             Color titleColor = UiCard.Draw(ui, bounds, isSelected, hover, focus);
-            string keyText = $"[{diff.KeyCount}K] ";
+            var key = (diff.KeyCount, diff.BPM, diff.OverallDifficulty, diff.HPDrainRate);
+            if (!_rowLabels.TryGetValue(key, out var labels))
+            {
+                if (_rowLabels.Count >= 128) _rowLabels.Clear();
+                _rowLabels[key] = labels = ($"[{diff.KeyCount}K] ", $"BPM: {diff.BPM:F0}  OD: {diff.OverallDifficulty:F1}  HP: {diff.HPDrainRate:F1}");
+            }
+            string keyText = labels.Keys;
             ui.Use(UiType.Section);
             ui.Font.DrawText(keyText, bounds.X + 15, bounds.Y + 8, isSelected ? palette.Highlight : palette.Secondary);
             int nameX = bounds.X + 18 + (int)MathF.Ceiling(ui.Font.MeasureText(keyText).X);
             ui.Font.DrawText(ui.Font.FitText(diff.DifficultyName, Math.Max(30, bounds.Right - 76 - nameX)), nameX, bounds.Y + 8, titleColor);
 
             ui.Use(UiType.Label);
-            ui.Font.DrawText(ui.Font.FitText($"BPM: {diff.BPM:F0}  OD: {diff.OverallDifficulty:F1}  HP: {diff.HPDrainRate:F1}",
+            ui.Font.DrawText(ui.Font.FitText(labels.Stats,
                 Math.Max(40, bounds.Width - 95)), bounds.X + 15, bounds.Y + 28, isSelected ? palette.Secondary : palette.Muted);
 
             ui.Use(UiType.Section);
             ui.Font.DrawTextRight(FormatStars(diff.StarRatings?.AtRate(_starRate)), bounds.Right - 15, bounds.Y + 18, palette.Rating);
         }
 
-        private static string FormatStars(double? stars) => stars is double rating ? $"{rating:F2}★" : "—★";
+        // Bounded by visible work, independent of library size. Key by values so rating
+        // updates and rate changes never need an explicit invalidation pass.
+        private readonly Dictionary<double, string> _starLabels = new();
+        private readonly Dictionary<(int, double, float, float), (string Keys, string Stats)> _rowLabels = new();
+        private (int Keys, string Name, double Bpm, int Length, int Objects, float Od, float Hp) _details;
+        private string _nameLabel = "", _statsLabel = "", _odLabel = "", _hpLabel = "";
+        private readonly Dictionary<SortMode, string> _sortLabels = new();
+        private readonly (LocalScore? Score, string Text, string Grade)[] _rankLabels = new (LocalScore?, string, string)[3];
+
+        private string FormatStars(double? stars)
+        {
+            if (stars is not double rating) return "—★";
+            if (_starLabels.TryGetValue(rating, out var label)) return label;
+            if (_starLabels.Count >= 512) _starLabels.Clear();
+            return _starLabels[rating] = $"{rating:F2}★";
+        }
 
         private void DrawMetadataPanel(UiContext ui, int screenWidth, int screenHeight, int offsetX)
         {
@@ -1415,8 +1436,17 @@ namespace Nullscent.UI
             if (selectedDiff != null)
             {
                 ui.Use(UiType.Lead);
-                string diffNameText = $"{selectedDiff.KeyCount}K · {selectedDiff.DifficultyName}";
-                ui.Font.DrawText(ui.Font.FitText(diffNameText, panelWidth - 118), x, y, palette.AccentText);
+                var details = (selectedDiff.KeyCount, selectedDiff.DifficultyName, selectedDiff.BPM, selectedDiff.Length,
+                    selectedDiff.ObjectCount, selectedDiff.OverallDifficulty, selectedDiff.HPDrainRate);
+                if (_details != details)
+                {
+                    _details = details;
+                    _nameLabel = $"{_details.Keys}K · {_details.Name}";
+                    _statsLabel = $"BPM: {_details.Bpm:F0}   |   Length: {FormatTime(_details.Length)}   |   Objects: {_details.Objects}";
+                    _odLabel = $"{_details.Od:F1}";
+                    _hpLabel = $"{_details.Hp:F1}";
+                }
+                ui.Font.DrawText(ui.Font.FitText(_nameLabel, panelWidth - 118), x, y, palette.AccentText);
                 ui.Font.DrawTextRight(FormatStars(selectedDiff.StarRatings?.AtRate(_starRate)), panelX + panelWidth - 20, y, palette.Rating);
                 y += 30;
 
@@ -1433,8 +1463,7 @@ namespace Nullscent.UI
 
                 // BPM y Duración
                 ui.Use(UiType.Label);
-                string statsLine = $"BPM: {selectedDiff.BPM:F0}   |   Length: {FormatTime(selectedDiff.Length)}   |   Objects: {selectedDiff.ObjectCount}";
-                ui.Font.DrawText(ui.Font.FitText(statsLine, innerWidth), x, y, palette.Secondary);
+                ui.Font.DrawText(ui.Font.FitText(_statsLabel, innerWidth), x, y, palette.Secondary);
                 y += 18;
 
                 // Overall Difficulty (OD)
@@ -1443,7 +1472,7 @@ namespace Nullscent.UI
                 ui.Font.DrawBox(odBgRect, palette.Track);
                 var odFillRect = new Rectangle(x + 30, y + 3, (int)(statBarW * Math.Clamp(selectedDiff.OverallDifficulty / 10.0, 0.0, 1.0)), statBarH);
                 ui.Font.DrawBox(odFillRect, palette.Accent);
-                ui.Font.DrawText($"{selectedDiff.OverallDifficulty:F1}", x + 30 + statBarW + 8, y, palette.Text);
+                ui.Font.DrawText(_odLabel, x + 30 + statBarW + 8, y, palette.Text);
 
                 // HP Drain
                 ui.Font.DrawText("HP", hpStartX, y, palette.Secondary);
@@ -1451,7 +1480,7 @@ namespace Nullscent.UI
                 ui.Font.DrawBox(hpBgRect, palette.Track);
                 var hpFillRect = new Rectangle(hpStartX + 30, y + 3, (int)(statBarW * Math.Clamp(selectedDiff.HPDrainRate / 10.0, 0.0, 1.0)), statBarH);
                 ui.Font.DrawBox(hpFillRect, palette.Highlight);
-                ui.Font.DrawText($"{selectedDiff.HPDrainRate:F1}", hpStartX + 30 + statBarW + 8, y, palette.Text);
+                ui.Font.DrawText(_hpLabel, hpStartX + 30 + statBarW + 8, y, palette.Text);
 
                 y += 24;
 
@@ -1480,14 +1509,18 @@ namespace Nullscent.UI
                     {
                         if (y + 16 > panelBottom) break;
                         var score = localScores[i];
-                        string modsStr = score.Mods == "None" ? "" : $" +{score.Mods}";
-                        string rankingText = $"#{i + 1} {score.PlayerName} - {score.Score:N0} ({score.Accuracy:F2}%){modsStr}";
+                        ref var rank = ref _rankLabels[i];
+                        if (rank.Score != score)
+                        {
+                            string modsStr = score.Mods == "None" ? "" : $" +{score.Mods}";
+                            rank = (score, $"#{i + 1} {score.PlayerName} - {score.Score:N0} ({score.Accuracy:F2}%){modsStr}", $"[{score.Grade}]");
+                        }
 
                         Color gradeColor = score.Grade.Contains("SS") || score.Grade.Contains("S") ? palette.Rating : palette.Secondary;
                         if (score.Grade.Contains("XH") || score.Grade.Contains("SH")) gradeColor = palette.Highlight;
 
-                        ui.Font.DrawText($"[{score.Grade}]", x, y, gradeColor);
-                        ui.Font.DrawText(ui.Font.FitText(rankingText, Math.Max(60, innerWidth - 40)), x + 40, y, palette.Text);
+                        ui.Font.DrawText(rank.Grade, x, y, gradeColor);
+                        ui.Font.DrawText(ui.Font.FitText(rank.Text, Math.Max(60, innerWidth - 40)), x + 40, y, palette.Text);
                         y += 18;
                     }
                 }
@@ -1544,7 +1577,9 @@ namespace Nullscent.UI
             string searchDisplay = string.IsNullOrEmpty(_searchText) ? "keys=4 tag:SV" : _searchText;
             Color searchColor = string.IsNullOrEmpty(_searchText) ? palette.Muted : palette.Text;
 
-            string sortLabel = ui.Font.FitText($"Sort: [F2] {_currentSortMode}", Math.Max(40, searchX - sortX - 8));
+            if (!_sortLabels.TryGetValue(_currentSortMode, out var sortText))
+                _sortLabels[_currentSortMode] = sortText = $"Sort: [F2] {_currentSortMode}";
+            string sortLabel = ui.Font.FitText(sortText, Math.Max(40, searchX - sortX - 8));
             ui.Font.DrawText(sortLabel, sortX, 20 + offsetY, palette.AccentText);
             string searchPrefix = "Search: ";
             ui.Font.DrawText(searchPrefix, searchX, 20 + offsetY, palette.Secondary);

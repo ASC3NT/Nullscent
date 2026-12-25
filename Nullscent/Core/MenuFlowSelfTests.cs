@@ -110,6 +110,14 @@ namespace Nullscent.Core
                 "SongSelect SmoothHighlight snaps immediately under ReducedMotion");
             Check(SongSelectScreen.SmoothHighlight(0f, true, 0.016f, new UiMotion(Reduced: false)) is > 0f and < 1f,
                 "SongSelect SmoothHighlight blends smoothly under normal motion");
+            Check(SongSelectScreen.CenterCarouselIndex(10f, 600, 60, 100) == 15 &&
+                  SongSelectScreen.CenterCarouselIndex(98f, 600, 60, 100) == 99 &&
+                  SongSelectScreen.CenterCarouselIndex(0f, 600, 60, 0) == -1,
+                "carousel center preselection tracks scroll offset and bounds");
+            Check(SongSelectScreen.ShouldActivateFocusedOnHorizontalArrow(5, 10, focusedIsSelected: false) &&
+                  !SongSelectScreen.ShouldActivateFocusedOnHorizontalArrow(5, 10, focusedIsSelected: true) &&
+                  !SongSelectScreen.ShouldActivateFocusedOnHorizontalArrow(-1, 10, focusedIsSelected: false),
+                "horizontal arrows activate preselected center/focused item before stepping sets");
 
             var list = new SongList();
             list.LoadBeatmapSets(new()

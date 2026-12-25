@@ -27,6 +27,7 @@ namespace Nullscent.UI
         public SongSelectScreen.SortMode SortMode { get; set; } = SongSelectScreen.SortMode.Artist;
         public SongSelectScreen.GroupMode GroupMode { get; set; } = SongSelectScreen.GroupMode.None;
         public List<Type> ActiveModTypes { get; } = new();
+        public double CustomRate { get; set; } = 1.0;
     }
 
     /// <summary>
@@ -405,6 +406,8 @@ namespace Nullscent.UI
                 if (typeof(ManiaMod).IsAssignableFrom(modType) && Activator.CreateInstance(modType) is ManiaMod mod)
                     _activeMods.Add(mod);
             }
+            if (Math.Abs(session.CustomRate - 1.0) >= 0.005 && !_activeMods.Any(m => m is ManiaModDoubleTime or ManiaModHalfTime or ManiaModRateAdjust))
+                _activeMods.Add(new ManiaModRateAdjust(session.CustomRate));
             _starRate = ManiaModRate.From(_activeMods);
 
             _previousKeyboardState = Keyboard.GetState();
@@ -427,9 +430,10 @@ namespace Nullscent.UI
             session.SearchText = _searchText;
             session.SortMode = _currentSortMode;
             session.GroupMode = _currentGroupMode;
+            session.CustomRate = _activeMods.OfType<ManiaModRateAdjust>().FirstOrDefault()?.SpeedMultiplier ?? 1.0;
             session.ActiveModTypes.Clear();
             foreach (var mod in _activeMods)
-                session.ActiveModTypes.Add(mod.GetType());
+                if (mod is not ManiaModRateAdjust) session.ActiveModTypes.Add(mod.GetType());
         }
 
         public void Update(GameTime gameTime)
@@ -567,6 +571,17 @@ namespace Nullscent.UI
                 ScrollToSelected();
                 SaveSessionState();
             }
+            // F6 / F7: ajustar rate de práctica (-0.05x / +0.05x en [0.50x, 2.00x]); Shift+F6 reinicia a 1.00x
+            if (IsKeyPressed(currentKeyboardState, Keys.F6))
+            {
+                bool shift = currentKeyboardState.IsKeyDown(Keys.LeftShift) || currentKeyboardState.IsKeyDown(Keys.RightShift);
+                SetCustomRate(shift ? 1.0 : _starRate - 0.05);
+            }
+            else if (IsKeyPressed(currentKeyboardState, Keys.F7))
+            {
+                SetCustomRate(_starRate + 0.05);
+            }
+
             // F4: marcar/desmarcar favorito; Shift+F4: añadir/quitar de lista de práctica
             if (IsKeyPressed(currentKeyboardState, Keys.F4) && _songList?.SelectedDifficulty is { } f4Diff)
             {
@@ -605,6 +620,14 @@ namespace Nullscent.UI
                 {
                     _showModsOverlay = false;
                 }
+                bool modClick = currentMouseState.LeftButton == ButtonState.Pressed && _prevMouseState.LeftButton == ButtonState.Released;
+                if (modClick)
+                {
+                    var (minusRect, resetRect, plusRect) = GetModsRateControls(panelX, panelY, panelW, panelH);
+                    if (minusRect.Contains(currentMouseState.Position)) SetCustomRate(_starRate - 0.05);
+                    else if (resetRect.Contains(currentMouseState.Position)) SetCustomRate(1.0);
+                    else if (plusRect.Contains(currentMouseState.Position)) SetCustomRate(_starRate + 0.05);
+                }
 
                 // Check clics en botones de mods
                 int cols = 3;
@@ -634,9 +657,9 @@ namespace Nullscent.UI
                         {
                             // Mutua exclusión de modificadores incompatibles
                             if (mod.ModType == typeof(ManiaModDoubleTime))
-                                _activeMods.RemoveAll(m => m.GetType() == typeof(ManiaModHalfTime));
+                                _activeMods.RemoveAll(m => m is ManiaModHalfTime or ManiaModRateAdjust);
                             else if (mod.ModType == typeof(ManiaModHalfTime))
-                                _activeMods.RemoveAll(m => m.GetType() == typeof(ManiaModDoubleTime));
+                                _activeMods.RemoveAll(m => m is ManiaModDoubleTime or ManiaModRateAdjust);
                             else if (mod.ModType == typeof(ManiaModEasy))
                                 _activeMods.RemoveAll(m => m.GetType() == typeof(ManiaModHardRock));
                             else if (mod.ModType == typeof(ManiaModHardRock))
@@ -1656,13 +1679,16 @@ namespace Nullscent.UI
             if (selectedDiff != null)
             {
                 ui.Use(UiType.Lead);
-                var details = (selectedDiff.KeyCount, selectedDiff.DifficultyName, selectedDiff.BPM, selectedDiff.Length,
+                double effectiveBpm = selectedDiff.BPM * _starRate;
+                int effectiveLength = (int)Math.Round(selectedDiff.Length / Math.Max(0.5, _starRate));
+                var details = (selectedDiff.KeyCount, selectedDiff.DifficultyName, effectiveBpm, effectiveLength,
                     selectedDiff.ObjectCount, selectedDiff.OverallDifficulty, selectedDiff.HPDrainRate);
                 if (_details != details)
                 {
                     _details = details;
                     _nameLabel = $"{_details.Keys}K · {_details.Name}";
-                    _statsLabel = $"BPM: {_details.Bpm:F0}   |   Length: {FormatTime(_details.Length)}   |   Objects: {_details.Objects}";
+                    string rateSuffix = Math.Abs(_starRate - 1.0) >= 0.005 ? $"   |   Rate: {_starRate:0.00}x" : "";
+                    _statsLabel = $"BPM: {_details.Bpm:F0}   |   Length: {FormatTime(_details.Length)}   |   Objects: {_details.Objects}{rateSuffix}";
                     _odLabel = $"{_details.Od:F1}";
                     _hpLabel = $"{_details.Hp:F1}";
                 }
@@ -1861,6 +1887,39 @@ namespace Nullscent.UI
             return current.IsKeyDown(key) && _previousKeyboardState.IsKeyUp(key);
         }
 
+        private static (Rectangle Minus, Rectangle Reset, Rectangle Plus) GetModsRateControls(int panelX, int panelY, int panelW, int panelH)
+        {
+            int y = panelY + panelH - 96;
+            int resetW = 110;
+            int stepW = 68;
+            int gap = 8;
+            int totalW = stepW * 2 + resetW + gap * 2;
+            int startX = panelX + (panelW - totalW) / 2;
+            return (
+                new Rectangle(startX, y, stepW, 30),
+                new Rectangle(startX + stepW + gap, y, resetW, 30),
+                new Rectangle(startX + stepW + gap + resetW + gap, y, stepW, 30)
+            );
+        }
+
+        internal void SetCustomRate(double targetRate)
+        {
+            double clamped = Math.Clamp(Math.Round(targetRate, 2), 0.50, 2.00);
+            _activeMods.RemoveAll(m => m is ManiaModRateAdjust or ManiaModDoubleTime or ManiaModHalfTime);
+            if (Math.Abs(clamped - 1.0) >= 0.005)
+                _activeMods.Add(new ManiaModRateAdjust(clamped));
+
+            double rate = ManiaModRate.From(_activeMods);
+            if (Math.Abs(_starRate - rate) >= 1e-6)
+            {
+                _starRate = rate;
+                if (_songList != null) _songList.SearchRate = rate;
+                if (_currentSortMode == SortMode.Stars || _currentGroupMode == GroupMode.Stars || !string.IsNullOrWhiteSpace(_searchText))
+                    ApplySorting();
+                SaveSessionState();
+            }
+        }
+
         private void ToggleFavorite(BeatmapDifficulty diff)
         {
             bool added = PracticeCollectionsStore.Instance.ToggleFavorite(diff);
@@ -1986,6 +2045,12 @@ namespace Nullscent.UI
             }
 
             // Botón cerrar
+            var (minusRect, resetRect, plusRect) = GetModsRateControls(panelX, panelY, panelW, panelH);
+            var mPos = _game.GetUiMouseState().Position;
+            UiButton.Draw(ui, minusRect, "-0.05x", active: false, hovered: minusRect.Contains(mPos), role: UiType.Label);
+            UiButton.Draw(ui, resetRect, $"Rate {_starRate:0.00}x", active: Math.Abs(_starRate - 1.0) >= 0.005, hovered: resetRect.Contains(mPos), role: UiType.Label);
+            UiButton.Draw(ui, plusRect, "+0.05x", active: false, hovered: plusRect.Contains(mPos), role: UiType.Label);
+
             var closeBtnRect = new Rectangle(panelX + (panelW - 150) / 2, panelY + panelH - 50, 150, 36);
             bool isCloseHovered = closeBtnRect.Contains(mouseState.X, mouseState.Y);
             UiButton.Draw(ui, closeBtnRect, "Close (ESC)", active: isCloseHovered, hovered: isCloseHovered, role: UiType.Lead);

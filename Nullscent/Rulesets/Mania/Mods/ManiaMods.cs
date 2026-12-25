@@ -1,5 +1,6 @@
 #nullable enable
 
+using System;
 using System.Collections.Generic;
 using System.Linq;
 
@@ -18,10 +19,28 @@ namespace Nullscent.Rulesets.Mania.Mods
 
     internal static class ManiaModRate
     {
-        public static double From(IEnumerable<ManiaMod> mods)
-            => mods.OfType<ManiaModDoubleTime>().FirstOrDefault()?.SpeedMultiplier
+        public static double From(IEnumerable<ManiaMod>? mods)
+        {
+            if (mods == null) return 1.0;
+            return mods.OfType<ManiaModRateAdjust>().FirstOrDefault()?.SpeedMultiplier
+                ?? mods.OfType<ManiaModDoubleTime>().FirstOrDefault()?.SpeedMultiplier
                 ?? mods.OfType<ManiaModHalfTime>().FirstOrDefault()?.SpeedMultiplier
-                ?? 1;
+                ?? 1.0;
+        }
+    }
+
+    public sealed class ManiaModRateAdjust : ManiaMod
+    {
+        public double SpeedMultiplier { get; }
+        public ManiaModRateAdjust(double rate)
+        {
+            SpeedMultiplier = Math.Clamp(Math.Round(double.IsFinite(rate) ? rate : 1.0, 2), 0.50, 2.00);
+        }
+        public override string Name => $"Rate {SpeedMultiplier:0.00}x";
+        public override string Acronym => $"{SpeedMultiplier:0.00}x";
+        public override string Description => "Velocidad de práctica personalizada (0.50x – 2.00x)";
+        public override double ScoreMultiplier => SpeedMultiplier < 1.0 ? 0.5 : 1.0;
+        public override bool Ranked => false;
     }
 
     public class ManiaModAutoplay : ManiaMod

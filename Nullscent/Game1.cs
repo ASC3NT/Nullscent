@@ -194,7 +194,9 @@ namespace Nullscent
                         (candidate?.Skins == null || !StableLibrary.Contains(candidate.Skins, manager.CurrentSkinDirectory)))
                         SelectSkin(null);
                     _skinCatalog?.SetExternalRoot(candidate?.Skins);
-                    RefreshLibrary();
+                    // Linking an existing library after an update can reuse its index.
+                    // Explicit refresh and package imports still request disk discovery.
+                    RefreshLibrary(rescanDisk: false);
                     Notify(candidate == null ? "Biblioteca de osu!stable desconectada." :
                         "Biblioteca de osu!stable conectada · solo lectura.");
                 }
@@ -235,9 +237,9 @@ namespace Nullscent
             }
         }
 
-        public void RefreshLibrary()
+        public void RefreshLibrary(bool rescanDisk = true)
         {
-            _libraryIndex.Invalidate();
+            _libraryIndex.Invalidate(rescanDisk);
             _refreshSkinCatalog = true;
             if (_stateManager?.CurrentScreen is SongSelectScreen selector) selector.TriggerRescan();
         }

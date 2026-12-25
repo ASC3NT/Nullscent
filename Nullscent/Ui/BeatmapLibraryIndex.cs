@@ -65,7 +65,7 @@ internal sealed class BeatmapLibraryIndex
                     if (!cancellation.IsCancellationRequested)
                         Volatile.Write(ref _progress, progress);
             },
-            cachePath: _cachePath ?? BeatmapLibraryCache.DefaultPath,
+            cachePath: _cachePath ?? BeatmapLibraryCache.ForLibrary(external),
             stableDatabase: database, activity: _activity, publish: sets =>
             {
                 lock (_publication)

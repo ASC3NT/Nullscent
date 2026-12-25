@@ -8,6 +8,7 @@ using System.IO.Compression;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Nullscent.IO;
@@ -86,6 +87,7 @@ internal static class LibrarySelfTests
             Check(restored.SelectMany(set => set.Difficulties).Count() == 2,
                 "F5 incremental rescan removes deleted beatmap from cache");
             index.Invalidate();
+            CheckPersistentCacheSemantics(root);
 
             var catalog = new SkinCatalog(skins);
             catalog.SetExternalRoot(library.Skins);
@@ -135,6 +137,124 @@ internal static class LibrarySelfTests
             Console.WriteLine("[LibraryTests] Read-only, custom path, indexing, duplicate and transaction checks passed.");
         }
         finally { Directory.Delete(root, true); }
+    }
+
+    private static void CheckPersistentCacheSemantics(string root)
+    {
+        string local = Directory.CreateDirectory(Path.Combine(root, "cache-v1-local")).FullName;
+        string chart = Path.Combine(local, "cached.osu");
+        File.WriteAllText(chart, Map(3, 450));
+        var info = new FileInfo(chart);
+        string cachePath = Path.Combine(root, "cache-v1.json");
+        var legacyEntry = new CachedBeatmapEntry
+        {
+            FilePath = chart,
+            FileLength = info.Length,
+            LastWriteTimeUtcTicks = info.LastWriteTimeUtc.Ticks,
+            Mode = 3,
+            Hash = "legacy-rating-hash",
+            Directory = local,
+            Title = "Synthetic fixture",
+            Artist = "Nullscent test",
+            Creator = "Test",
+            DifficultyName = "fixture",
+            KeyCount = 4,
+            AudioFilename = "audio.wav",
+            StarNormal = 999,
+            StarHalfTime = 999,
+            StarDoubleTime = 999,
+            RatingChecked = true
+        };
+        File.WriteAllText(cachePath, JsonSerializer.Serialize(new
+        {
+            Version = PersistentBeatmapCache.CurrentVersion,
+            LocalRoot = BeatmapLibraryCache.NormalizeRoot(local),
+            ExternalRoot = (string?)null,
+            Entries = new[] { legacyEntry }
+        }));
+        Check(!File.ReadAllText(cachePath).Contains("RatingAlgorithmVersion", StringComparison.Ordinal),
+            "legacy v1 fixture has no rating algorithm marker");
+
+        var loaded = BeatmapLibraryCache.TryLoad(cachePath);
+        Check(loaded?.Version == 1 && loaded.RatingAlgorithmVersion ==
+            PersistentBeatmapCache.LegacyV1RatingAlgorithmVersion && loaded.Entries.Single().Title == "Synthetic fixture",
+            "v1 cache without rating version remains readable with its original algorithm identity");
+        var refreshed = BeatmapScanner.ScanLibrariesAsync(local, null, cachePath: cachePath)
+            .GetAwaiter().GetResult();
+        var ratings = refreshed.Single().Difficulties.Single().StarRatings;
+        Check(ratings.HasValue && ratings.Value.Normal == 999,
+            "v1 cache without rating version reuses ratings from the same algorithm");
+        Check(BeatmapLibraryCache.TryLoad(cachePath)?.RatingAlgorithmVersion ==
+            PersistentBeatmapCache.CurrentRatingAlgorithmVersion, "updated rating version persists");
+
+        string outdatedCachePath = Path.Combine(root, "cache-outdated-ratings.json");
+        Check(BeatmapLibraryCache.TrySave(outdatedCachePath, new PersistentBeatmapCache
+        {
+            LocalRoot = BeatmapLibraryCache.NormalizeRoot(local),
+            RatingAlgorithmVersion = PersistentBeatmapCache.CurrentRatingAlgorithmVersion - 1,
+            Entries = [legacyEntry]
+        }), "write outdated rating cache fixture");
+        var recalculated = BeatmapScanner.ScanLibrariesAsync(local, null, cachePath: outdatedCachePath)
+            .GetAwaiter().GetResult().Single().Difficulties.Single().StarRatings;
+        Check(recalculated.HasValue && recalculated.Value.Normal != 999,
+            "a different rating algorithm invalidates only cached ratings");
+
+        string stableSongs = Directory.CreateDirectory(Path.Combine(root, "cache-stable-songs")).FullName;
+        string stableChart = Path.Combine(stableSongs, "stable-hint.osu");
+        File.WriteAllText(stableChart, Map(3, 550));
+        var stableInfo = new FileInfo(stableChart);
+        string database = Path.Combine(root, "cache-stable-hint.db");
+        using (var writer = new BinaryWriter(File.Create(database), Encoding.UTF8))
+        {
+            writer.Write(20261118);
+            writer.Write(0);
+            writer.Write(false);
+            writer.Write(0L);
+            writer.Write((byte)0);
+            writer.Write(1);
+            string hash = Convert.ToHexString(MD5.HashData(File.ReadAllBytes(stableChart)));
+            WriteDatabaseEntry(writer, Path.GetFileName(Path.GetDirectoryName(stableChart)!),
+                Path.GetFileName(stableChart), hash, 3, 1, stableInfo.LastWriteTimeUtc.Ticks,
+                includeStaleManiaStars: true);
+            writer.Write(0);
+        }
+        var stableHintRating = BeatmapScanner.ScanLibrariesAsync(local, stableSongs,
+            cachePath: Path.Combine(root, "cache-stable-hint.json"), stableDatabase: database)
+            .GetAwaiter().GetResult().SelectMany(set => set.Difficulties)
+            .Single(difficulty => difficulty.FilePath == stableChart).StarRatings;
+        Check(stableHintRating.HasValue && stableHintRating.Value.Normal != 999,
+            "osu!.db star ratings are ignored even when metadata is reused");
+        Check(BeatmapLibraryCache.DefaultPath.StartsWith(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), StringComparison.OrdinalIgnoreCase),
+            "default cache is in stable per-user data, outside release output folders");
+
+        string external = Directory.CreateDirectory(Path.Combine(root, "cache-shared-external")).FullName;
+        Check(BeatmapLibraryCache.ForLibrary(external) != BeatmapLibraryCache.ForLibrary(null) &&
+            BeatmapLibraryCache.ForLibrary(external) == BeatmapLibraryCache.ForLibrary(external + Path.DirectorySeparatorChar),
+            "unlinked installs cannot evict the linked library cache");
+        string localA = Directory.CreateDirectory(Path.Combine(root, "cache-shared-local-a")).FullName;
+        string localB = Directory.CreateDirectory(Path.Combine(root, "cache-shared-local-b")).FullName;
+        File.WriteAllText(Path.Combine(external, "external.osu"), Map(3, 650));
+        string sharedCache = Path.Combine(root, "cache-shared.json");
+        _ = BeatmapScanner.ScanLibrariesAsync(localA, external, cachePath: sharedCache).GetAwaiter().GetResult();
+        File.WriteAllText(Path.Combine(external, "added-after-cache.osu"), Map(3, 850));
+        var previousOutput = Console.Out;
+        using var captured = new StringWriter();
+        try
+        {
+            Console.SetOut(captured);
+            var changedRoot = BeatmapScanner.ScanLibrariesAsync(localB, external, cachePath: sharedCache)
+                .GetAwaiter().GetResult();
+            Check(changedRoot.SelectMany(set => set.Difficulties).Count() == 1,
+                "changing the local library keeps cached external entries without enumerating new charts");
+        }
+        finally { Console.SetOut(previousOutput); }
+        Check(captured.ToString().Contains("0 chart reads", StringComparison.Ordinal),
+            "changing local root does not reread unchanged external charts");
+        var forced = BeatmapScanner.ScanLibrariesAsync(localB, external, cachePath: sharedCache, forceRescan: true)
+            .GetAwaiter().GetResult();
+        Check(forced.SelectMany(set => set.Difficulties).Count() == 2,
+            "forced rescan enumerates the external library and finds new charts");
     }
 
     private static void CheckMixedPacksAndMedia(string root)
@@ -277,7 +397,8 @@ internal static class LibrarySelfTests
         activity.Resume();
     }
 
-    private static void WriteDatabaseEntry(BinaryWriter writer, string folder, string name, string hash, int mode, int set, long stamp)
+    private static void WriteDatabaseEntry(BinaryWriter writer, string folder, string name, string hash, int mode, int set,
+        long stamp, bool includeStaleManiaStars = false)
     {
         void Text(string value)
         {
@@ -303,7 +424,17 @@ internal static class LibrarySelfTests
         writer.Write(4f);
         writer.Write(5f);
         writer.Write(5f);
-        Zero(8 + 4 * 4);
+        Zero(8);
+        for (int starMode = 0; starMode < 4; starMode++)
+        {
+            bool staleManiaStar = includeStaleManiaStars && mode == 3 && starMode == 3;
+            writer.Write(staleManiaStar ? 1 : 0);
+            if (staleManiaStar)
+            {
+                writer.Write((ushort)0);
+                writer.Write(999d);
+            }
+        }
         Zero(12);
         writer.Write(1);
         writer.Write(500d);

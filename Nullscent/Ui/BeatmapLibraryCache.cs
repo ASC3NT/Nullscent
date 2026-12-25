@@ -11,8 +11,13 @@ namespace Nullscent.UI
     internal sealed class PersistentBeatmapCache
     {
         public const int CurrentVersion = 1;
+        public const int LegacyV1RatingAlgorithmVersion = 20241007;
+        public const int CurrentRatingAlgorithmVersion = 20241007;
 
         public int Version { get; set; } = CurrentVersion;
+        // Kept separate from the file format version so metadata from v1 caches
+        // remains useful when only the star calculation changes.
+        public int RatingAlgorithmVersion { get; set; } = LegacyV1RatingAlgorithmVersion;
         public string LocalRoot { get; set; } = string.Empty;
         public string? ExternalRoot { get; set; }
         public List<CachedBeatmapEntry> Entries { get; set; } = new();
@@ -106,32 +111,58 @@ namespace Nullscent.UI
 
         public static string DefaultPath => ResolvedDefaultPath.Value;
 
-        private static string ResolveCachePath()
+        // Opening a fresh installation before linking stable must not overwrite its cache.
+        public static string ForLibrary(string? external)
         {
-            string localPath = Path.Combine(AppContext.BaseDirectory, "beatmap-cache.json");
-            try
-            {
-                string probe = Path.Combine(AppContext.BaseDirectory, $".cache-{Guid.NewGuid():N}.tmp");
-                using (new FileStream(probe, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1,
-                    FileOptions.DeleteOnClose)) { }
-                return localPath;
-            }
-            catch
-            {
-                return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-                    "Nullscent", "beatmap-cache.json");
-            }
+            if (string.IsNullOrWhiteSpace(external)) return DefaultPath;
+            string root = NormalizeRoot(external).ToUpperInvariant();
+            byte[] key = System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(root));
+            return Path.Combine(Path.GetDirectoryName(DefaultPath)!, $"beatmap-cache-{Convert.ToHexString(key, 0, 12)}.json");
         }
 
-        public static PersistentBeatmapCache? TryLoad(string path)
+        private static string ResolveCachePath()
+        {
+            string appName = System.Reflection.Assembly.GetEntryAssembly()?.GetName().Name ?? "Nullscent";
+            if (!string.Equals(appName, "Nullscent", StringComparison.OrdinalIgnoreCase))
+                appName = "Nullscent-" + appName;
+#if DEBUG
+            appName += "-debug";
+#endif
+            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                appName, "beatmap-cache.json");
+        }
+
+        public static PersistentBeatmapCache? TryLoad(string path, string? external = null)
         {
             try
             {
+                // v1 builds stored the cache beside the executable. Read that location
+                // as a one-way migration source when the stable user-data cache is empty.
+                bool fromLegacy = false;
+                string destination = path;
+                if (!File.Exists(path) && string.Equals(path, ForLibrary(external), StringComparison.OrdinalIgnoreCase))
+                {
+                    string legacyPath = Path.Combine(AppContext.BaseDirectory, "beatmap-cache.json");
+                    if (!File.Exists(legacyPath))
+                        legacyPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                            "Nullscent", "beatmap-cache.json");
+                    if (File.Exists(legacyPath))
+                    {
+                        path = legacyPath;
+                        fromLegacy = true;
+                    }
+                }
                 if (!File.Exists(path)) return null;
                 using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
                 var cache = JsonSerializer.Deserialize<PersistentBeatmapCache>(stream);
                 if (cache == null || cache.Version != PersistentBeatmapCache.CurrentVersion || cache.Entries == null)
                     return null;
+                if (fromLegacy)
+                {
+                    if (!string.Equals(cache.ExternalRoot, external, StringComparison.OrdinalIgnoreCase))
+                        return null;
+                    TrySave(destination, cache);
+                }
                 return cache;
             }
             catch (Exception ex)

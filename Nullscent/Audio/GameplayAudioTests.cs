@@ -51,6 +51,28 @@ internal static class GameplayAudioTests
                 192,192,200,128,0,500:0:0:0:0:
                 """);
             var mods = new ManiaMod[] { new ManiaModAutoplay() };
+            using (var sounds = new HitSoundPlayer { BaseDirectory = dir })
+            {
+                sounds.Initialize();
+                sounds.UseSkinHitsounds = false;
+                int sample = sounds.PrepareSample("track");
+                if (sample == 0 || sample != sounds.PrepareSample("track.wav") || sounds.SampleLookups != 1)
+                    throw new Exception("BASS sample cache");
+                using var column = new Rulesets.Mania.UI.Column(0, 0, 64, 600, null!, 5, sounds);
+                var score = new Rulesets.Mania.Scoring.ManiaScoreProcessor(100, 0, 5, false, new());
+                for (int i = 0; i < 100; i++)
+                    column.AddHitObject(new Rulesets.Mania.Objects.Note
+                    {
+                        StartTime = 100 * i, SampleFileName = i % 2 == 0 ? "track" : "missing-fixture"
+                    });
+                int before = sounds.SampleLookups;
+                if (before != 3) throw new Exception("Expected one lookup per distinct sample");
+                for (int i = 0; i < 100; i++) column.OnKeyPress(100 * i, score);
+                if (score.Combo != 100) throw new Exception("Expected 100 successful judgements");
+                if (sounds.SampleLookups != before) throw new Exception("Disk lookup during judgement");
+                sounds.BaseDirectory = Path.Combine(dir, "different");
+                if (sounds.PrepareSample("track") != 0) throw new Exception("Stale sample from previous map");
+            }
             using (var fallback = AudioEngine.OpenGameplayTrack(path, 0, CancellationToken.None, 0))
                 if (fallback.InMemory) throw new Exception("Expected streaming on low memory");
             using var track = AudioEngine.OpenGameplayTrack(path, 0, CancellationToken.None, 128 << 20);

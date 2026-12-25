@@ -52,4 +52,4 @@ Drop a `Songs` folder with your `.osz` files (or drag them into the window) and 
 
 ## Skinning status
 
-The skinning architecture and built-in skins are still a work in progress and are **not considered finished or production-ready**. Native Nullscent skins and osu!mania legacy skins currently share a normalized model, but legacy compatibility is a limited subset, and visual/gameplay validation is ongoing. Beatmap skins, barlines, split stages, and some historical osu!stable behavior are not implemented. See [the skinning notes](Nullscent/Skinning.md) for the current architecture, supported subset, and known limits.
+The skinning architecture and built-in skins are still a work in progress and are **not considered finished or production-ready**. Native Nullscent skins and osu!mania legacy skins currently share a normalized model, but legacy compatibility is a limited subset, and visual/gameplay validation is ongoing. Beatmap skins, barlines, split stages, and some historical osu!stable behavior are not implemented. See [the skinning notes](docs/Skinning.md) for the current architecture, supported subset, and known limits.

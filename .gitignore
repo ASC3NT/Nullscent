@@ -30,11 +30,10 @@ nullscent_log.txt
 # Beatmaps (local library)
 Songs/
 
-# Top-level Skin folder (user skin library)
+# Local skin libraries
 /Skin/
-
-# User skin subfolders inside the project (local content, not source)
-Nullscent/Skin/*/
+/Skins/
+/Nullscent/Skin/
 
 # Only built-in skin families belong in the source tree
 /Nullscent/Skins/*

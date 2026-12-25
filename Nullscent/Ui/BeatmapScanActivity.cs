@@ -12,6 +12,16 @@ internal sealed class BeatmapScanActivity
 {
     private readonly object _gate = new();
     private bool _paused;
+    private bool _ratingsPaused;
+
+    public void SetRatingsPaused(bool paused)
+    {
+        lock (_gate)
+        {
+            _ratingsPaused = paused;
+            if (!paused) Monitor.PulseAll(_gate);
+        }
+    }
     private volatile bool _running;
     internal bool IsWorking => _running;
     private TaskCompletionSource<bool>? _drained;
@@ -32,23 +42,23 @@ internal sealed class BeatmapScanActivity
     {
         lock (_gate)
         {
-            WaitLocked(cancellation, requireIdle: false);
+            WaitLocked(cancellation, requireIdle: false, rating: true);
         }
     }
 
     // Caller owns _gate. Wake only for a state change, including invalidation
     // while paused. Unregister must not block on a callback waiting for this lock.
-    private void WaitLocked(CancellationToken cancellation, bool requireIdle)
+    private void WaitLocked(CancellationToken cancellation, bool requireIdle, bool rating = false)
     {
         cancellation.ThrowIfCancellationRequested();
-        if (!_paused && (!requireIdle || !_running)) return;
+        if (!_paused && (!rating || !_ratingsPaused) && (!requireIdle || !_running)) return;
         var registration = cancellation.UnsafeRegister(static gate =>
         {
             lock (gate!) Monitor.PulseAll(gate!);
         }, _gate);
         try
         {
-            while (_paused || (requireIdle && _running))
+            while (_paused || (rating && _ratingsPaused) || (requireIdle && _running))
             {
                 cancellation.ThrowIfCancellationRequested();
                 Monitor.Wait(_gate);

@@ -277,7 +277,8 @@ namespace Nullscent.Screens
             int laneW = (int)(w * 0.36f);
             int laneH = (int)(h * 0.68f);
             ui.Use(UiType.Body, uiScale, 12);
-            _fontRenderer.DrawText("RHYTHM  /  PRACTICE", new Vector2(laneX, laneY - 24f * uiScale), accent, 1f);
+            string library = _game.LibraryIndex.Summary ?? "Cargando biblioteca…";
+            _fontRenderer.DrawText(_fontRenderer.FitText(library, laneW), new Vector2(laneX, laneY - 24f * uiScale), accent, 1f);
             _fontRenderer.DrawBox(new Rectangle(laneX, laneY, laneW, laneH), Palette.Canvas);
             _fontRenderer.DrawBoxBorder(new Rectangle(laneX, laneY, laneW, laneH), accent * 0.45f, 1);
             DrawPracticeLanes(new Rectangle(laneX, laneY, laneW, laneH), UiTheme.Current.ReducedMotion ? .7 : gameTime.TotalGameTime.TotalSeconds, accent, pale);

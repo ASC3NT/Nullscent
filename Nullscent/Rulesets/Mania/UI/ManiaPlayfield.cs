@@ -43,6 +43,7 @@ namespace Nullscent.Rulesets.Mania.UI
         private readonly SpriteBatch _spriteBatch;
         private readonly List<Column> _columns;
         private readonly int _columnCount;
+        private readonly HitSoundPlayer? _hitSoundPlayer;
         private double _overallDifficulty = 5.0;
         private readonly bool _isHiddenActive;
         private readonly bool _isFlashlightActive;
@@ -124,12 +125,14 @@ namespace Nullscent.Rulesets.Mania.UI
             _graphicsDevice = graphicsDevice;
             _spriteBatch = spriteBatch;
             _columnCount = columnCount;
+            _hitSoundPlayer = hitSoundPlayer;
             _screenHeight = screenHeight;
             _screenWidth = screenWidth;
             _fontRenderer = fontRenderer;
             _overallDifficulty = overallDifficulty;
             _skinManager = skinManager;
             if (_skinManager != null) _skinManager.SkinChanged += OnSkinChanged;
+            if (hitSoundPlayer != null) hitSoundPlayer.CacheCleared += OnHitSoundCacheCleared;
 
             _isHiddenActive = activeMods != null && activeMods.Any(m => m is ManiaModHidden);
             _isFlashlightActive = activeMods != null && activeMods.Any(m => m is ManiaModFlashlight);
@@ -251,6 +254,12 @@ namespace Nullscent.Rulesets.Mania.UI
         }
 
         private void OnSkinChanged(long version) => _layoutDirty = true;
+
+        private void OnHitSoundCacheCleared()
+        {
+            foreach (Column column in _columns)
+                column.RefreshPreparedHitSounds();
+        }
 
         public void Update(double currentTime, ManiaScoreProcessor scoreProcessor, double scrollSpeed, float? receptorPosition, bool downScroll,
             float noteHeightScale = 1f, float receptorHeightScale = 1f, int? viewportWidth = null, int? viewportHeight = null, double playbackRate = 1.0)
@@ -561,6 +570,7 @@ namespace Nullscent.Rulesets.Mania.UI
 
         public void Dispose()
         {
+            if (_hitSoundPlayer != null) _hitSoundPlayer.CacheCleared -= OnHitSoundCacheCleared;
             if (_skinManager != null) _skinManager.SkinChanged -= OnSkinChanged;
             _whitePixel?.Dispose();
             _radialGlow?.Dispose();
@@ -606,6 +616,8 @@ namespace Nullscent.Rulesets.Mania.UI
         private readonly HoldLightingTimeline _holdLightingTimeline = new();
         private int _totalColumnCount;
         private readonly HitSoundPlayer? _hitSoundPlayer;
+        private int _defaultHitSound;
+        private readonly Dictionary<ManiaHitObject, int[]> _preparedHitSounds = new();
 
         public int X { get => _x; set => _x = value; }
         public int Index => _index;
@@ -664,12 +676,49 @@ namespace Nullscent.Rulesets.Mania.UI
             _hitWindows = new ManiaHitWindows(overallDifficulty, true, effectiveRuleset, speedMultiplier, difficultyMultiplier);
             _totalColumnCount = totalColumnCount;
             _hitSoundPlayer = hitSoundPlayer;
+            _defaultHitSound = hitSoundPlayer?.PrepareSample("normal-hitnormal") ?? 0;
             _skinManager = skinManager;
         }
 
         public void SetJudgementDisplayManager(JudgementDisplayManager? manager)
         {
             _judgementDisplayManager = manager;
+        }
+
+        internal void RefreshDefaultHitSound() =>
+            _defaultHitSound = _hitSoundPlayer?.PrepareSample("normal-hitnormal") ?? 0;
+
+        internal void RefreshPreparedHitSounds()
+        {
+            RefreshDefaultHitSound();
+            foreach (DrawableManiaHitObject drawable in _drawableHitObjects)
+                _preparedHitSounds[drawable.HitObject] = PrepareHitSounds(drawable.HitObject);
+        }
+
+        private int[] PrepareHitSounds(ManiaHitObject hitObject)
+        {
+            if (_hitSoundPlayer == null) return Array.Empty<int>();
+
+            if (hitObject.Samples is { Length: > 0 } samples)
+            {
+                var handles = new int[samples.Length];
+                for (int i = 0; i < samples.Length; i++)
+                    handles[i] = _hitSoundPlayer.PrepareSample($"{samples[i].Bank}-{samples[i].Name}");
+                return handles;
+            }
+
+            if (!string.IsNullOrWhiteSpace(hitObject.SampleFileName))
+                return new[] { _hitSoundPlayer.PrepareSample(hitObject.SampleFileName) };
+
+            int count = 1 + ((hitObject.HitSound & 2) != 0 ? 1 : 0)
+                + ((hitObject.HitSound & 4) != 0 ? 1 : 0) + ((hitObject.HitSound & 8) != 0 ? 1 : 0);
+            var defaultHandles = new int[count];
+            int index = 0;
+            defaultHandles[index++] = _hitSoundPlayer.PrepareSample("normal-hitnormal");
+            if ((hitObject.HitSound & 2) != 0) defaultHandles[index++] = _hitSoundPlayer.PrepareSample("normal-hitwhistle");
+            if ((hitObject.HitSound & 4) != 0) defaultHandles[index++] = _hitSoundPlayer.PrepareSample("normal-hitfinish");
+            if ((hitObject.HitSound & 8) != 0) defaultHandles[index] = _hitSoundPlayer.PrepareSample("normal-hitclap");
+            return defaultHandles;
         }
 
         public void AddHitObject(ManiaHitObject hitObject)
@@ -691,6 +740,7 @@ namespace Nullscent.Rulesets.Mania.UI
                 drawable.Beatmap = this.Beatmap;
                 drawable.IsHiddenActive = this.IsHiddenActive;
                 _drawableHitObjects.Add(drawable);
+                _preparedHitSounds[drawable.HitObject] = PrepareHitSounds(drawable.HitObject);
             }
         }
 
@@ -938,19 +988,9 @@ namespace Nullscent.Rulesets.Mania.UI
         private void PlayNoteHitsound(ManiaHitObject hitObject)
         {
             if (_hitSoundPlayer == null) return;
-
-            if (hitObject.Samples != null && hitObject.Samples.Length > 0)
-            {
-                foreach (var sample in hitObject.Samples)
-                {
-                    string fileName = $"{sample.Bank}-{sample.Name}";
-                    _hitSoundPlayer.Play(fileName);
-                }
-            }
-            else
-            {
-                _hitSoundPlayer.PlayHitsound(hitObject.HitSound, hitObject.SampleFileName);
-            }
+            if (!_preparedHitSounds.TryGetValue(hitObject, out int[]? handles)) return;
+            foreach (int sample in handles)
+                _hitSoundPlayer.PlayPreparedSample(sample);
         }
 
         public void OnKeyPress(double currentTime, ManiaScoreProcessor scoreProcessor)
@@ -1014,7 +1054,7 @@ namespace Nullscent.Rulesets.Mania.UI
                         // Si aún no ha entrado en la ventana de juicio, la pulsación no hace nada (se ignora)
                         if (result == HitResult.None)
                         {
-                            _hitSoundPlayer?.Play("normal-hitnormal");
+                            _hitSoundPlayer?.PlayPreparedSample(_defaultHitSound);
                             return;
                         }
 
@@ -1048,7 +1088,7 @@ namespace Nullscent.Rulesets.Mania.UI
                     // Si aún no ha entrado en la ventana de juicio, la pulsación no hace nada (se ignora)
                     if (result == HitResult.None)
                     {
-                        _hitSoundPlayer?.Play("normal-hitnormal");
+                        _hitSoundPlayer?.PlayPreparedSample(_defaultHitSound);
                         return;
                     }
 
@@ -1079,7 +1119,7 @@ namespace Nullscent.Rulesets.Mania.UI
             // Si no se golpeó ninguna nota con éxito, reproducir hitsound de feedback por defecto
             if (!hitSuccess)
             {
-                _hitSoundPlayer?.Play("normal-hitnormal");
+                _hitSoundPlayer?.PlayPreparedSample(_defaultHitSound);
             }
         }
 
@@ -1435,6 +1475,7 @@ namespace Nullscent.Rulesets.Mania.UI
 
         public void Dispose()
         {
+            _preparedHitSounds.Clear();
             foreach (var drawable in _drawableHitObjects)
             {
                 drawable.Dispose();

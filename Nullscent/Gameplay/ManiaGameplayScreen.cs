@@ -88,6 +88,9 @@ namespace Nullscent.Gameplay
         private readonly List<(int Column, double Time, bool Pressed, long Sequence)> _scheduledInputs = new(32);
 
         private readonly PreparedManiaMap _prepared;
+        private long _previousDraw;
+        private int _frames, _over16, _over33, _over50, _initialLookups;
+        private double _worstFrameMs, _worstAtMs;
 
         internal ManiaGameplayScreen(
             Game1 game,
@@ -197,6 +200,7 @@ namespace Nullscent.Gameplay
                 _playfield.AddHitObject(hitObject);
             }
 
+            _initialLookups = _hitSoundPlayer.SampleLookups;
             // Componentes de interfaz (HUD, Pausa y Fallo)
             _fontRenderer = _game.FontRenderer;
             _hud = new ManiaHUD(_graphicsDevice, _spriteBatch, _fontRenderer, _maniaConfig);
@@ -659,6 +663,20 @@ namespace Nullscent.Gameplay
             if (!_isInitialized || _playfield == null || _scoreProcessor == null || _hud == null)
                 return;
 
+            // Track actual draw intervals without formatting or writing logs during play.
+            long now = System.Diagnostics.Stopwatch.GetTimestamp();
+            bool active = _game.IsActive && !_isPaused && !_isFailed && !_settingsSuspended &&
+                _retry == null && _loadingScreen?.IsActive != true;
+            if (active && _previousDraw != 0)
+            {
+                double ms = System.Diagnostics.Stopwatch.GetElapsedTime(_previousDraw, now).TotalMilliseconds;
+                _frames++;
+                if (ms > 16) _over16++;
+                if (ms > 33) _over33++;
+                if (ms > 50) _over50++;
+                if (ms > _worstFrameMs) { _worstFrameMs = ms; _worstAtMs = _currentTime; }
+            }
+            _previousDraw = active ? now : 0;
             _graphicsDevice.Clear(Color.Black);
 
             float brightness = 1f - Math.Clamp(_settings.BackgroundDim, 0f, 1f);
@@ -979,6 +997,8 @@ namespace Nullscent.Gameplay
         {
             if (_isCleanedUp) return;
             _isCleanedUp = true;
+            Console.WriteLine($"[Perf] Gameplay frames={_frames} >16ms={_over16} >33ms={_over33} >50ms={_over50} " +
+                $"worst={_worstFrameMs:F1}ms at {_worstAtMs:F0}ms, sampleLookupsAfterInit={_hitSoundPlayer.SampleLookups - _initialLookups}");
 
             Console.WriteLine("[ManiaGameplayScreen] Limpieza de recursos iniciada...");
 

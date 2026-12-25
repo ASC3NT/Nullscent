@@ -13,9 +13,12 @@ namespace Nullscent.Audio
     /// </summary>
     public class HitSoundPlayer : IDisposable
     {
-        private readonly Dictionary<string, int> _sampleCache = new();
+        private readonly Dictionary<string, int> _sampleCache = new(StringComparer.OrdinalIgnoreCase);
+        internal int SampleLookups { get; private set; }
         private bool _isInitialized;
         private float _hitsoundVolume = 1.0f;
+        private string _baseDirectory = string.Empty;
+        internal event Action? CacheCleared;
 
         /// <summary>
         /// Volumen de los hitsounds (0.0 - 1.0).
@@ -29,7 +32,18 @@ namespace Nullscent.Audio
         /// <summary>
         /// Directorio base donde buscar archivos de hitsound (típicamente la carpeta del beatmap).
         /// </summary>
-        public string BaseDirectory { get; set; } = string.Empty;
+        public string BaseDirectory
+        {
+            get => _baseDirectory;
+            set
+            {
+                value ??= string.Empty;
+                if (string.Equals(_baseDirectory, value, StringComparison.OrdinalIgnoreCase)) return;
+                _baseDirectory = value;
+                // A map transition occurs between playfields; its next playfield prepares fresh handles.
+                ClearCache(notifyListeners: false);
+            }
+        }
 
         /// <summary>
         /// Directorio de la skin activa para buscar hitsounds.
@@ -80,10 +94,12 @@ namespace Nullscent.Audio
                 return 0;
             }
 
-            // Usar caché si ya está cargado
+            if (fileName.EndsWith(".wav", StringComparison.OrdinalIgnoreCase))
+                fileName = fileName[..^4];
             if (_sampleCache.TryGetValue(fileName, out int existingSample))
                 return existingSample;
 
+            SampleLookups++;
             string fullPath = string.Empty;
             string[] searchDirectories = BuildSearchDirectoryOrder(BaseDirectory, SkinDirectory,
                 AppDomain.CurrentDomain.BaseDirectory, UseSkinHitsounds, OverrideMapHitsounds);
@@ -103,9 +119,10 @@ namespace Nullscent.Audio
                 }
             }
 
-            if (string.IsNullOrEmpty(fullPath) || !File.Exists(fullPath))
+            if (string.IsNullOrEmpty(fullPath))
             {
-                Console.WriteLine($"[HitSoundPlayer] Sample not found: {fileName}");
+                // Custom maps can reference thousands of unavailable samples.
+                _sampleCache[fileName] = 0;
                 return 0;
             }
 
@@ -116,11 +133,11 @@ namespace Nullscent.Audio
             {
                 var error = Bass.LastError;
                 Console.WriteLine($"[HitSoundPlayer] Failed to load sample {fileName}: {error}");
+                _sampleCache[fileName] = 0;
                 return 0;
             }
 
             _sampleCache[fileName] = sample;
-            Console.WriteLine($"[HitSoundPlayer] Loaded sample: {fileName}");
             return sample;
         }
 
@@ -139,6 +156,16 @@ namespace Nullscent.Audio
                 return;
 
             PlaySample(sample, volume);
+        }
+
+        /// <summary>Resolves and loads a sample while preparing a chart, before note judgement.</summary>
+        internal int PrepareSample(string fileName) => LoadSample(fileName);
+
+        /// <summary>Plays a previously resolved handle without file lookup or filename construction.</summary>
+        internal void PlayPreparedSample(int sample, float? volume = null)
+        {
+            if (_isInitialized && sample != 0)
+                PlaySample(sample, volume, logFailures: false);
         }
 
         /// <summary>
@@ -189,7 +216,7 @@ namespace Nullscent.Audio
         /// </summary>
         /// <param name="sample">Handle del sample</param>
         /// <param name="volume">Volumen override (0.0-1.0), o null para usar HitsoundVolume</param>
-        private void PlaySample(int sample, float? volume = null)
+        private void PlaySample(int sample, float? volume = null, bool logFailures = true)
         {
             if (sample == 0)
                 return;
@@ -198,8 +225,11 @@ namespace Nullscent.Audio
             int channel = Bass.SampleGetChannel(sample, BassFlags.SampleChannelStream);
             if (channel == 0)
             {
-                var error = Bass.LastError;
-                Console.WriteLine($"[HitSoundPlayer] Failed to get sample channel: {error}");
+                if (logFailures)
+                {
+                    var error = Bass.LastError;
+                    Console.WriteLine($"[HitSoundPlayer] Failed to get sample channel: {error}");
+                }
                 return;
             }
 
@@ -225,7 +255,9 @@ namespace Nullscent.Audio
         /// <summary>
         /// Limpia todos los samples cargados.
         /// </summary>
-        public void ClearCache()
+        public void ClearCache() => ClearCache(notifyListeners: true);
+
+        private void ClearCache(bool notifyListeners)
         {
             foreach (var sample in _sampleCache.Values)
             {
@@ -234,6 +266,7 @@ namespace Nullscent.Audio
             }
 
             _sampleCache.Clear();
+            if (notifyListeners) CacheCleared?.Invoke();
             Console.WriteLine("[HitSoundPlayer] Cache cleared");
         }
 
@@ -259,7 +292,7 @@ namespace Nullscent.Audio
         /// </summary>
         public void Dispose()
         {
-            ClearCache();
+            ClearCache(notifyListeners: false);
             _isInitialized = false;
             Core.SettingsService.Instance.SettingChanged -= OnSettingChanged;
             GC.SuppressFinalize(this);

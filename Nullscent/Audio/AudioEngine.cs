@@ -408,6 +408,36 @@ namespace Nullscent.Audio
         }
 
         /// <summary>
+        /// Modula temporalmente frecuencia y volumen durante la animación de Fail sin alterar RateMultiplier ni ajustes.
+        /// </summary>
+        public void SetFailSlowdown(float speedFactor, float volumeFactor)
+        {
+            if (_currentStream == 0 || !_isInitialized)
+                return;
+
+            float clampedSpeed = Math.Clamp(speedFactor, 0.08f, 1.0f);
+            float clampedVol = Math.Clamp(volumeFactor, 0.0f, 1.0f);
+            if (Bass.ChannelGetInfo(_currentStream, out ChannelInfo info))
+            {
+                float targetFreq = Math.Max(100f, (float)(info.Frequency * _rateMultiplier * clampedSpeed));
+                Bass.ChannelSetAttribute(_currentStream, ChannelAttribute.Frequency, targetFreq);
+            }
+            float baseMusicVol = Math.Clamp(Core.SettingsService.Instance.MusicVolume, 0f, 1f);
+            Bass.ChannelSetAttribute(_currentStream, ChannelAttribute.Volume, baseMusicVol * clampedVol);
+        }
+
+        /// <summary>
+        /// Restaura la frecuencia y el volumen normal del stream tras una animación de Fail.
+        /// </summary>
+        public void ResetFailSlowdown()
+        {
+            if (_currentStream == 0 || !_isInitialized)
+                return;
+
+            ApplyRate();
+            StreamVolume = Core.SettingsService.Instance.MusicVolume;
+        }
+        /// <summary>
         /// Libera todos los recursos de BASS.
         /// </summary>
         public void Dispose()

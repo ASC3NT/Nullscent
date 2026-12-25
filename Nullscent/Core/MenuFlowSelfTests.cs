@@ -118,6 +118,15 @@ namespace Nullscent.Core
                   !SongSelectScreen.ShouldActivateFocusedOnHorizontalArrow(5, 10, focusedIsSelected: true) &&
                   !SongSelectScreen.ShouldActivateFocusedOnHorizontalArrow(-1, 10, focusedIsSelected: false),
                 "horizontal arrows activate preselected center/focused item before stepping sets");
+            var failStart = Rulesets.Mania.UI.ManiaFailOverlay.EvaluateAnimation(0, reducedMotion: false);
+            var failMid = Rulesets.Mania.UI.ManiaFailOverlay.EvaluateAnimation(0.95, reducedMotion: false);
+            var failEnd = Rulesets.Mania.UI.ManiaFailOverlay.EvaluateAnimation(Rulesets.Mania.UI.ManiaFailOverlay.AnimationDurationSeconds, reducedMotion: false);
+            var failReduced = Rulesets.Mania.UI.ManiaFailOverlay.EvaluateAnimation(0, reducedMotion: true);
+            Check(!failStart.Completed && failStart.AudioSpeedFactor == 1f && failStart.AudioVolumeFactor == 1f && failStart.OverlayAlpha == 0f
+                && !failMid.Completed && failMid.AudioSpeedFactor < 1f && failMid.AudioSpeedFactor > 0.1f && failMid.AudioVolumeFactor < 1f
+                && failEnd.Completed && failEnd.OverlayAlpha == 1f && failEnd.AudioVolumeFactor == 0f
+                && failReduced.Completed && failReduced.OverlayAlpha == 1f,
+                "fail animation slows audio cleanly, reveals overlay smoothly, and snaps under ReducedMotion");
 
             var list = new SongList();
             list.LoadBeatmapSets(new()

@@ -137,6 +137,17 @@ namespace Nullscent.Core
             var rateSearch = new BeatmapSearch("sr>=5", rate: 1.5);
             Check(rateSearch.Matches(groupSet, groupSet.Difficulties[0]) && !new BeatmapSearch("sr>=5", rate: 1.0).Matches(groupSet, groupSet.Difficulties[0]),
                 "BeatmapSearch evaluates stars/sr filters against the active playback rate");
+            string colFile = Path.Combine(Path.GetTempPath(), $"ns-col-test-{Guid.NewGuid():N}.json");
+            try
+            {
+                var store = new PracticeCollectionsStore(colFile);
+                var colDiff = new BeatmapDifficulty { FilePath = "test.osu", Hash = "abc123" };
+                Check(!store.IsFavorite(colDiff) && store.ToggleFavorite(colDiff) && store.IsFavorite(colDiff), "favorite toggle persists");
+                Check(store.ToggleInList(PracticeCollectionsStore.DefaultPracticeList, colDiff) && store.IsInList(PracticeCollectionsStore.DefaultPracticeList, colDiff), "practice list toggle persists");
+                var reloaded = new PracticeCollectionsStore(colFile);
+                Check(reloaded.IsFavorite(colDiff) && reloaded.IsInList(PracticeCollectionsStore.DefaultPracticeList, colDiff), "favorites and practice lists reload from disk");
+            }
+            finally { if (File.Exists(colFile)) File.Delete(colFile); }
 
             var list = new SongList();
             list.LoadBeatmapSets(new()

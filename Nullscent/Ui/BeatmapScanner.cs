@@ -127,7 +127,10 @@ namespace Nullscent.UI
             {
                 Report(BeatmapScanPhase.Discovering, 0, 0);
                 Dictionary<string, CachedBeatmapEntry>? hints = null;
-                if (external != null && stableDatabase != null && !skipExternalDiscovery)
+                // A refresh only needs directory metadata and the charts that actually changed.
+                // Reading the entire stable database again can dominate a warm scan on HDD.
+                bool warmRefresh = forceRescan && matchingCache && previous.Count > 0;
+                if (external != null && stableDatabase != null && !skipExternalDiscovery && !warmRefresh)
                     worker.Run(() => hints = StableBeatmapDatabase.Read(stableDatabase, external, cancellation), cancellation);
                 if (skipExternalDiscovery)
                 {
@@ -143,6 +146,12 @@ namespace Nullscent.UI
                     : new[] { external, local }.OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase);
                 foreach (string root in roots)
                 {
+                    if (forceRescan)
+                        worker.Run(() =>
+                        {
+                            if (!Directory.Exists(root))
+                                throw new DirectoryNotFoundException($"Biblioteca no disponible: {root}");
+                        }, cancellation);
                     using var files = StableLibrary.EnumerateMapFiles(root).GetEnumerator();
                     bool hasFile = false;
                     while (true)
@@ -186,6 +195,9 @@ namespace Nullscent.UI
                             }
                             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
                             {
+                                // A transient lock on a changed file is not a deletion.
+                                if (warmRefresh && previous.TryGetValue(file.FullName, out var cached))
+                                    entries.Add(cached);
                                 if (++skipped <= 5)
                                     Console.WriteLine($"[BeatmapScanner] {file.Name}: {ex.Message}");
                             }
@@ -194,7 +206,8 @@ namespace Nullscent.UI
                         int processed = entries.Count + skipped;
                         if ((processed & 63) == 0)
                             Report(BeatmapScanPhase.Discovering, processed, 0);
-                        if (published || entries.Count > 0 && entries[^1].Mode == 3)
+                        // A partial directory walk must never replace a working carousel.
+                        if (!forceRescan && (published || entries.Count > 0 && entries[^1].Mode == 3))
                             Publish(force: false);
                     }
                 }
@@ -202,7 +215,8 @@ namespace Nullscent.UI
                 Report(BeatmapScanPhase.Finalizing, entries.Count, entries.Count);
                 Console.WriteLine($"[BeatmapScanner] Metadata ready in {clock.ElapsedMilliseconds}ms: " +
                     $"{entries.Count} indexed, {dbHits} reused from osu!.db, {chartReads} chart reads, {skipped} errors.");
-                Save();
+                if (!matchingCache || !ratingsCompatible || chartReads != 0 || dbHits != 0 || entries.Count != previous.Count)
+                    Save();
             }
 
             var queued = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);

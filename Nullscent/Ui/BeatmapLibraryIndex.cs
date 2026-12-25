@@ -45,12 +45,12 @@ internal sealed class BeatmapLibraryIndex
 
     public Task<List<BeatmapSet>> Load(string local, string? external, string? database = null)
     {
-        if (_scan != null && !_scan.IsFaulted && !_scan.IsCanceled &&
-            _local == local && _external == external && _database == database)
+        bool sameLibrary = _local == local && _external == external && _database == database;
+        if (sameLibrary && !_forceNextDiskScan && _scan != null && !_scan.IsFaulted && !_scan.IsCanceled)
             return _scan;
 
         bool forceRescan = _forceNextDiskScan;
-        Invalidate(rescanDisk: false);
+        StopScan(keepSnapshot: sameLibrary && forceRescan);
         _forceNextDiskScan = false;
         _local = local;
         _external = external;
@@ -75,21 +75,34 @@ internal sealed class BeatmapLibraryIndex
             });
     }
 
-    public void Invalidate(bool rescanDisk = true)
+    // Manual refreshes join a running scan. Imports must still discover files that
+    // arrived after their directory was visited, even if a scan is already active.
+    public bool RequestRefresh(bool imported = false)
+    {
+        if (!imported && (IsRunning || _forceNextDiskScan)) return false;
+        _forceNextDiskScan = true;
+        return true;
+    }
+
+    public void Invalidate()
+    {
+        _forceNextDiskScan = false;
+        StopScan(keepSnapshot: false);
+    }
+
+    private void StopScan(bool keepSnapshot)
     {
         if (_scan is { } scan)
             _ = scan.ContinueWith(task => { _ = task.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
         lock (_publication)
         {
             _scanCancellation?.Cancel();
-            Volatile.Write(ref _snapshot, null);
+            if (!keepSnapshot) Volatile.Write(ref _snapshot, null);
         }
         _scanCancellation?.Dispose();
         _scanCancellation = null;
         _scan = null;
         _backgroundWarningShown = false;
         Prioritize(null);
-        if (rescanDisk)
-            _forceNextDiskScan = true;
     }
 }

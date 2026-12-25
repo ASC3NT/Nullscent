@@ -75,17 +75,48 @@ internal static class LibrarySelfTests
             Check(warmLoaded.SelectMany(set => set.Difficulties).Count() == 2,
                 "restart loads beatmaps directly from persistent disk cache");
 
-            // Adding a local map and pressing F5 (Invalidate) must incrementally pick up the new map.
+            // Suspend disk work to inspect the visible library while F5 is in flight.
             File.WriteAllText(Path.Combine(localSet, "added.osu"), Map(mode: 3, start: 750));
-            restartedIndex.Invalidate();
-            var refreshed = restartedIndex.Load(songs, library.Songs).GetAwaiter().GetResult();
+            restartedIndex.Pause().GetAwaiter().GetResult();
+            Check(restartedIndex.RequestRefresh() && !restartedIndex.RequestRefresh(), "coalesce queued F5 requests");
+            var refreshing = restartedIndex.Load(songs, library.Songs);
+            Check(ReferenceEquals(restartedIndex.Snapshot, warmLoaded) && !refreshing.IsCompleted,
+                "F5 keeps the current carousel until discovery finishes");
+            Check(!restartedIndex.RequestRefresh() && ReferenceEquals(refreshing, restartedIndex.Load(songs, library.Songs)),
+                "repeated F5 keeps the active scan");
+            restartedIndex.Resume();
+            var refreshed = refreshing.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
             Check(refreshed.SelectMany(set => set.Difficulties).Count() == 3,
                 "F5 incremental rescan detects newly added beatmap and updates cache");
             File.Delete(Path.Combine(localSet, "added.osu"));
-            restartedIndex.Invalidate();
+            restartedIndex.RequestRefresh();
             var restored = restartedIndex.Load(songs, library.Songs).GetAwaiter().GetResult();
             Check(restored.SelectMany(set => set.Difficulties).Count() == 2,
                 "F5 incremental rescan removes deleted beatmap from cache");
+            var publications = new List<int>();
+            var stamp = DateTime.UtcNow.AddDays(-2);
+            File.SetLastWriteTimeUtc(cachePath, stamp);
+            stamp = File.GetLastWriteTimeUtc(cachePath);
+            using (var locked = File.Open(Path.Combine(localSet, "a.osu"), FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                var unchanged = BeatmapScanner.ScanLibrariesAsync(songs, library.Songs, cachePath: cachePath,
+                    forceRescan: true, publish: sets => publications.Add(sets.Sum(set => set.Difficulties.Count)))
+                    .GetAwaiter().GetResult();
+                Check(publications.SequenceEqual(new[] { 2 }) && File.GetLastWriteTimeUtc(cachePath) == stamp &&
+                    unchanged.SelectMany(set => set.Difficulties).All(d => d.StarRatings.HasValue),
+                    "warm F5 publishes only complete metadata and keeps ratings without rewriting cache");
+            }
+            string offline = songs + "-offline";
+            Directory.Move(songs, offline);
+            try
+            {
+                restartedIndex.RequestRefresh();
+                try { restartedIndex.Load(songs, library.Songs).GetAwaiter().GetResult(); }
+                catch (DirectoryNotFoundException) { }
+                Check(ReferenceEquals(restartedIndex.Snapshot, restored) && File.GetLastWriteTimeUtc(cachePath) == stamp,
+                    "unavailable root cannot erase visible maps or cache");
+            }
+            finally { Directory.Move(offline, songs); }
             index.Invalidate();
             CheckPersistentCacheSemantics(root);
 
@@ -313,7 +344,7 @@ internal static class LibrarySelfTests
     {
         const int chartCount = 10_000;
         string songs = Directory.CreateDirectory(Path.Combine(root, "benchmarkSongs")).FullName;
-        string local = Path.Combine(root, "benchmarkLocal");
+        string local = Directory.CreateDirectory(Path.Combine(root, "benchmarkLocal")).FullName;
         string database = Path.Combine(root, "fixture.db");
         string cache = Path.Combine(root, "benchmark-cache.json");
         using (var writer = new BinaryWriter(File.Create(database), Encoding.UTF8))
@@ -377,6 +408,19 @@ internal static class LibrarySelfTests
         Check(finished.Sum(set => set.Difficulties.Count) == chartCount / 2 + 1 &&
             finished.All(set => set.Difficulties.All(diff => diff.StarRatings.HasValue)),
             "resume finishes ratings without missing or duplicate maps");
+
+        int snapshots = 0;
+        int ratingUpdates = 0;
+        var warm = BeatmapScanner.ScanLibrariesAsync(local, songs, stableDatabase: database,
+            cachePath: cache, forceRescan: true, progress: (_, _) => ratingUpdates++,
+            publish: sets =>
+            {
+                snapshots++;
+                Check(sets.Sum(set => set.Difficulties.Count) == chartCount / 2 + 1,
+                    "F5 never publishes a truncated carousel on a large library");
+            }).WaitAsync(TimeSpan.FromSeconds(30)).GetAwaiter().GetResult();
+        Check(snapshots == 1 && ratingUpdates == 0 && warm.Count == finished.Count,
+            "10k F5 publishes once without recalculating stars");
 
         using (var truncated = new BinaryWriter(File.Create(database)))
             truncated.Write(20261118);

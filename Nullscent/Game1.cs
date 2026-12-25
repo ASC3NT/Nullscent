@@ -502,8 +502,13 @@ namespace Nullscent
             _performanceOverlay = new PerformanceOverlay(GraphicsDevice);
             _stateManager!.OnStateChanged += (prev, next) =>
             {
-                if (next is GameState.MainMenu or GameState.SongSelect)
+                if (next == GameState.SongSelect)
                     ResumeMenuLibrary();
+                else if (next == GameState.MainMenu)
+                {
+                    _menuLibrarySuspended = true;
+                    _ = _libraryIndex.Pause();
+                }
                 _transitionAlpha = 1.0;
             };
 

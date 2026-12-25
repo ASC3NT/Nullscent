@@ -390,10 +390,18 @@ namespace Nullscent.Gameplay
 
             if (_isFailed && _failOverlay != null)
             {
+                bool wasAnimating = _failOverlay.IsAnimating;
                 _failOverlay.Update(gameTime);
+                if (_failOverlay.IsAnimating)
+                    _audioEngine.SetFailSlowdown(_failOverlay.AudioSpeedFactor, _failOverlay.AudioVolumeFactor);
+                else if (wasAnimating)
+                {
+                    _audioEngine.Pause();
+                    _audioEngine.ResetFailSlowdown();
+                }
 
-                if (_failOverlay.ShouldRetry) { Retry(); return; }
-                else if (_failOverlay.ShouldQuit) { QuitToSongSelect(); return; }
+                if (_failOverlay.ShouldRetry) { _audioEngine.ResetFailSlowdown(); Retry(); return; }
+                else if (_failOverlay.ShouldQuit) { _audioEngine.ResetFailSlowdown(); QuitToSongSelect(); return; }
 
                 _previousKeyboardState = keyboardState;
                 return;
@@ -928,8 +936,15 @@ namespace Nullscent.Gameplay
             if (_isFailed) return;
 
             _isFailed = true;
-            _failOverlay?.Show();
-            _audioEngine.Pause(); // Pause the music on failure
+            string? summary = null;
+            if (_scoreProcessor != null)
+            {
+                int pct = _lastObjectEndTime > 0 ? Math.Clamp((int)Math.Round(_currentTime / _lastObjectEndTime * 100.0), 0, 100) : 0;
+                summary = $"Progreso: {pct}%  ·  {_scoreProcessor.AccuracyPercent:F2}%  ·  Max {_scoreProcessor.MaxCombo}x";
+            }
+            _failOverlay?.Show(summary);
+            if (_failOverlay?.IsAnimating != true)
+                _audioEngine.Pause();
             Console.WriteLine("[ManiaGameplayScreen] Jugador eliminado (Failed)");
         }
 

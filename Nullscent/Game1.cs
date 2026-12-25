@@ -104,10 +104,13 @@ namespace Nullscent
 
         // Monitor de rendimiento real (Update / Draw / Present / Percentiles / GC)
         private readonly PerformanceMonitor _performanceMonitor = new();
+        private readonly MenuFrameSummary _mainFrames = new(), _selectorFrames = new();
+        private MenuFrameSummary? _previousMenu;
         private PerformanceOverlay? _performanceOverlay;
         private readonly FramePacing _pacing = new();
         private readonly ThemeManager _themeManager = new(ThemeManager.ResolveDefaultPath());
-        private long _nextRefreshRateCheck;
+        private volatile bool _refreshRateDirty = true;
+        private readonly GameTime _menuTime = new();
         private int _monitorRefreshRate = 60;
         private double _frameLimit;
         private double _accumulatedMenuSeconds;
@@ -213,7 +216,7 @@ namespace Nullscent
                 catch (Exception ex) { Notify(ex.Message, NoticeKind.Warning, ex); }
             }
 
-            if (_openingLibrary == null && _fileDropManager is { } imports)
+            if (_openingLibrary == null && _fileDropManager is { IsBusy: true } imports)
             {
                 var lookup = _libraryIndex.HasCompleteSnapshot ? _libraryIndex.Snapshot : null;
                 bool startImport = false;
@@ -426,6 +429,10 @@ namespace Nullscent
             if (!string.IsNullOrEmpty(themeWarning))
                 Notify(themeWarning, NoticeKind.Warning);
             Window.ClientSizeChanged += OnWindowSizeChanged;
+            Activated += InvalidateRefreshRate;
+            Microsoft.Win32.SystemEvents.DisplaySettingsChanged += InvalidateRefreshRate;
+            if (System.Windows.Forms.Control.FromHandle(Window.Handle) is { } window)
+                window.LocationChanged += InvalidateRefreshRate;
             Console.WriteLine($"[Game1] Window: {WindowWidth}x{WindowHeight} (Fullscreen: {_lastValidFullscreen})");
 
             if (!string.IsNullOrWhiteSpace(_settings.StableLibraryPath))
@@ -737,7 +744,9 @@ namespace Nullscent
                     _accumulatedMenuSeconds += gameTime.ElapsedGameTime.TotalSeconds;
                     if (_accumulatedMenuSeconds >= .004)
                     {
-                        _stateManager?.Update(new GameTime(gameTime.TotalGameTime, TimeSpan.FromSeconds(_accumulatedMenuSeconds)));
+                        _menuTime.TotalGameTime = gameTime.TotalGameTime;
+                        _menuTime.ElapsedGameTime = TimeSpan.FromSeconds(_accumulatedMenuSeconds);
+                        _stateManager?.Update(_menuTime);
                         _accumulatedMenuSeconds = 0;
                     }
                 }
@@ -757,13 +766,14 @@ namespace Nullscent
             base.Update(gameTime);
         }
 
+        private void InvalidateRefreshRate(object? sender, EventArgs args) => _refreshRateDirty = true;
+
         private void RefreshFrameLimit()
         {
-            long now = Stopwatch.GetTimestamp();
-            if (now >= _nextRefreshRateCheck)
+            if (_refreshRateDirty)
             {
+                _refreshRateDirty = false;
                 _monitorRefreshRate = FramePacing.ReadRefreshRate(Window.Handle);
-                _nextRefreshRateCheck = now + Stopwatch.Frequency;
             }
 
             var limiter = _settings.EffectiveFrameLimiter;
@@ -916,6 +926,18 @@ namespace Nullscent
             base.EndDraw();
             double targetFps = _frameLimit > 0 ? _frameLimit : Math.Max(60, _monitorRefreshRate);
             _performanceMonitor.RecordPresentTicks(Stopwatch.GetTimestamp() - presentStartTicks, targetFps);
+            MenuFrameSummary? menu = !IsActive || _menuLibrarySuspended || _transitionAlpha > 0 ? null :
+                _stateManager?.CurrentScreen switch
+                {
+                    MainMenuScreen => _mainFrames,
+                    SongSelectScreen => _selectorFrames,
+                    _ => null
+                };
+            // Skip the first interval after changing screens or regaining focus.
+            if (menu != null && menu == _previousMenu && _performanceMonitor.SampleCount > 0)
+                menu.Add(_performanceMonitor.GetChronologicalSample(_performanceMonitor.SampleCount - 1),
+                    _libraryIndex.IsRunning || _skinCatalogRefresh != null || _fileDropManager?.IsBusy == true, _frameLimit);
+            _previousMenu = menu;
         }
 
         private RenderTarget2D? GetFullscreenRenderTarget()
@@ -1074,7 +1096,7 @@ namespace Nullscent
                 _lastValidHeight = height;
                 _lastValidDisplayMode = mode;
                 _lastValidFullscreen = mode != WindowDisplayMode.Windowed;
-                _nextRefreshRateCheck = 0;
+                _refreshRateDirty = true;
 
                 _settings.WindowWidth = width;
                 _settings.WindowHeight = height;
@@ -1159,7 +1181,10 @@ namespace Nullscent
             if (disposing)
             {
                 Console.WriteLine("[Game1] Disposing resources...");
+                _mainFrames.Report("MainMenu");
+                _selectorFrames.Report("SongSelect");
 
+                Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= InvalidateRefreshRate;
                 _catalogCancellation?.Cancel();
                 _catalogCancellation?.Dispose();
                 _libraryIndex.Invalidate();

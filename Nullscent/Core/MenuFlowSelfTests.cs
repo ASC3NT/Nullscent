@@ -792,6 +792,12 @@ namespace Nullscent.Core
 
         private static void TestPerformanceMonitor()
         {
+            var menu = new MenuFrameSummary();
+            menu.Add(new FrameSample(4, 1, 1, 2, false, false), false, 0);
+            menu.Add(new FrameSample(27, 1, 25, 1, true, true), false, 0);
+            menu.Add(new FrameSample(34, 1, 1, 32, false, true), true, 0);
+            Check(menu.Frames == 3 && menu.Above16 == 2 && menu.Above33 == 1 && menu.WithGc == 1 &&
+                menu.WithBackgroundWork == 1 && menu.Worst.PresentMs == 32, "menu frame attribution");
             var mon = new PerformanceMonitor(windowSize: 100);
 
             // 99 steady 4.0 ms frames (250 FPS): Update=0.8ms, Draw=2.2ms, Present=1.0ms

@@ -113,6 +113,17 @@ namespace Nullscent.UI
             return fraction * maxScroll;
         }
 
+        internal static int CenterCarouselIndex(float scrollOffset, int panelHeight, int cardHeight, int itemCount)
+        {
+            if (itemCount <= 0 || cardHeight <= 0) return -1;
+            int visibleCards = Math.Max(1, panelHeight / cardHeight);
+            int center = (int)MathF.Floor(scrollOffset + visibleCards / 2f);
+            return Math.Clamp(center, 0, itemCount - 1);
+        }
+
+        internal static bool ShouldActivateFocusedOnHorizontalArrow(int focusedIndex, int itemCount, bool focusedIsSelected) =>
+            focusedIndex >= 0 && focusedIndex < itemCount && !focusedIsSelected;
+
         internal static float ApplyDragScroll(float startScroll, int deltaY, int itemHeight, int maxScroll)
         {
             if (maxScroll <= 0 || itemHeight <= 0) return 0f;
@@ -464,6 +475,9 @@ namespace Nullscent.UI
             {
                 int steps = Math.Max(1, Math.Abs(mouseScrollDelta) / 120);
                 _scrollOffset = Math.Clamp(_scrollOffset - Math.Sign(mouseScrollDelta) * steps, 0, MaxCarouselScroll);
+                int panelH = _game.WindowHeight - CarouselTop - 40;
+                if (_keyboardFocus < FirstVisibleCard || _keyboardFocus >= EndVisibleCard)
+                    _keyboardFocus = CenterCarouselIndex(_scrollOffset, panelH, CardHeight, _carouselItems.Count);
             }
 
             if (_showModsOverlay)
@@ -581,7 +595,10 @@ namespace Nullscent.UI
                     if (currentMouseState.RightButton == ButtonState.Released)
                         _rightScrolling = false;
                     if (_rightScrolling)
+                    {
                         _scrollOffset = ComputeAbsoluteScroll(currentMouseState.Y, CarouselTop, carouselBottom, MaxCarouselScroll);
+                        _keyboardFocus = CenterCarouselIndex(_scrollOffset, carouselBottom - CarouselTop, CardHeight, _carouselItems.Count);
+                    }
 
                     // Left-click: click selects/starts, hold+drag scrolls the carousel
                     bool leftPressed = currentMouseState.LeftButton == ButtonState.Pressed &&
@@ -603,7 +620,10 @@ namespace Nullscent.UI
                         if (!_leftDragging && Math.Abs(deltaY) >= DragThresholdPx)
                             _leftDragging = true;
                         if (_leftDragging)
+                        {
                             _scrollOffset = ApplyDragScroll(_leftDragStartScroll, deltaY, CardHeight, MaxCarouselScroll);
+                            _keyboardFocus = CenterCarouselIndex(_scrollOffset, carouselBottom - CarouselTop, CardHeight, _carouselItems.Count);
+                        }
                     }
                     else if (leftReleased && _leftPressedInCarousel)
                     {
@@ -659,26 +679,38 @@ namespace Nullscent.UI
         {
             if (_songList == null) return;
 
-            if (IsKeyPressed(keyboardState, Keys.Right) || IsKeyPressed(keyboardState, Keys.Left))
+            Keys arrow = keyboardState.IsKeyDown(Keys.Right) ? Keys.Right :
+                keyboardState.IsKeyDown(Keys.Left) ? Keys.Left :
+                keyboardState.IsKeyDown(Keys.Down) ? Keys.Down :
+                keyboardState.IsKeyDown(Keys.Up) ? Keys.Up : Keys.None;
+            _repeatRemaining -= elapsed;
+            if (arrow != Keys.None && (arrow != _repeatingArrow || _repeatRemaining <= 0))
             {
-                if (IsKeyPressed(keyboardState, Keys.Right)) _songList.SelectNext();
-                else _songList.SelectPrevious();
-                RebuildCarouselItems();
-                ScrollToSelected();
-            }
-            else
-            {
-                Keys arrow = keyboardState.IsKeyDown(Keys.Down) ? Keys.Down :
-                    keyboardState.IsKeyDown(Keys.Up) ? Keys.Up : Keys.None;
-                _repeatRemaining -= elapsed;
-                if (arrow != Keys.None && (arrow != _repeatingArrow || _repeatRemaining <= 0))
+                bool horizontal = arrow is Keys.Right or Keys.Left;
+                _repeatRemaining = arrow != _repeatingArrow ? .28 : (horizontal ? .11 : .065);
+                if (horizontal)
                 {
-                    _repeatRemaining = arrow != _repeatingArrow ? .28 : .065;
+                    bool hasDistinctFocus = _keyboardFocus >= 0 && _keyboardFocus < _carouselItems.Count &&
+                        ShouldActivateFocusedOnHorizontalArrow(_keyboardFocus, _carouselItems.Count, IsCarouselSelected(_carouselItems[_keyboardFocus]));
+                    if (hasDistinctFocus)
+                    {
+                        ActivateItem(_carouselItems[_keyboardFocus], playIfAlreadySelected: false);
+                    }
+                    else
+                    {
+                        if (arrow == Keys.Right) _songList.SelectNext();
+                        else _songList.SelectPrevious();
+                        RebuildCarouselItems();
+                        ScrollToSelected();
+                    }
+                }
+                else
+                {
                     _keyboardFocus = MoveCarouselFocus(_keyboardFocus, _carouselItems.Count, arrow == Keys.Down ? 1 : -1);
                     ScrollToFocus();
                 }
-                _repeatingArrow = arrow;
             }
+            _repeatingArrow = arrow;
 
             if (IsKeyPressed(keyboardState, Keys.Enter) &&
                 keyboardState.IsKeyUp(Keys.LeftAlt) && keyboardState.IsKeyUp(Keys.RightAlt))

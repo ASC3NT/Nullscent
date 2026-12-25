@@ -67,6 +67,7 @@ namespace Nullscent
         internal void ResumeMenuLibrary()
         {
             _menuLibrarySuspended = false;
+            _libraryIndex.SetRatingsPaused(false);
             if (!_scanPausedForImport)
                 _libraryIndex.Resume();
         }
@@ -229,7 +230,7 @@ namespace Nullscent
                 if (_scanPausedForImport && !imports.IsBusy)
                 {
                     _scanPausedForImport = false;
-                    if (_stateManager?.CurrentScreen is SongSelectScreen) _libraryIndex.Resume();
+                    _libraryIndex.Resume();
                 }
             }
             if (_skinCatalogRefresh is { IsCompleted: true } scan)
@@ -255,6 +256,11 @@ namespace Nullscent
             }
         }
 
+        internal void RefreshBeatmaps(SongSelectScreen selector)
+        {
+            if (_libraryIndex.RequestRefresh()) selector.TriggerRescan();
+        }
+
         public void RefreshLibrary(bool rescanDisk = true)
         {
             if (rescanDisk)
@@ -264,6 +270,7 @@ namespace Nullscent
             else _libraryIndex.Invalidate();
             _refreshSkinCatalog = true;
             if (_stateManager?.CurrentScreen is SongSelectScreen selector) selector.TriggerRescan();
+            else if (_stateManager?.CurrentScreen is MainMenuScreen) _ = LoadBeatmapIndex();
         }
 
         public bool SetLegacySkinCompatibilityMode(LegacySkinCompatibilityMode compatibilityMode)
@@ -533,9 +540,11 @@ namespace Nullscent
                     ResumeMenuLibrary();
                 else if (next == GameState.MainMenu)
                 {
-                    // Pause beatmap work only. Keep skin discovery, settings and imports responsive.
+                    // Share one index with Song Select. Only metadata is needed for the menu count.
                     _menuLibrarySuspended = false;
-                    _ = _libraryIndex.Pause();
+                    _libraryIndex.SetRatingsPaused(true);
+                    if (!_scanPausedForImport) _libraryIndex.Resume();
+                    _ = LoadBeatmapIndex();
                 }
                 _transitionAlpha = 1.0;
             };
@@ -564,6 +573,7 @@ namespace Nullscent
                 _libraryIndex.RequestRefresh(imported: true);
                 if (_stateManager?.CurrentScreen is SongSelectScreen songSelect)
                     songSelect.TriggerRescan(path);
+                else if (_stateManager?.CurrentScreen is MainMenuScreen) _ = LoadBeatmapIndex();
                 Notify($"Mapa importado: {Path.GetFileName(path)}");
             };
             _fileDropManager.OnSkinImported += path =>

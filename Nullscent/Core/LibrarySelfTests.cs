@@ -77,11 +77,14 @@ internal static class LibrarySelfTests
 
             // Suspend disk work to inspect the visible library while F5 is in flight.
             File.WriteAllText(Path.Combine(localSet, "added.osu"), Map(mode: 3, start: 750));
+            Check(restartedIndex.Summary == "2 mapas  ·  1 conjunto", "menu counts playable difficulties after deduplication");
             restartedIndex.Pause().GetAwaiter().GetResult();
             Check(restartedIndex.RequestRefresh() && !restartedIndex.RequestRefresh(), "coalesce queued F5 requests");
             var refreshing = restartedIndex.Load(songs, library.Songs);
             Check(ReferenceEquals(restartedIndex.Snapshot, warmLoaded) && !refreshing.IsCompleted,
                 "F5 keeps the current carousel until discovery finishes");
+            Check(!restartedIndex.ShowIndexingProgress && !restartedIndex.TakeBackgroundWarning(),
+                "manual F5 does not display initial indexing or its performance warning");
             Check(!restartedIndex.RequestRefresh() && ReferenceEquals(refreshing, restartedIndex.Load(songs, library.Songs)),
                 "repeated F5 keeps the active scan");
             restartedIndex.Resume();
@@ -117,6 +120,8 @@ internal static class LibrarySelfTests
                     "unavailable root cannot erase visible maps or cache");
             }
             finally { Directory.Move(offline, songs); }
+            restartedIndex.Invalidate();
+            Check(restartedIndex.Summary == null, "disconnect removes old library count");
             index.Invalidate();
             CheckPersistentCacheSemantics(root);
 
@@ -249,6 +254,23 @@ internal static class LibrarySelfTests
                 includeStaleManiaStars: true);
             writer.Write(0);
         }
+        string partialCache = Path.Combine(root, "cache-stable-hint.json");
+        Check(BeatmapLibraryCache.TrySave(partialCache, new PersistentBeatmapCache
+        {
+            LocalRoot = BeatmapLibraryCache.NormalizeRoot(local),
+            ExternalRoot = BeatmapLibraryCache.NormalizeRoot(stableSongs),
+            Entries = loaded!.Entries
+        }), "seed incomplete cache");
+        var menuIndex = new BeatmapLibraryIndex(partialCache);
+        menuIndex.SetRatingsPaused(true);
+        menuIndex.RequestRefresh();
+        var fromMenu = menuIndex.Load(local, stableSongs, database);
+        Check(SpinWait.SpinUntil(() => menuIndex.Progress.Phase == BeatmapScanPhase.Finalizing, 5000) &&
+            menuIndex.Snapshot!.SelectMany(set => set.Difficulties).Any(diff => diff.FilePath == stableChart) &&
+            !fromMenu.IsCompleted, "menu publishes metadata before ratings");
+        menuIndex.SetRatingsPaused(false);
+        Check(ReferenceEquals(fromMenu, menuIndex.Load(local, stableSongs, database)), "selector reuses menu index");
+        fromMenu.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
         var stableHintRating = BeatmapScanner.ScanLibrariesAsync(local, stableSongs,
             cachePath: Path.Combine(root, "cache-stable-hint.json"), stableDatabase: database)
             .GetAwaiter().GetResult().SelectMany(set => set.Difficulties)

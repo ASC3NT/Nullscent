@@ -127,11 +127,10 @@ namespace Nullscent.UI
             {
                 Report(BeatmapScanPhase.Discovering, 0, 0);
                 Dictionary<string, CachedBeatmapEntry>? hints = null;
-                // A refresh only needs directory metadata and the charts that actually changed.
-                // Reading the entire stable database again can dominate a warm scan on HDD.
+                bool hintsAttempted = false;
+                // A warm refresh opens osu!.db only upon finding an uncached or changed chart.
+                // Large new packs can then skip parsing unchanged non-mania files entirely.
                 bool warmRefresh = forceRescan && matchingCache && previous.Count > 0;
-                if (external != null && stableDatabase != null && !skipExternalDiscovery && !warmRefresh)
-                    worker.Run(() => hints = StableBeatmapDatabase.Read(stableDatabase, external, cancellation), cancellation);
                 if (skipExternalDiscovery)
                 {
                     foreach (var entry in previous.Values)
@@ -175,15 +174,21 @@ namespace Nullscent.UI
                                 {
                                     entry = old;
                                 }
-                                else if (root == external && hints != null && hints.TryGetValue(file.FullName, out var hint) &&
-                                    hint.LastWriteTimeUtcTicks == ticks && ticks > 0)
-                                {
-                                    hint.FileLength = length;
-                                    entry = hint;
-                                    dbHits++;
-                                }
                                 else
                                 {
+                                    if (root == external && stableDatabase != null && !hintsAttempted)
+                                    {
+                                        hintsAttempted = true;
+                                        hints = StableBeatmapDatabase.Read(stableDatabase, root, cancellation);
+                                    }
+                                    if (root == external && hints != null && hints.TryGetValue(file.FullName, out var hint) &&
+                                        hint.LastWriteTimeUtcTicks == ticks && ticks > 0)
+                                    {
+                                        hint.FileLength = length;
+                                        entries.Add(hint);
+                                        dbHits++;
+                                        return;
+                                    }
                                     chartReads++;
                                     var (map, stars) = BeatmapParser.ReadForSongSelect(file.FullName,
                                         hash => (true, old?.Hash.Equals(hash, StringComparison.OrdinalIgnoreCase) == true
@@ -233,6 +238,7 @@ namespace Nullscent.UI
 
             if (pending > 0)
             {
+                worker.WaitUntilReady(cancellation);
                 var ratedByHash = new Dictionary<string, ManiaStarRatings?>(StringComparer.OrdinalIgnoreCase);
                 worker.Run(() =>
                 {

@@ -449,7 +449,7 @@ namespace Nullscent.UI
             }
 
             if (IsKeyPressed(currentKeyboardState, Keys.F5))
-                _game.RefreshLibrary();
+                _game.RefreshBeatmaps(this);
 
             // Tecla F2 para ciclo de ordenamiento
             if (IsKeyPressed(currentKeyboardState, Keys.F2))
@@ -1292,7 +1292,7 @@ namespace Nullscent.UI
 
             // Footer: Controles (desliza desde abajo)
             DrawFooter(ui, screenWidth, screenHeight, bottomOffset);
-            if (_game.LibraryIndex.IsRunning)
+            if (_game.LibraryIndex.ShowIndexingProgress)
             {
                 var progress = _game.BeatmapScanProgress;
                 string status = progress.Phase == BeatmapScanPhase.Rating

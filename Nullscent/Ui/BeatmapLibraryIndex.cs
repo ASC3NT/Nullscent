@@ -22,6 +22,11 @@ internal sealed class BeatmapLibraryIndex
     private List<BeatmapSet>? _snapshot;
     private BeatmapScanProgress _progress = new(BeatmapScanPhase.Discovering, 0, 0, TimeSpan.Zero, null);
     private bool _backgroundWarningShown;
+    private bool _manualRefresh;
+    private string? _summary;
+    public string? Summary => Volatile.Read(ref _summary) ?? (_scan?.IsFaulted == true ? "Biblioteca no disponible" : null);
+    public bool ShowIndexingProgress => IsRunning && !_manualRefresh;
+    public void SetRatingsPaused(bool paused) => _activity.SetRatingsPaused(paused);
 
     public BeatmapLibraryIndex(string? cachePath = null) => _cachePath = cachePath;
 
@@ -33,7 +38,7 @@ internal sealed class BeatmapLibraryIndex
 
     public bool TakeBackgroundWarning()
     {
-        if (_backgroundWarningShown || !IsRunning || Progress.Elapsed < TimeSpan.FromSeconds(2))
+        if (_backgroundWarningShown || !ShowIndexingProgress || Progress.Elapsed < TimeSpan.FromSeconds(2))
             return false;
         _backgroundWarningShown = true;
         return true;
@@ -51,6 +56,7 @@ internal sealed class BeatmapLibraryIndex
 
         bool forceRescan = _forceNextDiskScan;
         StopScan(keepSnapshot: sameLibrary && forceRescan);
+        _manualRefresh = forceRescan && Snapshot != null;
         _forceNextDiskScan = false;
         _local = local;
         _external = external;
@@ -69,9 +75,15 @@ internal sealed class BeatmapLibraryIndex
             cachePath: _cachePath ?? BeatmapLibraryCache.ForLibrary(external),
             stableDatabase: database, activity: _activity, publish: sets =>
             {
+                int maps = 0;
+                foreach (var set in sets) maps += set.Difficulties.Count;
+                string summary = $"{maps:N0} {(maps == 1 ? "mapa" : "mapas")}  ·  {sets.Count:N0} {(sets.Count == 1 ? "conjunto" : "conjuntos")}";
                 lock (_publication)
-                    if (!cancellation.IsCancellationRequested)
-                        Volatile.Write(ref _snapshot, sets);
+                {
+                    if (cancellation.IsCancellationRequested) return;
+                    Volatile.Write(ref _summary, summary);
+                    Volatile.Write(ref _snapshot, sets);
+                }
             });
     }
 
@@ -97,7 +109,11 @@ internal sealed class BeatmapLibraryIndex
         lock (_publication)
         {
             _scanCancellation?.Cancel();
-            if (!keepSnapshot) Volatile.Write(ref _snapshot, null);
+            if (!keepSnapshot)
+            {
+                Volatile.Write(ref _summary, null);
+                Volatile.Write(ref _snapshot, null);
+            }
         }
         _scanCancellation?.Dispose();
         _scanCancellation = null;

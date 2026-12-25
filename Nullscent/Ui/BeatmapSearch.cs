@@ -12,9 +12,11 @@ internal sealed class BeatmapSearch
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
     private readonly List<(string Field, string Operator, double Value)> _filters = new();
     private readonly List<(string Field, string Value)> _words = new();
+    private readonly double _rate;
 
-    internal BeatmapSearch(string query)
+    internal BeatmapSearch(string query, double rate = 1.0)
     {
+        _rate = double.IsFinite(rate) && rate > 0 ? rate : 1.0;
         foreach (Match match in tokenPattern.Matches(query))
         {
             string token = match.Value.Replace("\"", "");
@@ -53,7 +55,7 @@ internal sealed class BeatmapSearch
                 "bpm" => difficulty.BPM,
                 "length" => difficulty.Length / 1000.0,
                 "objects" => difficulty.ObjectCount,
-                _ => difficulty.StarRatings?.Normal
+                _ => difficulty.StarRatings?.AtRate(_rate)
             };
             if (chartValue is not double actual) return false;
             bool equal = Math.Abs(actual - value) < 0.00001;

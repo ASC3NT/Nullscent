@@ -196,6 +196,13 @@ namespace Nullscent.Core
             int n2 = rawTest.DrainUpTo(2000, drained);
             Check(n2 == 3 && drained.Any(e => e.Key == Microsoft.Xna.Framework.Input.Keys.F && !e.Pressed) && drained.Any(e => e.Key == Microsoft.Xna.Framework.Input.Keys.J && !e.Pressed),
                 "RawKeyboardInput emits clean key releases on focus loss so Alt+Tab never leaves stuck keys");
+            foreach (var (mw, mh) in new[] { (800, 600), (1280, 720), (1920, 1080) })
+            {
+                var ml = SongSelectScreen.GetModsOverlayLayout(mw, mh);
+                var lastMod = ml.ModButton(9);
+                Check(ml.Panel.Contains(lastMod) && lastMod.Bottom < ml.RateReset.Top && ml.RateReset.Bottom < ml.CloseButton.Top && ml.Panel.Contains(ml.CloseButton),
+                    $"Mods overlay keeps all mod cards, rate bar, and Close inside panel without overlap at {mw}x{mh}");
+            }
 
             var list = new SongList();
             list.LoadBeatmapSets(new()

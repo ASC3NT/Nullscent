@@ -155,27 +155,48 @@ namespace Nullscent.Rulesets.Mania.UI
             ShouldQuit = _selectedIndex == 1;
         }
 
+        internal static Rectangle NativePanelBounds(int width, int height, bool hasSummary)
+        {
+            int panelW = Math.Min(width - 40, 460);
+            int panelH = hasSummary ? 316 : 284;
+            return new Rectangle((width - panelW) / 2, (height - panelH) / 2, panelW, panelH);
+        }
+
         private Rectangle ButtonBounds(int index, Texture2D? texture)
         {
             int width = _game.WindowWidth;
             int height = _game.WindowHeight;
-            int rowHeight = Math.Clamp(height / 8, 44, 92);
-            int maxWidth = Math.Min(width - 48, 360);
-            int buttonWidth = maxWidth;
-            int buttonHeight = Math.Min(rowHeight - 8, 52);
-            if (texture != null)
+            bool hasSkinBg = _game.SkinManager.GetTexture("fail-background") != null;
+
+            if (hasSkinBg && texture != null)
             {
                 var size = _game.SkinManager.GetLogicalSize(texture);
                 float scale = Math.Min((float)Math.Min(width - 24, width * 2 / 3) / Math.Max(1f, size.X),
                     (Math.Clamp(height / 7, 44, 112) - 8f) / Math.Max(1f, size.Y));
-                buttonWidth = Math.Max(1, (int)(size.X * scale));
-                buttonHeight = Math.Max(1, (int)(size.Y * scale));
+                int bw = Math.Max(1, (int)(size.X * scale));
+                int bh = Math.Max(1, (int)(size.Y * scale));
                 int skinCentreY = height * (340 + 160 * index) / 768;
-                return new Rectangle((width - buttonWidth) / 2, skinCentreY - buttonHeight / 2, buttonWidth, buttonHeight);
+                return new Rectangle((width - bw) / 2, skinCentreY - bh / 2, bw, bh);
             }
 
-            int baseY = height / 2 + 12 + index * (buttonHeight + 14);
-            return new Rectangle((width - buttonWidth) / 2, baseY, buttonWidth, buttonHeight);
+            var panel = NativePanelBounds(width, height, _summaryLine != null);
+            int slotTop = panel.Y + (_summaryLine != null ? 132 : 108);
+            int slotH = 54;
+            int slotGap = 16;
+            int maxW = panel.Width - 48;
+            int buttonWidth = Math.Min(maxW, 340);
+            int buttonHeight = slotH;
+
+            if (texture != null)
+            {
+                var size = _game.SkinManager.GetLogicalSize(texture);
+                float scale = Math.Min((float)maxW / Math.Max(1f, size.X), (float)slotH / Math.Max(1f, size.Y));
+                buttonWidth = Math.Max(1, (int)(size.X * scale));
+                buttonHeight = Math.Max(1, (int)(size.Y * scale));
+            }
+
+            int slotCenterY = slotTop + index * (slotH + slotGap) + slotH / 2;
+            return new Rectangle(panel.Center.X - buttonWidth / 2, slotCenterY - buttonHeight / 2, buttonWidth, buttonHeight);
         }
 
         public void Draw(GameTime gameTime)
@@ -227,9 +248,9 @@ namespace Nullscent.Rulesets.Mania.UI
             }
             else
             {
-                int panelW = Math.Min(width - 40, 440);
-                int panelH = _summaryLine != null ? 310 : 282;
-                var panel = new Rectangle((width - panelW) / 2, (height - panelH) / 2 + offsetY, panelW, panelH);
+                var panel = NativePanelBounds(width, height, _summaryLine != null);
+                int panelW = panel.Width;
+                panel.Y += offsetY;
                 spriteBatch.Draw(_pixel, panel, palette.Panel * (0.94f * frame.OverlayAlpha));
                 _fontRenderer.DrawBoxBorder(panel, palette.Error * (0.75f * frame.OverlayAlpha), 2);
                 spriteBatch.Draw(_pixel, new Rectangle(panel.X, panel.Y, panel.Width, 3), palette.Error * frame.OverlayAlpha);

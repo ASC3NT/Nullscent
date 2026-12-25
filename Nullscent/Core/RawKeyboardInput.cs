@@ -152,6 +152,7 @@ namespace Nullscent.Core
             IntPtr hRawInput, uint uiCommand, out RAWINPUT pData, ref uint pcbSize, uint cbSizeHeader);
 
         private readonly ConcurrentQueue<RawKeyEvent> _queue = new();
+        private readonly object _stateGate = new();
         private readonly bool[] _keyDown = new bool[256];
         private long _sequence;
 
@@ -277,12 +278,15 @@ namespace Nullscent.Core
 
         internal void InjectEvent(Keys key, bool pressed, long stopwatchTicks)
         {
-            int idx = (int)key;
-            if ((uint)idx < (uint)_keyDown.Length)
+            lock (_stateGate)
             {
-                if (pressed && _keyDown[idx]) return;
-                if (!pressed && !_keyDown[idx]) return;
-                _keyDown[idx] = pressed;
+                int idx = (int)key;
+                if ((uint)idx < (uint)_keyDown.Length)
+                {
+                    if (pressed && _keyDown[idx]) return;
+                    if (!pressed && !_keyDown[idx]) return;
+                    _keyDown[idx] = pressed;
+                }
             }
 
             long seq = Interlocked.Increment(ref _sequence);
@@ -326,8 +330,23 @@ namespace Nullscent.Core
 
         public void ResetKeyStates()
         {
-            Array.Clear(_keyDown, 0, _keyDown.Length);
+            lock (_stateGate)
+                Array.Clear(_keyDown, 0, _keyDown.Length);
             ClearPending();
+        }
+
+        internal void ReleaseAllHeld(long stopwatchTicks)
+        {
+            lock (_stateGate)
+            {
+                for (int i = 0; i < _keyDown.Length; i++)
+                {
+                    if (!_keyDown[i]) continue;
+                    _keyDown[i] = false;
+                    long seq = Interlocked.Increment(ref _sequence);
+                    _queue.Enqueue(new RawKeyEvent((Keys)i, false, stopwatchTicks, seq));
+                }
+            }
         }
 
         private IntPtr MessageWndProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam)
@@ -341,8 +360,8 @@ namespace Nullscent.Core
                 }
                 else
                 {
-                    // Clear held state if focus left the game window so Alt+Tab never leaves stuck keys.
-                    Array.Clear(_keyDown, 0, _keyDown.Length);
+                    // Emit clean releases if focus left the game window so Alt+Tab never leaves stuck keys/LNs.
+                    ReleaseAllHeld(timestamp);
                 }
                 return IntPtr.Zero;
             }
@@ -382,18 +401,21 @@ namespace Nullscent.Core
             if (mapped == Keys.None)
                 return;
 
-            int stateIdx = (int)mapped;
-            if ((uint)stateIdx < (uint)_keyDown.Length)
+            lock (_stateGate)
             {
-                if (!isBreak)
+                int stateIdx = (int)mapped;
+                if ((uint)stateIdx < (uint)_keyDown.Length)
                 {
-                    if (_keyDown[stateIdx]) return; // Ignore OS auto-repeat
-                    _keyDown[stateIdx] = true;
-                }
-                else
-                {
-                    if (!_keyDown[stateIdx]) return;
-                    _keyDown[stateIdx] = false;
+                    if (!isBreak)
+                    {
+                        if (_keyDown[stateIdx]) return; // Ignore OS auto-repeat
+                        _keyDown[stateIdx] = true;
+                    }
+                    else
+                    {
+                        if (!_keyDown[stateIdx]) return;
+                        _keyDown[stateIdx] = false;
+                    }
                 }
             }
 

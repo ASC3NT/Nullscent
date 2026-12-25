@@ -182,6 +182,20 @@ namespace Nullscent.Core
             var filteredObjs = section.FilterObjects(sampleObjs);
             Check(filteredObjs.Count == 2 && filteredObjs[0].StartTime == 10000 && filteredObjs[1].StartTime == 10500,
                 "PracticeSectionConfig filters objects cleanly to the [A, B] window");
+            var rawTest = RawKeyboardInput.CreateForTesting();
+            rawTest.InjectEvent(Microsoft.Xna.Framework.Input.Keys.D, true, 1005);
+            rawTest.InjectEvent(Microsoft.Xna.Framework.Input.Keys.D, false, 1012);
+            rawTest.InjectEvent(Microsoft.Xna.Framework.Input.Keys.F, true, 1025);
+            rawTest.InjectEvent(Microsoft.Xna.Framework.Input.Keys.J, true, 1060);
+            var drained = new List<RawKeyEvent>();
+            int n1 = rawTest.DrainUpTo(1040, drained);
+            Check(n1 == 3 && drained[0].StopwatchTicks == 1005 && drained[1].StopwatchTicks == 1012 && drained[2].StopwatchTicks == 1025,
+                "RawKeyboardInput preserves individual timestamps across a 40ms frame window and respects watermark");
+            rawTest.ReleaseAllHeld(1070);
+            drained.Clear();
+            int n2 = rawTest.DrainUpTo(2000, drained);
+            Check(n2 == 3 && drained.Any(e => e.Key == Microsoft.Xna.Framework.Input.Keys.F && !e.Pressed) && drained.Any(e => e.Key == Microsoft.Xna.Framework.Input.Keys.J && !e.Pressed),
+                "RawKeyboardInput emits clean key releases on focus loss so Alt+Tab never leaves stuck keys");
 
             var list = new SongList();
             list.LoadBeatmapSets(new()

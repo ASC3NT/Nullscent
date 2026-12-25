@@ -85,7 +85,7 @@ internal static class GameplayAudioTests
             if (Math.Abs(engine.LengthMs - 1000) > 1) throw new Exception("RAM stream duration");
             var retry = prepared.Retry(mods);
             if (retry.Audio != track || retry.Converted == prepared.Converted || retry.HoldCount != 1 ||
-                retry.Auto == prepared.Auto ||
+                retry.AutoReplay == prepared.AutoReplay ||
                 retry.Converted.HitObjects[0] == prepared.Converted.HitObjects[0])
                 throw new Exception("Retry must reuse media and reset objects");
             engine.UseTrack(retry.Audio!);

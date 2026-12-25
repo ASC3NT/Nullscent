@@ -70,6 +70,7 @@ namespace Nullscent.UI
         private bool _needsRescan;
         private bool _isDisposed;
         private string? _pendingImportedPath;
+        private string? _pendingReplayImportPath;
         private bool _showModsOverlay;
         private readonly List<ManiaMod> _activeMods = new();
         private double _starRate = 1;
@@ -471,6 +472,13 @@ namespace Nullscent.UI
         internal void UpdateInput(GameTime gameTime, KeyboardState currentKeyboardState, MouseState currentMouseState, bool windowActive)
         {
             if (_isScanning || _songList == null) return;
+
+            string? pendingReplay = Interlocked.Exchange(ref _pendingReplayImportPath, null);
+            if (!string.IsNullOrWhiteSpace(pendingReplay) && _pendingGameplay == null)
+            {
+                ImportAndPlayReplay(pendingReplay);
+                return;
+            }
 
             if (_pendingGameplay != null)
             {
@@ -1370,7 +1378,7 @@ namespace Nullscent.UI
                 using (var ofd = new System.Windows.Forms.OpenFileDialog())
                 {
                     ofd.Title = "Select Beatmap (.osz) or Skin (.osk) files";
-                    ofd.Filter = "osu! Packages (*.osz;*.osk)|*.osz;*.osk|Beatmaps (*.osz)|*.osz|Skins (*.osk)|*.osk|All files (*.*)|*.*";
+                    ofd.Filter = "Nullscent / osu! (*.osz;*.osk;*.nsr;*.osr)|*.osz;*.osk;*.nsr;*.osr|Replays (*.nsr;*.osr)|*.nsr;*.osr|Beatmaps (*.osz)|*.osz|Skins (*.osk)|*.osk|All files (*.*)|*.*";
                     ofd.Multiselect = true;
 
                     if (ofd.ShowDialog() == System.Windows.Forms.DialogResult.OK)
@@ -1378,7 +1386,11 @@ namespace Nullscent.UI
                         Console.WriteLine($"[SongSelectScreen] User selected {ofd.FileNames.Length} files for import");
                         foreach (var file in ofd.FileNames)
                         {
-                            _game.FileDropManager.ImportFile(file);
+                            string ext = System.IO.Path.GetExtension(file);
+                            if (ext.Equals(".nsr", StringComparison.OrdinalIgnoreCase) || ext.Equals(".osr", StringComparison.OrdinalIgnoreCase))
+                                Volatile.Write(ref _pendingReplayImportPath, file);
+                            else
+                                _game.FileDropManager.ImportFile(file);
                         }
                     }
                 }
@@ -1939,6 +1951,44 @@ namespace Nullscent.UI
             {
                 RebuildCarouselItems();
                 ScrollToSelected();
+            }
+        }
+
+        private void ImportAndPlayReplay(string replayPath)
+        {
+            try
+            {
+                var replay = System.IO.Path.GetExtension(replayPath).Equals(".osr", StringComparison.OrdinalIgnoreCase)
+                    ? Rulesets.Mania.Replays.OsrReplayDecoder.Load(replayPath)
+                    : Rulesets.Mania.Replays.NsrReplayCodec.Load(replayPath);
+
+                BeatmapDifficulty? target = null;
+                if (_songList != null && !string.IsNullOrWhiteSpace(replay.BeatmapHash) && _songList.TrySelectDifficultyByHash(replay.BeatmapHash))
+                    target = _songList.SelectedDifficulty;
+                target ??= _songList?.SelectedDifficulty;
+
+                if (target == null || !System.IO.File.Exists(target.FilePath))
+                {
+                    _game.Notify("Replay importado, pero no se encontró el mapa correspondiente en tu biblioteca.", NoticeKind.Warning);
+                    return;
+                }
+
+                SaveSessionState();
+                _audioEngine.Stop();
+                var mods = Rulesets.Mania.UI.ManiaResultsScreen.BuildModsFromReplay(replay);
+                var parsed = BeatmapParser.Parse(target.FilePath);
+                parsed.UseLegacyTempo = _settings.GameplayRuleset == ManiaGameplayRuleset.Stable;
+                var prepared = PreparedManiaMap.From(parsed, mods);
+                var gameplay = new ManiaGameplayScreen(_game, _graphicsDevice, _spriteBatch, _stateManager,
+                    _audioEngine, _inputManager, _hitSoundPlayer, _settings, prepared, mods)
+                {
+                    ExternalReplay = replay
+                };
+                _stateManager.ChangeState(GameState.Gameplay, gameplay);
+            }
+            catch (Exception ex)
+            {
+                _game.Notify("No se pudo abrir el replay.", NoticeKind.Error, ex);
             }
         }
 

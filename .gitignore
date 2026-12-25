@@ -16,6 +16,9 @@ x64/
 settings.json
 scores.json
 practice-collections.json
+/Replays/
+*.nsr
+*.osr
 beatmap-cache.json
 nullscent_log.txt
 *.log

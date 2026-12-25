@@ -80,10 +80,10 @@ namespace Nullscent
         private TrueTypeFontRenderer? _fontRenderer;
         private SettingsOverlay? _settingsOverlay;
 
-        // Control de volumen con scroll
-        private int _previousMouseScrollValue = 0;
+        // Control rápido global de volumen
+        private readonly VolumeControlOverlay _volumeOverlay = new();
+        private bool _volumeCapturedMouse;
         private KeyboardState _previousKeyboardState;
-        private double _volumeOverlayTimer = 0.0;
 
         // Último estado de pantalla válido aplicado con éxito
         private int _lastValidWidth;
@@ -356,7 +356,7 @@ namespace Nullscent
         public MouseState GetUiMouseState()
         {
             var mouse = GetPointerState();
-            if (!_noticeCapturedMouse)
+            if (!_noticeCapturedMouse && !_volumeCapturedMouse)
                 return new MouseState(mouse.X, mouse.Y, mouse.ScrollWheelValue - _noticeScrollOffset,
                     mouse.LeftButton, mouse.MiddleButton, mouse.RightButton, mouse.XButton1, mouse.XButton2);
             return new MouseState(-1, -1, mouse.ScrollWheelValue - _noticeScrollOffset, ButtonState.Released,
@@ -664,11 +664,13 @@ namespace Nullscent
                 RefreshFrameLimit();
                 UpdateLibrary();
                 var pointer = GetPointerState();
+                int pointerScrollDelta = pointer.ScrollWheelValue - _previousPointerScroll;
+                _previousPointerScroll = pointer.ScrollWheelValue;
+
                 _noticeCapturedMouse = _notifications.Update(gameTime.ElapsedGameTime.TotalSeconds,
                     pointer, IsActive, CanUseNoticeActions || SettingsOwnInput);
                 if (_noticeCapturedMouse)
-                    _noticeScrollOffset += pointer.ScrollWheelValue - _previousPointerScroll;
-                _previousPointerScroll = pointer.ScrollWheelValue;
+                    _noticeScrollOffset += pointerScrollDelta;
 
                 // Exit con Alt+F4 (no con Escape, usado para pause)
                 var keyboardState = Keyboard.GetState();
@@ -679,24 +681,21 @@ namespace Nullscent
                     return;
                 }
 
-                // Control de volumen con Alt + Rueda del mouse (estilo osu!)
-                var mouseState = Mouse.GetState();
-                if (IsActive && (keyboardState.IsKeyDown(Keys.LeftAlt) || keyboardState.IsKeyDown(Keys.RightAlt)))
-                {
-                    if (mouseState.ScrollWheelValue != _previousMouseScrollValue)
-                    {
-                        int scrollDelta = mouseState.ScrollWheelValue - _previousMouseScrollValue;
-                        float volumeChange = scrollDelta > 0 ? 0.05f : -0.05f;
-
-                        float newVolume = Math.Clamp(_settings.MasterVolume + volumeChange, 0.0f, 1.0f);
-                        Core.SettingsService.Instance.MasterVolume = newVolume;
-                        _saveDisplayDelay = 0.35;
-                        _volumeOverlayTimer = 2.0;
-
-                        Console.WriteLine($"[Game1] Volume changed to {(int)(newVolume * 100)}% (Alt+Scroll)");
-                    }
-                }
-                _previousMouseScrollValue = mouseState.ScrollWheelValue;
+                // Control rápido global de volumen (Alt+Rueda, Alt+Arriba/Abajo, Alt+M o pestaña/dock con cursor)
+                bool allowVolumeEdgeTab = !_noticeCapturedMouse &&
+                    (_stateManager?.CurrentScreen is not ManiaGameplayScreen activeGameplay || activeGameplay.ShowsMenuCursor || SettingsOwnInput);
+                var (volCapturedPointer, volCapturedScroll) = _volumeOverlay.Update(
+                    gameTime.ElapsedGameTime.TotalSeconds,
+                    pointer,
+                    keyboardState,
+                    WindowWidth,
+                    WindowHeight,
+                    IsActive && !_noticeCapturedMouse,
+                    allowVolumeEdgeTab,
+                    () => _saveDisplayDelay = 0.35);
+                _volumeCapturedMouse = volCapturedPointer;
+                if ((volCapturedPointer || volCapturedScroll) && !_noticeCapturedMouse)
+                    _noticeScrollOffset += pointerScrollDelta;
 
                 // Toggle Fullscreen with Alt+Enter
                 if (IsActive && (keyboardState.IsKeyDown(Keys.LeftAlt) || keyboardState.IsKeyDown(Keys.RightAlt)) &&
@@ -727,12 +726,6 @@ namespace Nullscent
                 }
 
                 _previousKeyboardState = keyboardState;
-                
-                // Actualizar temporizador de overlay de volumen
-                if (_volumeOverlayTimer > 0)
-                {
-                    _volumeOverlayTimer = Math.Max(0.0, _volumeOverlayTimer - gameTime.ElapsedGameTime.TotalSeconds);
-                }
 
                 // Actualizar transición de fundido
                 if (_transitionAlpha > 0)
@@ -857,42 +850,12 @@ namespace Nullscent
                         WindowWidth, WindowHeight, GetUiMouseState().Position, allowHover);
                 }
 
-                // Dibujar volumen si está activo el overlay
-                if (_volumeOverlayTimer > 0 && _fontRenderer != null && _spriteBatch != null)
+                // Dibujar control rápido global de volumen (consola de 3 canales)
+                if (_fontRenderer != null && _spriteBatch != null)
                 {
-                    float alpha = Math.Min(1.0f, (float)(_volumeOverlayTimer * 2.0));
-                    
-                    int width = 240;
-                    int height = 45;
-                    int x = WindowWidth - width - 20;
-                    int y = 20;
-                    
-                    _spriteBatch.Begin();
-                    
-                    var bgRect = new Rectangle(x, y, width, height);
-                    _fontRenderer.DrawBox(bgRect, new Color(20, 20, 25, 200) * alpha);
-                    _fontRenderer.DrawBoxBorder(bgRect, UiPalette.Current.Accent * alpha, 2);
-                    
-                    _fontRenderer.SetFontSize(14);
-                    string volText = $"VOL: {(int)(_settings.MasterVolume * 100)}%";
-                    _fontRenderer.DrawText(volText, new Vector2(x + 12, y + 14), Color.White * alpha);
-                    
-                    int barX = x + 90;
-                    int barY = y + 18;
-                    int barW = 130;
-                    int barH = 8;
-                    
-                    var barBgRect = new Rectangle(barX, barY, barW, barH);
-                    _fontRenderer.DrawBox(barBgRect, new Color(50, 50, 60, 255) * alpha);
-                    
-                    int fillW = (int)(_settings.MasterVolume * barW);
-                    if (fillW > 0)
-                    {
-                        var barFillRect = new Rectangle(barX, barY, fillW, barH);
-                        _fontRenderer.DrawBox(barFillRect, UiPalette.Current.Accent * alpha);
-                    }
-                    
-                    _spriteBatch.End();
+                    bool allowVolumeEdgeTab = _stateManager?.CurrentScreen is not ManiaGameplayScreen gameplayForVol
+                        || gameplayForVol.ShowsMenuCursor || SettingsOwnInput;
+                    _volumeOverlay.Draw(Ui, _spriteBatch, WindowWidth, WindowHeight, GetPointerState().Position, allowVolumeEdgeTab);
                 }
 
                 if (_spriteBatch != null && _fontRenderer != null)

@@ -70,6 +70,35 @@ namespace Nullscent.Core
                   Audio.AudioVolumeCurve.ToHitsoundAmplitude(0f) == 0f &&
                   Audio.AudioVolumeCurve.ToHitsoundAmplitude(0.80f) < Audio.AudioVolumeCurve.ToAmplitude(0.80f),
                 "AudioVolumeCurve hitsound headroom stays below music amplitude at equal slider level");
+            var volHud = new VolumeControlOverlay();
+            Check(MathF.Abs(VolumeControlOverlay.StepVolume(0.30f, +1) - 0.35f) < 0.001f &&
+                  MathF.Abs(VolumeControlOverlay.StepVolume(0.30f, -1, fine: true) - 0.29f) < 0.001f &&
+                  VolumeControlOverlay.StepVolume(0.02f, -1) == 0f &&
+                  VolumeControlOverlay.StepVolume(0.98f, +1) == 1f,
+                "VolumeControlOverlay steps clamp cleanly in normal and fine modes");
+            Check(volHud.ToggleMuteValue(VolumeControlOverlay.ChannelMusic, 0.72f) == 0f &&
+                  MathF.Abs(volHud.ToggleMuteValue(VolumeControlOverlay.ChannelMusic, 0f) - 0.72f) < 0.001f,
+                "VolumeControlOverlay mute toggles to zero and restores prior level");
+            foreach (var (w, h) in new[] { (800, 600), (1280, 720), (1920, 1080) })
+            {
+                var dock = VolumeControlOverlay.GetDockBounds(w, h, 1f);
+                Check(dock.Right <= w && dock.Top >= 48 && dock.Bottom <= h - 96,
+                    $"VolumeControlOverlay stays clear of bottom-right FPS/toasts at {w}x{h}");
+                int prevRight = dock.X;
+                for (int c = 0; c < VolumeControlOverlay.ChannelCount; c++)
+                {
+                    var ch = VolumeControlOverlay.GetChannelBounds(dock, c);
+                    var tr = VolumeControlOverlay.GetTrackBounds(ch);
+                    var mt = VolumeControlOverlay.GetMuteButtonBounds(ch);
+                    Check(ch.Left >= prevRight && ch.Right <= dock.Right && tr.Bottom < mt.Top,
+                        $"VolumeControlOverlay channel {c} geometry is non-overlapping at {w}x{h}");
+                    prevRight = ch.Right;
+                }
+                var sampleTrack = VolumeControlOverlay.GetTrackBounds(VolumeControlOverlay.GetChannelBounds(dock, 0));
+                Check(VolumeControlOverlay.FractionFromTrackY(sampleTrack, sampleTrack.Top) == 1f &&
+                      VolumeControlOverlay.FractionFromTrackY(sampleTrack, sampleTrack.Bottom) == 0f,
+                    $"VolumeControlOverlay vertical track fraction maps top=1 and bottom=0 at {w}x{h}");
+            }
             Check(Game1.MapClientToViewport(new Point(960, 540), new Point(1920, 1080), new Point(1280, 720)) ==
                 new Point(640, 360), "fullscreen scaled pointer");
             Check(Game1.MapClientToViewport(new Point(-1, 0), new Point(1920, 1080), new Point(1280, 720)).X == -1,

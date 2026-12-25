@@ -151,6 +151,16 @@ namespace Nullscent.UI
         private readonly List<CarouselItem> _carouselItems = new();
 
         private readonly HashSet<string> _collapsedGroups = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Stack<string> _randomHistory = new();
+        private readonly Random _random = new();
+
+        internal static int PickRandomSetIndex(int count, int currentIndex, Random rng)
+        {
+            if (count <= 0) return -1;
+            if (count == 1) return 0;
+            int next = rng.Next(count - 1);
+            return next >= currentIndex ? next + 1 : next;
+        }
 
         internal static (int Order, string Key, string Label) ResolveGroup(BeatmapSet set, GroupMode mode, double rate)
         {
@@ -563,15 +573,56 @@ namespace Nullscent.UI
             if (IsKeyPressed(currentKeyboardState, Keys.F5))
                 _game.RefreshBeatmaps(this);
 
-            // Tecla F2 para ciclo de ordenamiento
-            if (IsKeyPressed(currentKeyboardState, Keys.F2))
+            // Tecla F2: seleccionar mapa aleatorio (Shift+F2 vuelve al anterior, estilo osu!)
+            if (IsKeyPressed(currentKeyboardState, Keys.F2) && _songList != null && _songList.FilteredBeatmapSets.Count > 0)
+            {
+                bool shift = currentKeyboardState.IsKeyDown(Keys.LeftShift) || currentKeyboardState.IsKeyDown(Keys.RightShift);
+                if (shift)
+                {
+                    while (_randomHistory.Count > 0)
+                    {
+                        string prevPath = _randomHistory.Pop();
+                        if (_songList.TrySelectDifficultyByPath(prevPath))
+                        {
+                            RebuildCarouselItems();
+                            ScrollToSelected();
+                            SaveSessionState();
+                            break;
+                        }
+                    }
+                }
+                else
+                {
+                    if (_songList.SelectedDifficulty?.FilePath is { Length: > 0 } curPath)
+                        _randomHistory.Push(curPath);
+                    int nextIdx = PickRandomSetIndex(_songList.FilteredBeatmapSets.Count, _songList.SelectedSetIndex, _random);
+                    if (nextIdx >= 0)
+                    {
+                        _songList.SelectedSetIndex = nextIdx;
+                        var nextSet = _songList.SelectedBeatmapSet;
+                        _songList.SelectedDifficultyIndex = nextSet != null && nextSet.Difficulties.Count > 1
+                            ? _random.Next(nextSet.Difficulties.Count) : 0;
+                        if (_currentGroupMode != GroupMode.None && nextSet != null)
+                        {
+                            var (_, gKey, _) = ResolveGroup(nextSet, _currentGroupMode, _starRate);
+                            _collapsedGroups.Remove(gKey);
+                        }
+                        RebuildCarouselItems();
+                        ScrollToSelected();
+                        SaveSessionState();
+                    }
+                }
+            }
+
+            // Tecla F3 para ciclo de ordenamiento
+            if (IsKeyPressed(currentKeyboardState, Keys.F3))
             {
                 _currentSortMode = (SortMode)(((int)_currentSortMode + 1) % Enum.GetValues(typeof(SortMode)).Length);
                 ApplySorting();
             }
 
-            // Tecla F3 para ciclo de agrupación
-            if (IsKeyPressed(currentKeyboardState, Keys.F3))
+            // Tecla F4 para ciclo de agrupación
+            if (IsKeyPressed(currentKeyboardState, Keys.F4))
             {
                 _currentGroupMode = (GroupMode)(((int)_currentGroupMode + 1) % Enum.GetValues(typeof(GroupMode)).Length);
                 _collapsedGroups.Clear();
@@ -579,6 +630,7 @@ namespace Nullscent.UI
                 ScrollToSelected();
                 SaveSessionState();
             }
+
             // F6 / F7: ajustar rate de práctica (-0.05x / +0.05x en [0.50x, 2.00x]); Shift+F6 reinicia a 1.00x
             if (IsKeyPressed(currentKeyboardState, Keys.F6))
             {
@@ -588,14 +640,6 @@ namespace Nullscent.UI
             else if (IsKeyPressed(currentKeyboardState, Keys.F7))
             {
                 SetCustomRate(_starRate + 0.05);
-            }
-
-            // F4: marcar/desmarcar favorito; Shift+F4: añadir/quitar de lista de práctica
-            if (IsKeyPressed(currentKeyboardState, Keys.F4) && _songList?.SelectedDifficulty is { } f4Diff)
-            {
-                bool shift = currentKeyboardState.IsKeyDown(Keys.LeftShift) || currentKeyboardState.IsKeyDown(Keys.RightShift);
-                if (shift) TogglePracticeList(f4Diff);
-                else ToggleFavorite(f4Diff);
             }
 
             int mouseScrollDelta = currentMouseState.ScrollWheelValue - _prevMouseState.ScrollWheelValue;
@@ -1725,22 +1769,26 @@ namespace Nullscent.UI
 
                 y += 24;
 
-                // Botones rápidos de Favorito (F4) y Lista de práctica (Shift+F4)
+                // Botones pulsables de Favorito y Lista de práctica (tamaño destacado)
                 int panelBottom = panelY + panelHeight - 10;
                 var mousePos = _game.GetUiMouseState().Position;
                 bool isFav = PracticeCollectionsStore.Instance.IsFavorite(selectedDiff);
                 bool inPractice = PracticeCollectionsStore.Instance.IsInList(PracticeCollectionsStore.DefaultPracticeList, selectedDiff);
-                int actionBtnW = Math.Clamp((innerWidth - 10) / 2, 95, 170);
-                int actionBtnH = 26;
+                int actionBtnW = Math.Max(110, (innerWidth - 12) / 2);
+                int actionBtnH = 34;
                 if (y + actionBtnH <= panelBottom)
                 {
                     _favButtonBounds = new Rectangle(x, y, actionBtnW, actionBtnH);
-                    _practiceListButtonBounds = new Rectangle(x + actionBtnW + 10, y, actionBtnW, actionBtnH);
-                    UiButton.Draw(ui, _favButtonBounds, isFav ? "★ Favorito (F4)" : "☆ Favorito (F4)",
-                        active: isFav, hovered: _favButtonBounds.Contains(mousePos), role: UiType.Label);
-                    UiButton.Draw(ui, _practiceListButtonBounds, inPractice ? "✓ En Práctica" : "+ Práctica",
-                        active: inPractice, hovered: _practiceListButtonBounds.Contains(mousePos), role: UiType.Label);
-                    y += actionBtnH + 10;
+                    _practiceListButtonBounds = new Rectangle(x + actionBtnW + 12, y, actionBtnW, actionBtnH);
+                    bool favHovered = _favButtonBounds.Contains(mousePos);
+                    bool pracHovered = _practiceListButtonBounds.Contains(mousePos);
+                    UiButton.Draw(ui, _favButtonBounds, isFav ? "★ Favorito" : "☆ Favorito",
+                        active: isFav, hovered: favHovered, role: UiType.Section);
+                    ui.Font.DrawBoxBorder(_favButtonBounds, isFav || favHovered ? palette.Accent : palette.Outline, isFav || favHovered ? 2 : 1);
+                    UiButton.Draw(ui, _practiceListButtonBounds, inPractice ? "✓ En Práctica" : "+ Lista Práctica",
+                        active: inPractice, hovered: pracHovered, role: UiType.Section);
+                    ui.Font.DrawBoxBorder(_practiceListButtonBounds, inPractice || pracHovered ? palette.Accent : palette.Outline, inPractice || pracHovered ? 2 : 1);
+                    y += actionBtnH + 12;
                 }
                 else
                 {
@@ -1854,8 +1902,8 @@ namespace Nullscent.UI
             var sortKey = (_currentSortMode, _currentGroupMode);
             if (!_sortGroupLabels.TryGetValue(sortKey, out var sortText))
                 _sortGroupLabels[sortKey] = sortText = _currentGroupMode == GroupMode.None
-                    ? $"F2:{_currentSortMode} · F3:Grupo"
-                    : $"F2:{_currentSortMode} · F3:{_currentGroupMode}";
+                    ? $"F3:{_currentSortMode} · F4:Grupo"
+                    : $"F3:{_currentSortMode} · F4:{_currentGroupMode}";
             string sortLabel = ui.Font.FitText(sortText, Math.Max(40, searchX - sortX - 8));
             ui.Font.DrawText(sortLabel, sortX, 20 + offsetY, palette.AccentText);
             string searchPrefix = "Search: ";
@@ -1873,7 +1921,7 @@ namespace Nullscent.UI
             ui.Font.DrawBox(footerRect, palette.Bar);
 
             ui.Use(ui.Scale.Compact ? UiType.Caption : UiType.Hint);
-            string controls = ui.Font.FitText("← / → Songs   ↑ / ↓ Browse   Enter Select / Play   Esc Back", Math.Max(120, screenWidth - 24));
+            string controls = ui.Font.FitText("← / → Songs   ↑ / ↓ Browse   F2 Random   F3 Sort   F4 Group   Enter Play   Esc Back", Math.Max(120, screenWidth - 24));
             ui.Font.DrawTextCentered(controls, screenWidth / 2, footerY + 12, palette.Secondary);
         }
 

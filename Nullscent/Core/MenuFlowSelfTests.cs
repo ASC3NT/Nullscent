@@ -235,6 +235,27 @@ namespace Nullscent.Core
             Directory.CreateDirectory(skinsDir);
             try
             {
+                var catalog = new Nullscent.Skin.SkinCatalog(skinsDir, skinsDir);
+                string stored = Directory.CreateDirectory(Path.Combine(skinsDir, "Stored")).FullName;
+                Directory.CreateDirectory(Path.Combine(skinsDir, "Other"));
+                Check(catalog.ResolveStored(root) == null && catalog.ResolveStored("builtin:Stored") == null,
+                    "stored skin must belong to a configured root and builtins need a native manifest");
+                Check(catalog.ResolveStored(stored)?.Directory == stored && catalog.Entries.Count == 1,
+                    "startup resolves only the stored skin");
+                int changes = 0;
+                catalog.CatalogChanged += () => changes++;
+                var snapshot = catalog.ScanAsync(default).GetAwaiter().GetResult();
+                Check(changes == 0 && catalog.Entries.Count == 1, "worker leaves the live selector untouched");
+                catalog.Publish(snapshot);
+                Check(changes == 1 && catalog.Entries.Count == 2, "publish once on owner thread");
+                catalog.SetExternalRoot(root);
+                catalog.Publish(snapshot);
+                Check(changes == 1, "discard stale skin roots");
+                var canceled = catalog.ScanAsync(new System.Threading.CancellationToken(true));
+                try { canceled.GetAwaiter().GetResult(); }
+                catch (OperationCanceledException) { }
+                Check(canceled.IsCanceled && changes == 1, "cancel discovery before gameplay");
+
                 var fresh = new GameSettings();
                 Check(string.Equals(fresh.ResolveSkinPaths(root).Root.TrimEnd(Path.DirectorySeparatorChar), skinsDir, StringComparison.OrdinalIgnoreCase),
                     "fresh settings use Skins instead of creating duplicate Skin folder");

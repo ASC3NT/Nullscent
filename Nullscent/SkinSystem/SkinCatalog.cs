@@ -3,6 +3,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace Nullscent.Skin
 {
@@ -76,43 +78,77 @@ namespace Nullscent.Skin
             ExternalRoot = path;
         }
 
-        internal async System.Threading.Tasks.Task RefreshAsync()
+        // Only accept a direct child of an enabled root, just like catalog discovery.
+        internal SkinValidation? ResolveStored(string selected)
         {
-            string? external = ExternalRoot;
-            var mode = CompatibilityMode;
-            var snapshot = await System.Threading.Tasks.Task.Run(() =>
+            bool native = selected.StartsWith("builtin:", StringComparison.OrdinalIgnoreCase);
+            if (native && BuiltInRoot == null) return null;
+            string path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(native
+                ? Path.Combine(BuiltInRoot!, selected["builtin:".Length..]) : selected));
+            bool Under(string? root) => root != null && string.Equals(Path.GetDirectoryName(path),
+                Path.TrimEndingDirectorySeparator(root), StringComparison.OrdinalIgnoreCase);
+            if (!(native ? Under(BuiltInRoot) : Under(Root) || Under(ExternalRoot) || Under(BuiltInRoot))
+                || Path.GetFileName(path).StartsWith(".import-", StringComparison.OrdinalIgnoreCase)
+                || !Directory.Exists(path) || File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint))
+                return null;
+            var result = Validate(path);
+            if (!result.IsNative && (native || (!Under(Root) && !Under(ExternalRoot)))) return null;
+            entries.Add(result);
+            return result;
+        }
+
+        internal Task<SkinCatalog> ScanAsync(CancellationToken token)
+        {
+            var snapshot = new SkinCatalog(Root, BuiltInRoot, CompatibilityMode) { ExternalRoot = ExternalRoot };
+            return Task.Run(() =>
             {
-                var catalog = new SkinCatalog(Root, BuiltInRoot, mode) { ExternalRoot = external };
-                catalog.Refresh();
-                return catalog.entries;
-            });
-            if (ExternalRoot != external || CompatibilityMode != mode) return;
+                snapshot.Scan(token);
+                return snapshot;
+            }, token);
+        }
+
+        // Publish on the game thread. A worker must never mutate the live settings selector.
+        internal void Publish(SkinCatalog snapshot)
+        {
+            if (ExternalRoot != snapshot.ExternalRoot || CompatibilityMode != snapshot.CompatibilityMode) return;
             entries.Clear();
-            entries.AddRange(snapshot);
+            entries.AddRange(snapshot.entries);
             CatalogChanged?.Invoke();
         }
 
         public void Refresh()
         {
-            entries.Clear();
-            try
-            {
-                AddDirectories(Root, requireNativeManifest: false);
-                if (ExternalRoot != null) AddDirectories(ExternalRoot, requireNativeManifest: false);
-                if (BuiltInRoot != null)
-                    AddDirectories(BuiltInRoot, requireNativeManifest: true);
-            }
-            catch (Exception ex) { Console.WriteLine($"[SkinCatalog] No se pudo leer la biblioteca: {ex.Message}"); }
+            Scan(default);
             CatalogChanged?.Invoke();
         }
 
-        private void AddDirectories(string root, bool requireNativeManifest)
+        private void Scan(CancellationToken token)
         {
-            if (!System.IO.Directory.Exists(root)) return;
-            foreach (string path in System.IO.Directory.GetDirectories(root, "*", new EnumerationOptions { IgnoreInaccessible = true, AttributesToSkip = FileAttributes.ReparsePoint })
-                         .Where(p => !Path.GetFileName(p).StartsWith(".import-", StringComparison.OrdinalIgnoreCase))
-                         .OrderBy(p => p, StringComparer.OrdinalIgnoreCase))
+            entries.Clear();
+            AddDirectories(Root, false, token);
+            if (ExternalRoot != null) AddDirectories(ExternalRoot, false, token);
+            if (BuiltInRoot != null) AddDirectories(BuiltInRoot, true, token);
+        }
+
+        private void AddDirectories(string root, bool requireNativeManifest, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            if (!Directory.Exists(root)) return;
+            string[] paths;
+            try
             {
+                paths = Directory.GetDirectories(root, "*", new EnumerationOptions
+                    { IgnoreInaccessible = true, AttributesToSkip = FileAttributes.ReparsePoint });
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                Console.WriteLine($"[SkinCatalog] No se pudo leer la biblioteca: {ex.Message}");
+                return;
+            }
+            foreach (string path in paths.OrderBy(p => p, StringComparer.OrdinalIgnoreCase))
+            {
+                token.ThrowIfCancellationRequested();
+                if (Path.GetFileName(path).StartsWith(".import-", StringComparison.OrdinalIgnoreCase)) continue;
                 if (requireNativeManifest && !File.Exists(Path.Combine(path, NativeSkinAdapter.ManifestFileName))) continue;
                 string fullPath = Path.GetFullPath(path);
                 if (!entries.Any(e => string.Equals(e.Directory, fullPath, StringComparison.OrdinalIgnoreCase)))

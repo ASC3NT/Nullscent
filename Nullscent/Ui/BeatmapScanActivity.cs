@@ -12,7 +12,8 @@ internal sealed class BeatmapScanActivity
 {
     private readonly object _gate = new();
     private bool _paused;
-    private bool _running;
+    private volatile bool _running;
+    internal bool IsWorking => _running;
     private TaskCompletionSource<bool>? _drained;
     public string? PriorityPath;
 
@@ -31,13 +32,30 @@ internal sealed class BeatmapScanActivity
     {
         lock (_gate)
         {
-            while (_paused)
+            WaitLocked(cancellation, requireIdle: false);
+        }
+    }
+
+    // Caller owns _gate. Wake only for a state change, including invalidation
+    // while paused. Unregister must not block on a callback waiting for this lock.
+    private void WaitLocked(CancellationToken cancellation, bool requireIdle)
+    {
+        cancellation.ThrowIfCancellationRequested();
+        if (!_paused && (!requireIdle || !_running)) return;
+        var registration = cancellation.UnsafeRegister(static gate =>
+        {
+            lock (gate!) Monitor.PulseAll(gate!);
+        }, _gate);
+        try
+        {
+            while (_paused || (requireIdle && _running))
             {
                 cancellation.ThrowIfCancellationRequested();
-                Monitor.Wait(_gate, 50);
+                Monitor.Wait(_gate);
             }
             cancellation.ThrowIfCancellationRequested();
         }
+        finally { registration.Unregister(); }
     }
 
     public void Resume()
@@ -53,12 +71,7 @@ internal sealed class BeatmapScanActivity
     {
         lock (_gate)
         {
-            while (_paused || _running)
-            {
-                cancellation.ThrowIfCancellationRequested();
-                Monitor.Wait(_gate, 50);
-            }
-            cancellation.ThrowIfCancellationRequested();
+            WaitLocked(cancellation, requireIdle: true);
             _running = true;
         }
         try { action(); }

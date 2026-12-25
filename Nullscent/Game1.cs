@@ -937,7 +937,7 @@ namespace Nullscent
             // Skip the first interval after changing screens or regaining focus.
             if (menu != null && menu == _previousMenu && _performanceMonitor.SampleCount > 0)
                 menu.Add(_performanceMonitor.GetChronologicalSample(_performanceMonitor.SampleCount - 1),
-                    _libraryIndex.IsRunning || _skinCatalogRefresh != null || _fileDropManager?.IsBusy == true, _frameLimit);
+                    _libraryIndex.IsWorking || _skinCatalogRefresh is { IsCompleted: false } || _fileDropManager?.IsBusy == true, _frameLimit);
             _previousMenu = menu;
         }
 

@@ -389,11 +389,23 @@ internal static class LibrarySelfTests
         var inFlight = Task.Run(() => activity.Run(() => { entered.Set(); release.Wait(); }, default));
         Check(entered.Wait(TimeSpan.FromSeconds(5)), "in-flight scan unit started");
         var drained = activity.Pause();
-        bool mustWait = !drained.IsCompleted;
+        bool mustWait = !drained.IsCompleted && activity.IsWorking;
         release.Set();
         drained.GetAwaiter().GetResult();
         inFlight.GetAwaiter().GetResult();
-        Check(mustWait, "pause waits for only the in-flight unit");
+        Check(mustWait && !activity.IsWorking, "pause waits for only the in-flight unit");
+        using var cancel = new CancellationTokenSource();
+        using var waiting = new ManualResetEventSlim();
+        var blocked = Task.Run(() =>
+        {
+            waiting.Set();
+            activity.WaitUntilReady(cancel.Token);
+        }, cancel.Token);
+        Check(waiting.Wait(TimeSpan.FromSeconds(5)), "paused scan started");
+        cancel.Cancel();
+        try { blocked.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult(); }
+        catch (OperationCanceledException) { }
+        Check(blocked.IsCanceled, "cancel paused scan without resume");
         activity.Resume();
     }
 

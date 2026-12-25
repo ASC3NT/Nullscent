@@ -27,6 +27,7 @@ internal sealed class BeatmapLibraryIndex
 
     public BeatmapScanProgress Progress => Volatile.Read(ref _progress);
     public List<BeatmapSet>? Snapshot => Volatile.Read(ref _snapshot);
+    internal bool IsWorking => _activity.IsWorking;
     public bool IsRunning => _scan is { IsCompleted: false };
     public bool HasCompleteSnapshot => _scan is { IsCompletedSuccessfully: true };
 

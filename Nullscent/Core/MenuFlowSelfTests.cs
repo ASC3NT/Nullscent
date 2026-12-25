@@ -42,19 +42,43 @@ namespace Nullscent.Core
             }
             foreach (int height in new[] { 600, 720, 768, 1080 })
             {
+                var sidebar = Screens.SettingsOverlay.SidebarBounds(0, height);
+                var search = Screens.SettingsOverlay.SearchBounds(0);
+                Check(sidebar.Right <= search.Left && search.Bottom < UiMetrics.FirstRow,
+                    $"settings sidebar and search bar stay clear of rows at height {height}");
                 for (int tabCount = 6; tabCount <= 7; tabCount++)
                 {
-                    int right = 20;
+                    int prevBottom = 0;
                     for (int i = 0; i < tabCount; i++)
                     {
-                        var tab = Screens.SettingsOverlay.SectionBounds(0, height, i, tabCount);
-                        Check(tab.Left >= right && tab.Right <= 500 && tab.Bottom <= height &&
-                            tab.Top > 110 + Screens.SettingsOverlay.VisibleRows(height) * 44,
-                            $"settings section navigation stays clear of controls ({tabCount} tabs)");
-                        right = tab.Right;
+                        var icon = Screens.SettingsOverlay.SectionBounds(0, height, i, tabCount);
+                        Check(icon.Left >= sidebar.Left && icon.Right <= sidebar.Right &&
+                            icon.Top >= prevBottom && icon.Bottom <= height - 12 &&
+                            icon.Right < search.Left,
+                            $"settings vertical icon rail stays clear of controls ({tabCount} icons, h={height})");
+                        prevBottom = icon.Bottom;
                     }
                 }
             }
+            var sampleSettings = new List<Screens.OverlaySettingItem>
+            {
+                Screens.OverlaySettingItem.CreateHeader("AUDIO"),
+                Screens.OverlaySettingItem.CreateToggle("Volumen de la música", () => true, () => {}),
+                Screens.OverlaySettingItem.CreateToggle("Volumen de los hitsounds", () => true, () => {}),
+                Screens.OverlaySettingItem.CreateHeader("PANTALLA"),
+                Screens.OverlaySettingItem.CreateToggle("Resolución", () => true, () => {}),
+                Screens.OverlaySettingItem.CreateToggle("Mostrar FPS", () => true, () => {})
+            };
+            Check(Screens.SettingsOverlay.FilterItemIndices(sampleSettings, "").Count == sampleSettings.Count,
+                "empty settings search returns all items");
+            Check(Screens.SettingsOverlay.FilterItemIndices(sampleSettings, "musica").SequenceEqual(new[] { 0, 1 }),
+                "settings search matches accent-insensitively and preserves section header");
+            Check(Screens.SettingsOverlay.FilterItemIndices(sampleSettings, "pantalla").SequenceEqual(new[] { 3, 4, 5 }),
+                "settings search matches by section title");
+            Check(Screens.SettingsOverlay.FilterItemIndices(sampleSettings, "fps pantalla").SequenceEqual(new[] { 3, 5 }),
+                "settings search supports multi-token section + item queries");
+            Check(Screens.SettingsOverlay.FilterItemIndices(sampleSettings, "inexistente").Count == 0,
+                "settings search returns empty list on no match");
             Check(new GameSettings().MasterVolume == .30f, "fresh master volume");
             Check(Audio.AudioVolumeCurve.ToAmplitude(0f) == 0f &&
                   Audio.AudioVolumeCurve.ToAmplitude(-0.5f) == 0f &&

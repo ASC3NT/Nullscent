@@ -9,7 +9,9 @@ using Nullscent.UI;
 using Nullscent.Skin;
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
+using System.Text;
 
 namespace Nullscent.Screens
 {
@@ -33,15 +35,39 @@ namespace Nullscent.Screens
         private OverlaySettingItem? _themeActionsSelector;
         private List<(string Name, string? Path)> _skins = new();
         private readonly List<int> _sections = new();
+        private readonly List<int> _visibleIndices = new();
         private int _jumpedSection = -1;
+        private string _searchQuery = string.Empty;
+        private double _caretTimer;
+        private bool _textInputSubscribed;
         private static int RowHeight => UiTheme.Current.Metrics.SettingsRow;
         private const int FirstRow = UiMetrics.FirstRow;
-        internal static int VisibleRows(int height) => UiLayout.VisibleRows(height, RowHeight);
+        internal const int SidebarWidth = 52;
+        internal const int ContentLeftPadding = SidebarWidth + 16;
+        internal static int VisibleRows(int height) => Math.Max(1, (height - FirstRow - 18) / RowHeight);
+
+        internal static Rectangle SidebarBounds(int left, int height) =>
+            new(left, 0, SidebarWidth, height);
+
+        internal static Rectangle SearchBounds(int left) =>
+            new(left + ContentLeftPadding, 62, (int)PANEL_WIDTH - ContentLeftPadding - 16, 30);
+
+        internal static Rectangle SearchClearBounds(Rectangle searchRect) =>
+            new(searchRect.Right - 26, searchRect.Y + 3, 22, searchRect.Height - 6);
 
         internal static Rectangle SectionBounds(int left, int height, int index, int count)
         {
-            const int width = (int)PANEL_WIDTH - 40;
-            return UiLayout.Cell(new Rectangle(left + 20, height - 48, width, 32), index, count, 3);
+            if (count <= 0) return Rectangle.Empty;
+            const int topStart = 76;
+            const int bottomMargin = 16;
+            const int idealSize = 40;
+            const int idealGap = 8;
+            int available = Math.Max(count * 24, height - topStart - bottomMargin);
+            int step = Math.Min(idealSize + idealGap, available / count);
+            int size = Math.Clamp(step - 6, 22, idealSize);
+            int x = left + (SidebarWidth - size) / 2;
+            int y = topStart + index * step;
+            return new Rectangle(x, y, size, size);
         }
         private int _scrollOffset = 0;
 
@@ -127,10 +153,132 @@ namespace Nullscent.Screens
             _sections.Clear();
             for (int i = 0; i < _settingItems.Count; i++)
                 if (_settingItems[i].IsHeader) _sections.Add(i);
+            RebuildVisibleIndices();
+            if (!_textInputSubscribed)
+            {
+                _game.Window.TextInput += OnTextInput;
+                _textInputSubscribed = true;
+            }
             _bindingKeyCount = _inputManager.ActiveKeyCount;
             _previousKeyState = Keyboard.GetState();
             _prevMouseState = _game.GetUiMouseState();
             _hoverProgressArray = new float[_settingItems.Count];
+        }
+
+        private void OnTextInput(object? sender, TextInputEventArgs e)
+        {
+            if (!IsOpen || _showKeybinds || _isBindingKey || !_game.IsActive)
+                return;
+
+            var kb = Keyboard.GetState();
+            if (kb.IsKeyDown(Keys.LeftControl) || kb.IsKeyDown(Keys.RightControl) ||
+                kb.IsKeyDown(Keys.LeftAlt) || kb.IsKeyDown(Keys.RightAlt))
+                return;
+
+            if (e.Character == '\b')
+            {
+                if (_searchQuery.Length > 0)
+                {
+                    _searchQuery = _searchQuery[..^1];
+                    ApplySearchFilter();
+                }
+                return;
+            }
+
+            if (char.IsControl(e.Character) || _searchQuery.Length >= 48)
+                return;
+
+            _searchQuery += e.Character;
+            ApplySearchFilter();
+        }
+
+        private void ApplySearchFilter()
+        {
+            FinishDrag();
+            foreach (var item in _settingItems)
+                item.IsSelectorOpen = false;
+            _jumpedSection = -1;
+            _scrollOffset = 0;
+            RebuildVisibleIndices();
+        }
+
+        private void ClearSearch()
+        {
+            if (_searchQuery.Length == 0) return;
+            _searchQuery = string.Empty;
+            ApplySearchFilter();
+        }
+
+        private void RebuildVisibleIndices()
+        {
+            _visibleIndices.Clear();
+            _visibleIndices.AddRange(FilterItemIndices(_settingItems, _searchQuery));
+        }
+
+        internal static List<int> FilterItemIndices(IReadOnlyList<OverlaySettingItem> items, string query)
+        {
+            var result = new List<int>(items.Count);
+            string normalizedQuery = NormalizeSearchText(query);
+            if (string.IsNullOrEmpty(normalizedQuery))
+            {
+                for (int i = 0; i < items.Count; i++)
+                    result.Add(i);
+                return result;
+            }
+
+            string[] tokens = normalizedQuery.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            int currentHeaderIndex = -1;
+            string currentHeaderNorm = string.Empty;
+            bool headerAdded = false;
+
+            for (int i = 0; i < items.Count; i++)
+            {
+                var item = items[i];
+                if (item.IsHeader)
+                {
+                    currentHeaderIndex = i;
+                    currentHeaderNorm = NormalizeSearchText(item.Name + " " + (item.TabLabel ?? ""));
+                    headerAdded = false;
+                    continue;
+                }
+
+                string itemNorm = NormalizeSearchText(item.Name);
+                bool allMatch = true;
+                for (int t = 0; t < tokens.Length; t++)
+                {
+                    if (!itemNorm.Contains(tokens[t], StringComparison.Ordinal) &&
+                        !currentHeaderNorm.Contains(tokens[t], StringComparison.Ordinal))
+                    {
+                        allMatch = false;
+                        break;
+                    }
+                }
+
+                if (allMatch)
+                {
+                    if (currentHeaderIndex >= 0 && !headerAdded)
+                    {
+                        result.Add(currentHeaderIndex);
+                        headerAdded = true;
+                    }
+                    result.Add(i);
+                }
+            }
+
+            return result;
+        }
+
+        internal static string NormalizeSearchText(string value)
+        {
+            if (string.IsNullOrWhiteSpace(value)) return string.Empty;
+            string decomposed = value.Trim().Normalize(NormalizationForm.FormD);
+            var sb = new StringBuilder(decomposed.Length);
+            foreach (char ch in decomposed)
+            {
+                if (CharUnicodeInfo.GetUnicodeCategory(ch) != UnicodeCategory.NonSpacingMark)
+                    sb.Append(char.ToLowerInvariant(ch));
+            }
+            return sb.ToString().Normalize(NormalizationForm.FormC);
         }
 
         public void Toggle()
@@ -148,7 +296,7 @@ namespace Nullscent.Screens
             _prevMouseState = _game.GetUiMouseState();
         }
 
-        private Rectangle CloseBounds => new((int)_currentX + (int)PANEL_WIDTH - 85, 25, 60, 27);
+        private Rectangle CloseBounds => new((int)_currentX + (int)PANEL_WIDTH - 78, 18, 62, 26);
 
         private void Close()
         {
@@ -158,6 +306,8 @@ namespace Nullscent.Screens
             IsOpen = false;
             _showKeybinds = false;
             _isBindingKey = false;
+            _searchQuery = string.Empty;
+            RebuildVisibleIndices();
             _dismissalPending = true;
             foreach (var item in _settingItems)
                 item.IsSelectorOpen = false;
@@ -185,7 +335,8 @@ namespace Nullscent.Screens
         private Rectangle DropdownBounds(OverlaySettingItem item, int listX, int listWidth, int rowY)
         {
             bool wide = item == _skinSelector || item == _librarySelector || item == _themeActionsSelector;
-            var anchor = new Rectangle(wide ? listX : listX + listWidth - 225, rowY + 1, wide ? listWidth : 210, 22);
+            int selW = Math.Min(200, Math.Max(140, listWidth - 180));
+            var anchor = new Rectangle(wide ? listX : listX + listWidth - selW - 8, rowY + 1, wide ? listWidth : selW, 22);
             return UiDropdown.Bounds(anchor, _game.WindowHeight, item.SelectorOptions.Length);
         }
 
@@ -231,11 +382,26 @@ namespace Nullscent.Screens
             {
                 if (_showKeybinds)
                     _showKeybinds = false;
+                else if (_searchQuery.Length > 0)
+                    ClearSearch();
                 else
                     Close();
                 _previousKeyState = currentKeyState;
                 return;
             }
+
+            // Ctrl+Backspace limpia el buscador de una vez
+            if (!_isBindingKey && !_showKeybinds && _searchQuery.Length > 0 &&
+                (currentKeyState.IsKeyDown(Keys.LeftControl) || currentKeyState.IsKeyDown(Keys.RightControl)) &&
+                IsKeyPressed(currentKeyState, Keys.Back))
+            {
+                ClearSearch();
+                _previousKeyState = currentKeyState;
+                _prevMouseState = currentMouseState;
+                return;
+            }
+
+            _caretTimer += dt;
 
             // Manejar captura de tecla para Keybind
             if (_isBindingKey)
@@ -268,13 +434,14 @@ namespace Nullscent.Screens
             int ih = RowHeight;
             int maxVisibleItems = VisibleRows(_game.WindowHeight);
 
-            int lx = (int)_currentX + 20;
-            int lw = (int)PANEL_WIDTH - 40;
+            int lx = (int)_currentX + ContentLeftPadding;
+            int lw = (int)PANEL_WIDTH - ContentLeftPadding - 16;
 
-            _scrollOffset = Math.Clamp(_jumpedSection >= 0 ? _jumpedSection : _scrollOffset,
-                0, Math.Max(0, _settingItems.Count - maxVisibleItems));
+            int visibleCount = _visibleIndices.Count;
+            _scrollOffset = Math.Clamp(_jumpedSection >= 0 && _searchQuery.Length == 0 ? _jumpedSection : _scrollOffset,
+                0, Math.Max(0, visibleCount - maxVisibleItems));
 
-            // Si el mapper de keybinds está visible en pantalla (progreso > 0.5), el scroll y hover normal se desactiva
+            // Si el mapper de keybinds está visible en pantalla, el scroll y hover normal se desactiva
             if (!_showKeybinds)
             {
                 // Actualizar transiciones de hover normales
@@ -284,39 +451,51 @@ namespace Nullscent.Screens
                 }
 
                 float hoverBlend = UiTheme.Current.Motion.Blend(10, dt);
-                for (int i = 0; i < _settingItems.Count; i++)
+                for (int idx = 0; idx < _settingItems.Count; idx++)
                 {
-                    if (_settingItems[i].IsHeader) continue;
-
-                    bool active = _settingItems[i].IsSelectorOpen || i == _draggingIndex;
-                    int yPos = FirstRow + (i - _scrollOffset) * ih;
-                    var itemRect = new Rectangle(lx, yPos - 5, lw, ih - 6);
-
-                    if (itemRect.Contains(currentMouseState.X, currentMouseState.Y))
+                    if (_settingItems[idx].IsHeader) continue;
+                    bool active = _settingItems[idx].IsSelectorOpen || idx == _draggingIndex;
+                    if (!active)
                     {
-                        active = true;
+                        int visPos = _visibleIndices.IndexOf(idx);
+                        if (visPos >= _scrollOffset && visPos < _scrollOffset + maxVisibleItems)
+                        {
+                            int yPos = FirstRow + (visPos - _scrollOffset) * ih;
+                            var itemRect = new Rectangle(lx, yPos - 5, lw, ih - 6);
+                            if (itemRect.Contains(currentMouseState.X, currentMouseState.Y))
+                                active = true;
+                        }
                     }
 
                     float target = active ? 1.0f : 0.0f;
-                    _hoverProgressArray[i] = MathHelper.Lerp(_hoverProgressArray[i], target, hoverBlend);
+                    _hoverProgressArray[idx] = MathHelper.Lerp(_hoverProgressArray[idx], target, hoverBlend);
                 }
 
                 int wheelDelta = currentMouseState.ScrollWheelValue - _prevMouseState.ScrollWheelValue;
                 if (_draggingIndex < 0 && wheelDelta != 0)
                 {
                     int direction = -Math.Sign(wheelDelta);
-                    int selectorIndex = _settingItems.FindIndex(item => item.IsSelectorOpen);
-                    if (selectorIndex >= 0)
+                    int openVisPos = -1;
+                    for (int v = _scrollOffset; v < Math.Min(_scrollOffset + maxVisibleItems, visibleCount); v++)
                     {
-                        var selector = _settingItems[selectorIndex];
-                        var bounds = DropdownBounds(selector, lx, lw, FirstRow + (selectorIndex - _scrollOffset) * ih);
+                        if (_settingItems[_visibleIndices[v]].IsSelectorOpen)
+                        {
+                            openVisPos = v;
+                            break;
+                        }
+                    }
+
+                    if (openVisPos >= 0)
+                    {
+                        var selector = _settingItems[_visibleIndices[openVisPos]];
+                        var bounds = DropdownBounds(selector, lx, lw, FirstRow + (openVisPos - _scrollOffset) * ih);
                         _dropdownOffset = Math.Clamp(_dropdownOffset + direction, 0,
                             Math.Max(0, selector.SelectorOptions.Length - bounds.Height / OptionHeight));
                     }
                     else
                     {
                         _jumpedSection = -1;
-                        _scrollOffset = Math.Clamp(_scrollOffset + direction, 0, Math.Max(0, _settingItems.Count - maxVisibleItems));
+                        _scrollOffset = Math.Clamp(_scrollOffset + direction, 0, Math.Max(0, visibleCount - maxVisibleItems));
                     }
                 }
 
@@ -341,6 +520,22 @@ namespace Nullscent.Screens
             // Procesar Clics del mouse
             if (clicked)
             {
+                // Barra lateral vertical de íconos (disponible incluso desde Keybinds para saltar directo a cualquier sección)
+                for (int section = 0; section < _sections.Count; section++)
+                {
+                    if (!SectionBounds((int)_currentX, _game.WindowHeight, section, _sections.Count).Contains(currentMouseState.Position))
+                        continue;
+                    _showKeybinds = false;
+                    _isBindingKey = false;
+                    if (_searchQuery.Length > 0)
+                        ClearSearch();
+                    _jumpedSection = _sections[section];
+                    _scrollOffset = Math.Min(_jumpedSection, Math.Max(0, _visibleIndices.Count - maxVisibleItems));
+                    _previousKeyState = currentKeyState;
+                    _prevMouseState = currentMouseState;
+                    return;
+                }
+
                 if (_showKeybinds)
                 {
                     // === Clics en el Sub-Panel de Keybinds Mapper ===
@@ -394,23 +589,32 @@ namespace Nullscent.Screens
                 else
                 {
                     // === Clics en el Listado de Ajustes Estándar ===
-                    
+                    var searchRect = SearchBounds((int)_currentX);
+                    if (_searchQuery.Length > 0 && SearchClearBounds(searchRect).Contains(currentMouseState.Position))
+                    {
+                        ClearSearch();
+                        _previousKeyState = currentKeyState;
+                        _prevMouseState = currentMouseState;
+                        return;
+                    }
+
                     // 1. Comprobar si hay algún selector abierto
                     OverlaySettingItem? openSelector = null;
-                    int openSelectorIndex = -1;
-                    for (int i = 0; i < _settingItems.Count; i++)
+                    int openSelectorVisPos = -1;
+                    for (int v = 0; v < _visibleIndices.Count; v++)
                     {
-                        if (_settingItems[i].IsSelector && _settingItems[i].IsSelectorOpen)
+                        var candidate = _settingItems[_visibleIndices[v]];
+                        if (candidate.IsSelector && candidate.IsSelectorOpen)
                         {
-                            openSelector = _settingItems[i];
-                            openSelectorIndex = i;
+                            openSelector = candidate;
+                            openSelectorVisPos = v;
                             break;
                         }
                     }
 
                     if (openSelector != null)
                     {
-                        int yPos = FirstRow + (openSelectorIndex - _scrollOffset) * ih;
+                        int yPos = FirstRow + (openSelectorVisPos - _scrollOffset) * ih;
                         var dropdownRect = DropdownBounds(openSelector, lx, lw, yPos);
                         if (dropdownRect.Contains(currentMouseState.Position))
                         {
@@ -424,37 +628,28 @@ namespace Nullscent.Screens
                         return;
                     }
 
-                    // 2. Clics normales en items
-                    for (int section = 0; section < _sections.Count; section++)
-                    {
-                        if (!SectionBounds((int)_currentX, _game.WindowHeight, section, _sections.Count).Contains(currentMouseState.Position))
-                            continue;
-                        _jumpedSection = _sections[section];
-                        _scrollOffset = Math.Min(_jumpedSection, Math.Max(0, _settingItems.Count - maxVisibleItems));
-                        break;
-                    }
+                    // 2. Clics normales en items visibles
+                    int startVis = _scrollOffset;
+                    int endVis = Math.Min(_scrollOffset + maxVisibleItems, _visibleIndices.Count);
 
-                    int startIndex = _scrollOffset;
-                    int endIndex = Math.Min(_scrollOffset + maxVisibleItems, _settingItems.Count);
-
-                    for (int i = startIndex; i < endIndex; i++)
+                    for (int v = startVis; v < endVis; v++)
                     {
-                        var item = _settingItems[i];
+                        int itemIndex = _visibleIndices[v];
+                        var item = _settingItems[itemIndex];
                         if (item.IsHeader) continue;
 
-                        int yPos = FirstRow + (i - _scrollOffset) * ih;
+                        int yPos = FirstRow + (v - _scrollOffset) * ih;
                         var itemRect = new Rectangle(lx, yPos - 5, lw, ih - 6);
 
                         if (itemRect.Contains(currentMouseState.X, currentMouseState.Y))
                         {
-
                             if (item.IsSlider)
                             {
-                                var sliderRect = new Rectangle(lx + lw - 170, yPos + 6, 110, 16);
+                                var sliderRect = new Rectangle(lx + lw - 166, yPos + 6, 108, 16);
                                 item.SliderBounds = sliderRect;
                                 if (sliderRect.Contains(currentMouseState.Position))
                                 {
-                                    _draggingIndex = i;
+                                    _draggingIndex = itemIndex;
                                     ApplySlider(item, sliderRect, currentMouseState.X);
                                 }
                             }
@@ -497,11 +692,15 @@ namespace Nullscent.Screens
 
             spriteBatch.Begin(SpriteSortMode.Deferred, BlendState.NonPremultiplied);
 
-            // 1. Dibujar Contenedor del Panel
+            // 1. Dibujar Contenedor del Panel + Barra Lateral Vertical Izquierda
             var panelRect = new Rectangle((int)_currentX, 0, (int)PANEL_WIDTH, _game.WindowHeight);
             _fontRenderer.DrawBox(panelRect, Palette.Dialog); // Panel oscuro con alta opacidad
 
-            // Línea de borde derecho verde
+            var sidebarRect = SidebarBounds((int)_currentX, _game.WindowHeight);
+            _fontRenderer.DrawBox(sidebarRect, Palette.Panel);
+            _fontRenderer.DrawBox(new Rectangle(sidebarRect.Right - 1, 0, 1, _game.WindowHeight), Palette.Outline * 0.65f);
+
+            // Línea de borde derecho con color de acento del tema
             var borderRect = new Rectangle((int)(_currentX + PANEL_WIDTH - 2), 0, 2, _game.WindowHeight);
             _fontRenderer.DrawBox(borderRect, Palette.Accent);
 
@@ -515,28 +714,65 @@ namespace Nullscent.Screens
             int ih = RowHeight;
             int maxVisibleItems = VisibleRows(_game.WindowHeight);
 
-            int lx = (int)_currentX + 20;
-            int lw = (int)PANEL_WIDTH - 40;
+            int lx = (int)_currentX + ContentLeftPadding;
+            int lw = (int)PANEL_WIDTH - ContentLeftPadding - 16;
 
-            // Offsets de deslizamiento lateral entre los dos sub-paneles
-
-            // Título de Configuración (desliza con el panel estándar)
+            // Título de Configuración
             ui.Use(UiType.Page);
-            if (!_showKeybinds) _fontRenderer.DrawText("AJUSTES", new Vector2(lx + 10, 25), Palette.AccentText, 1.0f);
-            if (!_showKeybinds && _game.StableLibraryPath is { } libraryPath && _scrollOffset < 2)
+            if (!_showKeybinds) _fontRenderer.DrawText("AJUSTES", new Vector2(lx + 4, 18), Palette.AccentText, 1.0f);
+
+            // Barra de búsqueda en tiempo real (estilo osu!stable / osu!lazer)
+            if (!_showKeybinds)
             {
+                var searchRect = SearchBounds((int)_currentX);
+                bool hasSearch = _searchQuery.Length > 0;
+                bool searchHovered = searchRect.Contains(mouseState.Position);
+                _fontRenderer.DrawBox(searchRect, hasSearch ? Palette.Panel : Palette.Control);
+                _fontRenderer.DrawBoxBorder(searchRect, hasSearch || searchHovered ? Palette.Accent : Palette.Outline, 1);
+
+                DrawSearchIcon(new Rectangle(searchRect.X + 8, searchRect.Y + 7, 16, 16),
+                    hasSearch ? Palette.AccentText : Palette.Secondary);
+
                 ui.Use(UiType.Label);
-                _fontRenderer.DrawText(FitSelectorText(libraryPath, lw - 20), lx + 10, 65, Palette.Secondary);
+                int textLeft = searchRect.X + 30;
+                int textMaxW = searchRect.Width - (hasSearch ? 62 : 38);
+                if (hasSearch)
+                {
+                    bool caretOn = ((int)(_caretTimer * 2.0) & 1) == 0;
+                    string display = FitSelectorText(_searchQuery, textMaxW);
+                    _fontRenderer.DrawText(caretOn ? display + "|" : display, new Vector2(textLeft, searchRect.Y + 6), Palette.Text);
+
+                    var clearRect = SearchClearBounds(searchRect);
+                    bool clearHovered = clearRect.Contains(mouseState.Position);
+                    _fontRenderer.DrawBox(clearRect, clearHovered ? Palette.Hover : Palette.Control);
+                    _fontRenderer.DrawTextCentered("×", clearRect.Center.X, clearRect.Center.Y, clearHovered ? Palette.AccentText : Palette.Secondary);
+                }
+                else
+                {
+                    _fontRenderer.DrawText(FitSelectorText("Buscar ajuste… (escribe para filtrar)", textMaxW),
+                        new Vector2(textLeft, searchRect.Y + 6), Palette.Secondary * 0.8f);
+                }
             }
 
-            // --- 2. RENDERIZAR AJUSTES ESTÁNDAR ---
-            int startIndex = _scrollOffset;
-            int endIndex = Math.Min(_scrollOffset + maxVisibleItems, _settingItems.Count);
+            // --- 2. RENDERIZAR AJUSTES ESTÁNDAR (FILTRADOS O COMPLETOS) ---
+            int startVis = _scrollOffset;
+            int endVis = Math.Min(_scrollOffset + maxVisibleItems, _visibleIndices.Count);
 
-            for (int i = startIndex; !_showKeybinds && i < endIndex; i++)
+            if (!_showKeybinds && _visibleIndices.Count == 0 && _searchQuery.Length > 0)
             {
+                ui.Use(UiType.Body);
+                _fontRenderer.DrawTextCentered(FitSelectorText($"Sin ajustes para «{_searchQuery}»", lw - 20),
+                    lx + lw / 2, FirstRow + 56, Palette.Secondary);
+                ui.Use(UiType.Label);
+                _fontRenderer.DrawTextCentered("Pulsa Esc o × para limpiar la búsqueda",
+                    lx + lw / 2, FirstRow + 84, Palette.Secondary * 0.75f);
+            }
+
+            for (int v = startVis; !_showKeybinds && v < endVis; v++)
+            {
+                int i = _visibleIndices[v];
                 var item = _settingItems[i];
-                int yPos = FirstRow + (i - _scrollOffset) * ih;
+                int yPos = FirstRow + (v - _scrollOffset) * ih;
 
                 if (item.IsHeader)
                 {
@@ -561,25 +797,26 @@ namespace Nullscent.Screens
                 }
 
                 // Nombre
+                int selW = Math.Min(200, Math.Max(140, lw - 180));
                 ui.Use(UiType.Body);
                 Color textColor = Color.Lerp(Palette.Secondary, Palette.Text, progress);
-                _fontRenderer.DrawText(FitSelectorText(item.Name, item.IsSelector ? lw - 250 : item.IsSlider ? lw - 195 : lw - 165),
-                    new Vector2(lx + 12, yPos), textColor, 1.0f);
+                _fontRenderer.DrawText(FitSelectorText(item.Name, item.IsSelector ? lw - selW - 26 : item.IsSlider ? lw - 186 : lw - 156),
+                    new Vector2(lx + 10, yPos), textColor, 1.0f);
 
                 if (item.IsSlider)
                 {
-                    var sliderRect = new Rectangle(lx + lw - 170, yPos + 6, 110, 16);
+                    var sliderRect = new Rectangle(lx + lw - 166, yPos + 6, 108, 16);
                     item.SliderBounds = sliderRect;
                     UiSlider.Draw(ui, sliderRect, item.GetSliderValue(), item.MinSliderValue, item.MaxSliderValue, item.GetValue(), progress > 0.5f);
                 }
                 else if (item.IsToggle)
                 {
-                    var toggleRect = new Rectangle(lx + lw - 140, yPos + 1, 125, 22);
+                    var toggleRect = new Rectangle(lx + lw - 134, yPos + 1, 122, 22);
                     UiToggle.Draw(ui, toggleRect, item.GetValue(), item.ToggleEnabled());
                 }
                 else if (item.IsSelector)
                 {
-                    var selectorRect = new Rectangle(lx + lw - 225, yPos + 1, 210, 22);
+                    var selectorRect = new Rectangle(lx + lw - selW - 8, yPos + 1, selW, 22);
                     Color selectorColor = item.IsSelectorOpen ? Palette.Hover : Palette.Control;
                     _fontRenderer.DrawBox(selectorRect, selectorColor);
                     _fontRenderer.DrawBoxBorder(selectorRect, progress > 0.5f || item.IsSelectorOpen ? Palette.Accent : Palette.Text * 0.3f, 1);
@@ -602,31 +839,52 @@ namespace Nullscent.Screens
             }
 
             // Scrollbar indicador
-            if (_settingItems.Count > maxVisibleItems && !_showKeybinds)
+            if (_visibleIndices.Count > maxVisibleItems && !_showKeybinds)
             {
                 int track = maxVisibleItems * ih - 6;
                 var scrollbarRect = UiScrollbar.Thumb(new Rectangle(lx + lw + 6, FirstRow - 5, 3, track),
-                    maxVisibleItems, _settingItems.Count, _scrollOffset);
+                    maxVisibleItems, _visibleIndices.Count, _scrollOffset);
                 _fontRenderer.DrawBox(scrollbarRect, Palette.Accent);
             }
 
-            if (!_showKeybinds)
+            // Barra lateral vertical de íconos generados por código (estilo osu!stable)
+            int activeSection = -1;
+            if (!_showKeybinds && _searchQuery.Length == 0 && _visibleIndices.Count > 0)
             {
-                int active = _sections.Count - 1;
-                while (active > 0 && _sections[active] > startIndex) active--;
-                if (_jumpedSection >= startIndex && _jumpedSection < endIndex)
-                    active = _sections.IndexOf(_jumpedSection);
+                int firstItemIdx = _visibleIndices[Math.Clamp(startVis, 0, _visibleIndices.Count - 1)];
+                int lastItemIdx = _visibleIndices[Math.Clamp(endVis - 1, 0, _visibleIndices.Count - 1)];
+                activeSection = _sections.Count - 1;
+                while (activeSection > 0 && _sections[activeSection] > firstItemIdx) activeSection--;
+                if (_jumpedSection >= firstItemIdx && _jumpedSection <= lastItemIdx)
+                    activeSection = _sections.IndexOf(_jumpedSection);
+            }
 
-                ui.Use(UiType.Label);
-                for (int i = 0; i < _sections.Count; i++)
+            int hoveredSidebarSection = -1;
+            Rectangle hoveredSidebarRect = Rectangle.Empty;
+            for (int i = 0; i < _sections.Count; i++)
+            {
+                var btn = SectionBounds((int)_currentX, _game.WindowHeight, i, _sections.Count);
+                bool hovered = btn.Contains(mouseState.Position);
+                bool isActiveSection = i == activeSection;
+                if (hovered)
                 {
-                    var tab = SectionBounds((int)_currentX, _game.WindowHeight, i, _sections.Count);
-                    bool hovered = tab.Contains(mouseState.Position);
-                    var header = _settingItems[_sections[i]];
-                    string title = header.TabLabel ?? header.Name;
-                    float scale = Math.Min(1f, (tab.Width - 6) / Math.Max(1f, _fontRenderer.MeasureText(title).X));
-                    UiButton.Draw(ui, tab, title, i == active, hovered, scale: scale);
+                    hoveredSidebarSection = i;
+                    hoveredSidebarRect = btn;
                 }
+
+                if (isActiveSection)
+                {
+                    _fontRenderer.DrawBox(btn, Palette.Selected);
+                    _fontRenderer.DrawBox(new Rectangle((int)_currentX, btn.Y + 4, 3, btn.Height - 8), Palette.Accent);
+                }
+                else if (hovered)
+                {
+                    _fontRenderer.DrawBox(btn, Palette.Hover);
+                }
+
+                _fontRenderer.DrawBoxBorder(btn, isActiveSection ? Palette.Accent : (hovered ? Palette.Accent * 0.65f : Palette.Outline * 0.35f), 1);
+                Color iconColor = isActiveSection ? Palette.AccentText : (hovered ? Palette.Text : Palette.Secondary);
+                DrawSidebarIcon(btn, i, iconColor, Palette.Accent);
             }
 
             // --- 3. RENDERIZAR SUB-PANEL KEYBINDS MAPPER (SLIDING FROM RIGHT) ---
@@ -700,20 +958,21 @@ namespace Nullscent.Screens
 
             // --- 4. DIBUJAR MENÚ FLOTANTE DE SELECTOR DE FORMA SOBREPUESTA (OVERLAY) ---
             OverlaySettingItem? activeOpenSelector = null;
-            int activeOpenIndex = -1;
-            for (int i = startIndex; i < endIndex; i++)
+            int activeOpenVisPos = -1;
+            for (int v = startVis; v < endVis; v++)
             {
-                if (_settingItems[i].IsSelector && _settingItems[i].IsSelectorOpen)
+                var candidate = _settingItems[_visibleIndices[v]];
+                if (candidate.IsSelector && candidate.IsSelectorOpen)
                 {
-                    activeOpenSelector = _settingItems[i];
-                    activeOpenIndex = i;
+                    activeOpenSelector = candidate;
+                    activeOpenVisPos = v;
                     break;
                 }
             }
 
             if (activeOpenSelector != null && !_showKeybinds)
             {
-                int yPos = FirstRow + (activeOpenIndex - _scrollOffset) * ih;
+                int yPos = FirstRow + (activeOpenVisPos - _scrollOffset) * ih;
                 var dropdownRect = DropdownBounds(activeOpenSelector, lx, lw, yPos);
 
                 // Dibujar caja de fondo del menú flotante con sombra y bordes neón
@@ -742,11 +1001,98 @@ namespace Nullscent.Screens
                 }
             }
 
+            // Tooltip flotante de la barra lateral de íconos (dibujado encima de las filas)
+            if (hoveredSidebarSection >= 0 && hoveredSidebarSection < _sections.Count)
+            {
+                string tip = _settingItems[_sections[hoveredSidebarSection]].Name;
+                ui.Use(UiType.Label);
+                int tipW = (int)MathF.Ceiling(_fontRenderer.MeasureText(tip).X) + 20;
+                int tipH = 26;
+                var tipRect = new Rectangle(hoveredSidebarRect.Right + 8, hoveredSidebarRect.Center.Y - tipH / 2, tipW, tipH);
+                _fontRenderer.DrawBox(tipRect, Palette.Panel);
+                _fontRenderer.DrawBoxBorder(tipRect, Palette.Accent, 1);
+                _fontRenderer.DrawTextCentered(tip, tipRect.Center.X, tipRect.Center.Y, Palette.AccentText);
+            }
+
             var close = CloseBounds;
             _fontRenderer.DrawBox(close, close.Contains(mouseState.Position) ? Palette.Accent : Palette.Control);
             ui.Use(UiType.Section);
             _fontRenderer.DrawTextCentered("Cerrar", close.Center.X, close.Center.Y, close.Contains(mouseState.Position) ? Palette.OnAccent : Palette.Text);
             spriteBatch.End();
+        }
+
+        private void DrawSearchIcon(Rectangle bounds, Color color)
+        {
+            int x = bounds.X;
+            int y = bounds.Y;
+            // Lente cuadrada estilizada + mango diagonal
+            _fontRenderer.DrawBoxBorder(new Rectangle(x + 1, y + 1, 10, 10), color, 2);
+            _fontRenderer.DrawBox(new Rectangle(x + 10, y + 10, 2, 2), color);
+            _fontRenderer.DrawBox(new Rectangle(x + 12, y + 12, 3, 3), color);
+        }
+
+        private void DrawSidebarIcon(Rectangle bounds, int sectionIndex, Color color, Color accent)
+        {
+            int cx = bounds.Center.X;
+            int cy = bounds.Center.Y;
+
+            switch (sectionIndex)
+            {
+                case 0: // BIBLIOTECA: carpeta con pestaña y líneas de archivo
+                    _fontRenderer.DrawBox(new Rectangle(cx - 9, cy - 7, 7, 3), accent);
+                    _fontRenderer.DrawBoxBorder(new Rectangle(cx - 9, cy - 4, 18, 12), color, 2);
+                    _fontRenderer.DrawBox(new Rectangle(cx - 5, cy, 10, 2), color * 0.75f);
+                    _fontRenderer.DrawBox(new Rectangle(cx - 5, cy + 3, 7, 2), color * 0.55f);
+                    break;
+
+                case 1: // PANTALLA: monitor con soporte y base
+                    _fontRenderer.DrawBoxBorder(new Rectangle(cx - 10, cy - 8, 20, 13), color, 2);
+                    _fontRenderer.DrawBox(new Rectangle(cx - 7, cy - 5, 6, 2), accent * 0.85f);
+                    _fontRenderer.DrawBox(new Rectangle(cx - 2, cy + 5, 4, 3), color);
+                    _fontRenderer.DrawBox(new Rectangle(cx - 6, cy + 8, 12, 2), color);
+                    break;
+
+                case 2: // APARIENCIA: paleta de muestras 2x2 con acento del tema
+                    _fontRenderer.DrawBox(new Rectangle(cx - 8, cy - 8, 7, 7), accent);
+                    _fontRenderer.DrawBox(new Rectangle(cx + 1, cy - 8, 7, 7), color);
+                    _fontRenderer.DrawBox(new Rectangle(cx - 8, cy + 1, 7, 7), color * 0.65f);
+                    _fontRenderer.DrawBoxBorder(new Rectangle(cx + 1, cy + 1, 7, 7), accent, 2);
+                    break;
+
+                case 3: // SKIN Y EFECTOS: capas superpuestas estilizadas
+                    _fontRenderer.DrawBoxBorder(new Rectangle(cx - 9, cy - 8, 13, 10), color * 0.65f, 2);
+                    _fontRenderer.DrawBox(new Rectangle(cx - 4, cy - 3, 13, 11), Palette.Dialog);
+                    _fontRenderer.DrawBoxBorder(new Rectangle(cx - 4, cy - 3, 13, 11), color, 2);
+                    _fontRenderer.DrawBox(new Rectangle(cx - 1, cy, 7, 5), accent * 0.85f);
+                    break;
+
+                case 4: // CONTROLES: teclado 4K minimalista
+                    _fontRenderer.DrawBoxBorder(new Rectangle(cx - 10, cy - 6, 20, 12), color, 1);
+                    for (int k = 0; k < 4; k++)
+                    {
+                        Color keyCol = (k == 1 || k == 2) ? accent : color;
+                        _fontRenderer.DrawBox(new Rectangle(cx - 8 + k * 4, cy - 3, 3, 6), keyCol);
+                    }
+                    break;
+
+                case 5: // GAMEPLAY: 4 carriles de mania con notas y receptor
+                    _fontRenderer.DrawBox(new Rectangle(cx - 9, cy - 8, 1, 16), color * 0.45f);
+                    _fontRenderer.DrawBox(new Rectangle(cx - 3, cy - 8, 1, 16), color * 0.45f);
+                    _fontRenderer.DrawBox(new Rectangle(cx + 3, cy - 8, 1, 16), color * 0.45f);
+                    _fontRenderer.DrawBox(new Rectangle(cx + 9, cy - 8, 1, 16), color * 0.45f);
+                    _fontRenderer.DrawBox(new Rectangle(cx - 9, cy + 5, 19, 2), color);
+                    _fontRenderer.DrawBox(new Rectangle(cx - 8, cy - 6, 5, 4), accent);
+                    _fontRenderer.DrawBox(new Rectangle(cx - 2, cy - 1, 5, 4), color);
+                    _fontRenderer.DrawBox(new Rectangle(cx + 4, cy - 7, 5, 8), accent * 0.85f);
+                    break;
+
+                default: // AUDIO: altavoz geométrico + ondas sonoras
+                    _fontRenderer.DrawBox(new Rectangle(cx - 9, cy - 3, 4, 6), color);
+                    _fontRenderer.DrawBox(new Rectangle(cx - 5, cy - 6, 4, 12), color);
+                    _fontRenderer.DrawBox(new Rectangle(cx + 1, cy - 4, 2, 8), accent);
+                    _fontRenderer.DrawBox(new Rectangle(cx + 5, cy - 7, 2, 14), accent * 0.75f);
+                    break;
+            }
         }
 
         private string FitSelectorText(string value, int maxWidth) => _fontRenderer.FitText(value, maxWidth);

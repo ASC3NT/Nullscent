@@ -617,42 +617,25 @@ namespace Nullscent.UI
                     _showModsOverlay = false;
                 }
 
-                // Check clics en cerrar
-                int panelW = 600;
-                int panelH = 420;
-                int panelX = (_game.WindowWidth - panelW) / 2;
-                int panelY = (_game.WindowHeight - panelH) / 2;
-                var closeBtnRect = new Rectangle(panelX + (panelW - 150) / 2, panelY + panelH - 50, 150, 36);
-                if (closeBtnRect.Contains(currentMouseState.X, currentMouseState.Y) &&
-                    currentMouseState.LeftButton == ButtonState.Pressed && _prevMouseState.LeftButton == ButtonState.Released)
-                {
-                    _showModsOverlay = false;
-                }
+                var layout = GetModsOverlayLayout(_game.WindowWidth, _game.WindowHeight);
                 bool modClick = currentMouseState.LeftButton == ButtonState.Pressed && _prevMouseState.LeftButton == ButtonState.Released;
                 if (modClick)
                 {
-                    var (minusRect, resetRect, plusRect) = GetModsRateControls(panelX, panelY, panelW, panelH);
-                    if (minusRect.Contains(currentMouseState.Position)) SetCustomRate(_starRate - 0.05);
-                    else if (resetRect.Contains(currentMouseState.Position)) SetCustomRate(1.0);
-                    else if (plusRect.Contains(currentMouseState.Position)) SetCustomRate(_starRate + 0.05);
+                    if (layout.CloseButton.Contains(currentMouseState.Position))
+                        _showModsOverlay = false;
+                    else if (layout.RateMinus.Contains(currentMouseState.Position))
+                        SetCustomRate(_starRate - 0.05);
+                    else if (layout.RateReset.Contains(currentMouseState.Position))
+                        SetCustomRate(1.0);
+                    else if (layout.RatePlus.Contains(currentMouseState.Position))
+                        SetCustomRate(_starRate + 0.05);
                 }
 
                 // Check clics en botones de mods
-                int cols = 3;
-                int btnW = 160;
-                int btnH = 80;
-                int startX = panelX + (panelW - (cols * btnW + (cols - 1) * 20)) / 2;
-                int startY = panelY + 80;
-
                 for (int i = 0; i < AvailableMods.Length; i++)
                 {
                     var mod = AvailableMods[i];
-                    int col = i % cols;
-                    int row = i / cols;
-                    int x = startX + col * (btnW + 20);
-                    int y = startY + row * (btnH + 20);
-
-                    var btnRect = new Rectangle(x, y, btnW, btnH);
+                    var btnRect = layout.ModButton(i);
                     if (btnRect.Contains(currentMouseState.X, currentMouseState.Y) &&
                         currentMouseState.LeftButton == ButtonState.Pressed && _prevMouseState.LeftButton == ButtonState.Released)
                     {
@@ -1831,8 +1814,8 @@ namespace Nullscent.UI
 
             var importRect = new Rectangle(160, 12 + offsetY, 160, 36);
             var modsRect = new Rectangle(330, 12 + offsetY, 120, 36);
-            int sortX = Math.Max(modsRect.Right + 16, screenWidth - 455);
-            int searchX = Math.Max(sortX + 145, screenWidth - 300);
+            int sortX = Math.Max(modsRect.Right + 16, screenWidth - 540);
+            int searchX = Math.Max(sortX + 225, screenWidth - 300);
             return (importRect, modsRect, sortX, searchX);
         }
 
@@ -1899,19 +1882,65 @@ namespace Nullscent.UI
             return current.IsKeyDown(key) && _previousKeyboardState.IsKeyUp(key);
         }
 
-        private static (Rectangle Minus, Rectangle Reset, Rectangle Plus) GetModsRateControls(int panelX, int panelY, int panelW, int panelH)
+        internal readonly record struct ModsOverlayLayout(
+            Rectangle Panel,
+            int Cols,
+            int BtnW,
+            int BtnH,
+            int GapX,
+            int GapY,
+            int GridStartX,
+            int GridStartY,
+            Rectangle RateMinus,
+            Rectangle RateReset,
+            Rectangle RatePlus,
+            Rectangle CloseButton)
         {
-            int y = panelY + panelH - 96;
-            int resetW = 110;
-            int stepW = 68;
-            int gap = 8;
-            int totalW = stepW * 2 + resetW + gap * 2;
-            int startX = panelX + (panelW - totalW) / 2;
-            return (
-                new Rectangle(startX, y, stepW, 30),
-                new Rectangle(startX + stepW + gap, y, resetW, 30),
-                new Rectangle(startX + stepW + gap + resetW + gap, y, stepW, 30)
-            );
+            public Rectangle ModButton(int index)
+            {
+                int col = index % Cols;
+                int row = index / Cols;
+                return new Rectangle(GridStartX + col * (BtnW + GapX), GridStartY + row * (BtnH + GapY), BtnW, BtnH);
+            }
+        }
+
+        internal static ModsOverlayLayout GetModsOverlayLayout(int screenWidth, int screenHeight)
+        {
+            const int cols = 3;
+            int rows = (AvailableMods.Length + cols - 1) / cols;
+            bool compact = screenHeight < 660;
+            int panelW = Math.Min(screenWidth - 40, 600);
+            int btnW = Math.Min(160, (panelW - 80) / cols);
+            int btnH = compact ? 58 : 68;
+            int gapX = 18;
+            int gapY = compact ? 10 : 14;
+            int headerH = compact ? 58 : 68;
+            int gridH = rows * btnH + (rows - 1) * gapY;
+            int rateH = 32;
+            int closeH = 36;
+            int panelH = headerH + gridH + 18 + rateH + 14 + closeH + 18;
+            int panelX = (screenWidth - panelW) / 2;
+            int panelY = Math.Max(12, (screenHeight - panelH) / 2);
+
+            int gridStartX = panelX + (panelW - (cols * btnW + (cols - 1) * gapX)) / 2;
+            int gridStartY = panelY + headerH;
+
+            int rateY = gridStartY + gridH + 18;
+            int resetW = 122;
+            int stepW = 72;
+            int rateGap = 10;
+            int rateTotalW = stepW * 2 + resetW + rateGap * 2;
+            int rateStartX = panelX + (panelW - rateTotalW) / 2;
+
+            var minus = new Rectangle(rateStartX, rateY, stepW, rateH);
+            var reset = new Rectangle(rateStartX + stepW + rateGap, rateY, resetW, rateH);
+            var plus = new Rectangle(rateStartX + stepW + rateGap + resetW + rateGap, rateY, stepW, rateH);
+            var close = new Rectangle(panelX + (panelW - 156) / 2, rateY + rateH + 14, 156, closeH);
+
+            return new ModsOverlayLayout(
+                new Rectangle(panelX, panelY, panelW, panelH),
+                cols, btnW, btnH, gapX, gapY, gridStartX, gridStartY,
+                minus, reset, plus, close);
         }
 
         internal void SetCustomRate(double targetRate)
@@ -2047,37 +2076,22 @@ namespace Nullscent.UI
             // Fondo negro semi-transparente para toda la pantalla
             ui.Font.DrawBox(new Rectangle(0, 0, screenWidth, screenHeight), new Color(0, 0, 0, 150));
 
-            int panelW = 600;
-            int panelH = 420;
-            int panelX = (screenWidth - panelW) / 2;
-            int panelY = (screenHeight - panelH) / 2;
-
-            // Panel de mods
-            var panelRect = new Rectangle(panelX, panelY, panelW, panelH);
+            var layout = GetModsOverlayLayout(screenWidth, screenHeight);
+            var panelRect = layout.Panel;
             ui.Font.DrawBox(panelRect, palette.Dialog);
             ui.Font.DrawBoxBorder(panelRect, palette.Accent, 4);
 
             ui.Use(UiType.Banner);
-            ui.Font.DrawTextCentered("MODIFIERS (Click to toggle)", panelX + panelW / 2, panelY + 30, palette.Text);
-
-            int cols = 3;
-            int btnW = 160;
-            int btnH = 80;
-            int startX = panelX + (panelW - (cols * btnW + (cols - 1) * 20)) / 2;
-            int startY = panelY + 80;
+            ui.Font.DrawTextCentered("MODIFIERS (Click to toggle)", panelRect.Center.X, panelRect.Y + 28, palette.Text);
 
             var mouseState = _game.GetUiMouseState();
+            var mPos = mouseState.Position;
 
             for (int i = 0; i < AvailableMods.Length; i++)
             {
                 var mod = AvailableMods[i];
-                int col = i % cols;
-                int row = i / cols;
-                int x = startX + col * (btnW + 20);
-                int y = startY + row * (btnH + 20);
-
-                var btnRect = new Rectangle(x, y, btnW, btnH);
-                bool isHovered = btnRect.Contains(mouseState.X, mouseState.Y);
+                var btnRect = layout.ModButton(i);
+                bool isHovered = btnRect.Contains(mPos);
                 bool isActive = _activeMods.Any(m => m.GetType() == mod.ModType);
 
                 Color bgColor = isActive ? palette.Accent : (isHovered ? palette.Hover : palette.Control);
@@ -2088,23 +2102,19 @@ namespace Nullscent.UI
                 ui.Font.DrawBoxBorder(btnRect, borderColor, 2);
 
                 ui.Use(UiType.Mod);
-                ui.Font.DrawTextCentered(mod.Acronym, x + btnW / 2, y + 25, textColor);
+                ui.Font.DrawTextCentered(mod.Acronym, btnRect.Center.X, btnRect.Y + (int)(btnRect.Height * 0.34f), textColor);
 
                 ui.Use(UiType.Body);
-                ui.Font.DrawTextCentered(mod.Name, x + btnW / 2, y + 55, textColor * 0.9f);
+                ui.Font.DrawTextCentered(mod.Name, btnRect.Center.X, btnRect.Y + (int)(btnRect.Height * 0.72f), textColor * 0.9f);
             }
 
-            // Botón cerrar
-            var (minusRect, resetRect, plusRect) = GetModsRateControls(panelX, panelY, panelW, panelH);
-            var mPos = _game.GetUiMouseState().Position;
-            UiButton.Draw(ui, minusRect, "-0.05x", active: false, hovered: minusRect.Contains(mPos), role: UiType.Label);
-            UiButton.Draw(ui, resetRect, $"Rate {_starRate:0.00}x", active: Math.Abs(_starRate - 1.0) >= 0.005, hovered: resetRect.Contains(mPos), role: UiType.Label);
-            UiButton.Draw(ui, plusRect, "+0.05x", active: false, hovered: plusRect.Contains(mPos), role: UiType.Label);
+            UiButton.Draw(ui, layout.RateMinus, "-0.05x", active: false, hovered: layout.RateMinus.Contains(mPos), role: UiType.Label);
+            UiButton.Draw(ui, layout.RateReset, $"Rate {_starRate:0.00}x", active: Math.Abs(_starRate - 1.0) >= 0.005, hovered: layout.RateReset.Contains(mPos), role: UiType.Label);
+            UiButton.Draw(ui, layout.RatePlus, "+0.05x", active: false, hovered: layout.RatePlus.Contains(mPos), role: UiType.Label);
 
-            var closeBtnRect = new Rectangle(panelX + (panelW - 150) / 2, panelY + panelH - 50, 150, 36);
-            bool isCloseHovered = closeBtnRect.Contains(mouseState.X, mouseState.Y);
-            UiButton.Draw(ui, closeBtnRect, "Close (ESC)", active: isCloseHovered, hovered: isCloseHovered, role: UiType.Lead);
-            ui.Font.DrawBoxBorder(closeBtnRect, palette.Outline, 1);
+            bool isCloseHovered = layout.CloseButton.Contains(mPos);
+            UiButton.Draw(ui, layout.CloseButton, "Close (ESC)", active: isCloseHovered, hovered: isCloseHovered, role: UiType.Lead);
+            ui.Font.DrawBoxBorder(layout.CloseButton, palette.Outline, 1);
         }
 
         public void Cleanup()

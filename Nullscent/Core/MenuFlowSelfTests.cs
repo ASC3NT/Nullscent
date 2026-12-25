@@ -127,6 +127,16 @@ namespace Nullscent.Core
                 && failEnd.Completed && failEnd.OverlayAlpha == 1f && failEnd.AudioVolumeFactor == 0f
                 && failReduced.Completed && failReduced.OverlayAlpha == 1f,
                 "fail animation slows audio cleanly, reveals overlay smoothly, and snaps under ReducedMotion");
+            var groupSet = new BeatmapSet { Artist = "Zeta", Creator = "MapperB", Difficulties = { new BeatmapDifficulty { KeyCount = 7, BPM = 185, StarRatings = new Rulesets.Mania.Difficulty.ManiaStarRatings(4.4, 3.2, 5.8) } } };
+            Check(SongSelectScreen.ResolveGroup(groupSet, SongSelectScreen.GroupMode.Stars, 1.0).Key == "sr:4"
+                && SongSelectScreen.ResolveGroup(groupSet, SongSelectScreen.GroupMode.Stars, 1.5).Key == "sr:5"
+                && SongSelectScreen.ResolveGroup(groupSet, SongSelectScreen.GroupMode.Keys, 1.0).Key == "keys:7"
+                && SongSelectScreen.ResolveGroup(groupSet, SongSelectScreen.GroupMode.BPM, 1.0).Key == "bpm:180"
+                && SongSelectScreen.ResolveGroup(groupSet, SongSelectScreen.GroupMode.Artist, 1.0).Key == "artist:Z",
+                "SongSelect grouping resolves stars at active rate, keys, BPM, and artist bands");
+            var rateSearch = new BeatmapSearch("sr>=5", rate: 1.5);
+            Check(rateSearch.Matches(groupSet, groupSet.Difficulties[0]) && !new BeatmapSearch("sr>=5", rate: 1.0).Matches(groupSet, groupSet.Difficulties[0]),
+                "BeatmapSearch evaluates stars/sr filters against the active playback rate");
 
             var list = new SongList();
             list.LoadBeatmapSets(new()

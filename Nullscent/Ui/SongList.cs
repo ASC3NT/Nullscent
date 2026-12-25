@@ -171,6 +171,7 @@ namespace Nullscent.UI
         private int _selectedSetIndex;
         private int _selectedDifficultyIndex;
         private string _searchQuery = string.Empty;
+        private double _searchRate = 1.0;
 
         /// <summary>
         /// Todos los beatmap sets cargados.
@@ -232,6 +233,17 @@ namespace Nullscent.UI
         /// <summary>
         /// Query de búsqueda actual.
         /// </summary>
+        public double SearchRate
+        {
+            get => _searchRate;
+            set
+            {
+                if (Math.Abs(_searchRate - value) < 1e-6) return;
+                _searchRate = value;
+                if (!string.IsNullOrWhiteSpace(_searchQuery)) ApplyFilter();
+            }
+        }
+
         public string SearchQuery
         {
             get => _searchQuery;
@@ -270,7 +282,7 @@ namespace Nullscent.UI
             }
             else
             {
-                var query = new BeatmapSearch(_searchQuery);
+                var query = new BeatmapSearch(_searchQuery, _searchRate);
                 _filteredBeatmapSets = _allBeatmapSets
                     .Select(set => set.Filter(query))
                     .OfType<BeatmapSet>()

@@ -25,6 +25,7 @@ namespace Nullscent.UI
         public string? SelectedDifficultyHash { get; set; }
         public string SearchText { get; set; } = string.Empty;
         public SongSelectScreen.SortMode SortMode { get; set; } = SongSelectScreen.SortMode.Artist;
+        public SongSelectScreen.GroupMode GroupMode { get; set; } = SongSelectScreen.GroupMode.None;
         public List<Type> ActiveModTypes { get; } = new();
     }
 
@@ -132,8 +133,12 @@ namespace Nullscent.UI
 
         private struct CarouselItem
         {
+            public bool IsGroupHeader { get; set; }
+            public string? GroupKey { get; set; }
+            public string? GroupLabel { get; set; }
+            public int GroupCount { get; set; }
             public bool IsSetHeader { get; set; }
-            public required BeatmapSet Set { get; set; }
+            public BeatmapSet? Set { get; set; }
             public BeatmapDifficulty? Difficulty { get; set; }
             public int SetIndex { get; set; }
             public int DifficultyIndex { get; set; }
@@ -143,6 +148,41 @@ namespace Nullscent.UI
 
         private readonly List<CarouselItem> _carouselItems = new();
 
+        private readonly HashSet<string> _collapsedGroups = new(StringComparer.OrdinalIgnoreCase);
+
+        internal static (int Order, string Key, string Label) ResolveGroup(BeatmapSet set, GroupMode mode, double rate)
+        {
+            switch (mode)
+            {
+                case GroupMode.Stars:
+                    if (set.MaxStarsAt(rate) is not double sr)
+                        return (999, "unrated", "Sin calificación");
+                    if (sr < 1.0) return (0, "sr:0", "Bajo 1★");
+                    int band = Math.Min(10, (int)Math.Floor(sr));
+                    return band >= 10 ? (10, "sr:10+", "10★ o más") : (band, $"sr:{band}", $"{band}★ – {band + 1}★");
+                case GroupMode.Keys:
+                    int keys = set.Difficulties.Count > 0 ? set.Difficulties.Max(d => d.KeyCount) : 0;
+                    return keys > 0 ? (keys, $"keys:{keys}", $"{keys}K") : (999, "keys:0", "Otro");
+                case GroupMode.BPM:
+                    double bpm = set.Difficulties.Count > 0 ? set.Difficulties.Max(d => d.BPM) : 0;
+                    if (bpm <= 0) return (999, "bpm:0", "Sin BPM");
+                    if (bpm < 100) return (0, "bpm:<100", "< 100 BPM");
+                    if (bpm < 140) return (1, "bpm:100", "100 – 139 BPM");
+                    if (bpm < 180) return (2, "bpm:140", "140 – 179 BPM");
+                    if (bpm < 220) return (3, "bpm:180", "180 – 219 BPM");
+                    return (4, "bpm:220+", "220+ BPM");
+                case GroupMode.Artist:
+                    string artist = set.DisplayArtist.Trim();
+                    if (artist.Length == 0) return (99, "artist:#", "#");
+                    char ch = char.ToUpperInvariant(artist[0]);
+                    if (ch is >= 'A' and <= 'Z') return (ch - 'A' + 1, $"artist:{ch}", ch.ToString());
+                    if (char.IsDigit(ch)) return (0, "artist:0-9", "0 – 9");
+                    return (99, "artist:#", "#");
+                default:
+                    return (0, "", "");
+            }
+        }
+
         private void RebuildCarouselItems()
         {
             _carouselItems.Clear();
@@ -150,29 +190,65 @@ namespace Nullscent.UI
             if (_songList == null) return;
 
             var filteredSets = _songList.FilteredBeatmapSets;
+            if (_currentGroupMode == GroupMode.None)
+            {
+                for (int i = 0; i < filteredSets.Count; i++)
+                    AppendSetCarouselItems(filteredSets[i], i);
+                return;
+            }
+
+            var groups = new Dictionary<string, (int Order, string Label, List<int> Indices)>(StringComparer.OrdinalIgnoreCase);
             for (int i = 0; i < filteredSets.Count; i++)
             {
-                var set = filteredSets[i];
+                var (order, key, label) = ResolveGroup(filteredSets[i], _currentGroupMode, _starRate);
+                if (!groups.TryGetValue(key, out var bucket))
+                {
+                    bucket = (order, label, new List<int>());
+                    groups[key] = bucket;
+                }
+                bucket.Indices.Add(i);
+            }
+
+            foreach (var kvp in groups.OrderBy(g => g.Value.Order).ThenBy(g => g.Value.Label, StringComparer.OrdinalIgnoreCase))
+            {
+                string groupKey = kvp.Key;
+                var bucket = kvp.Value;
                 _carouselItems.Add(new CarouselItem
                 {
-                    IsSetHeader = true,
-                    Set = set,
-                    SetIndex = i
+                    IsGroupHeader = true,
+                    GroupKey = groupKey,
+                    GroupLabel = bucket.Label,
+                    GroupCount = bucket.Indices.Count,
+                    SetIndex = -1
                 });
 
-                if (i == _songList.SelectedSetIndex)
+                if (_collapsedGroups.Contains(groupKey)) continue;
+                foreach (int setIdx in bucket.Indices)
+                    AppendSetCarouselItems(filteredSets[setIdx], setIdx);
+            }
+        }
+
+        private void AppendSetCarouselItems(BeatmapSet set, int setIdx)
+        {
+            _carouselItems.Add(new CarouselItem
+            {
+                IsSetHeader = true,
+                Set = set,
+                SetIndex = setIdx
+            });
+
+            if (setIdx == _songList!.SelectedSetIndex)
+            {
+                for (int d = 0; d < set.Difficulties.Count; d++)
                 {
-                    for (int d = 0; d < set.Difficulties.Count; d++)
+                    _carouselItems.Add(new CarouselItem
                     {
-                        _carouselItems.Add(new CarouselItem
-                        {
-                            IsSetHeader = false,
-                            Set = set,
-                            Difficulty = set.Difficulties[d],
-                            SetIndex = i,
-                            DifficultyIndex = d
-                        });
-                    }
+                        IsSetHeader = false,
+                        Set = set,
+                        Difficulty = set.Difficulties[d],
+                        SetIndex = setIdx,
+                        DifficultyIndex = d
+                    });
                 }
             }
         }
@@ -204,13 +280,13 @@ namespace Nullscent.UI
             float distance = Math.Abs(y + cardHeight / 2 - centreY) / (float)Math.Max(1, centreY);
             int x = _game.WindowWidth - panelWidth + (int)(150f * (1f - EaseOutCubic(_entranceProgress)))
                 + 10 + (int)(distance * distance * 40f);
-            if (!item.IsSetHeader) x += 25;
+            if (!item.IsGroupHeader && !item.IsSetHeader) x += 25;
             if (IsCarouselSelected(item)) x -= item.IsSetHeader ? 10 : 15;
             x -= (int)(item.Focus * 16 + item.Hover * 10);
-            return new Rectangle(x, y, panelWidth - (item.IsSetHeader ? 20 : 45), cardHeight);
+            return new Rectangle(x, y, panelWidth - (item.IsGroupHeader || item.IsSetHeader ? 20 : 45), cardHeight);
         }
 
-        private bool IsCarouselSelected(CarouselItem item) => item.SetIndex == _songList!.SelectedSetIndex &&
+        private bool IsCarouselSelected(CarouselItem item) => !item.IsGroupHeader && item.SetIndex == _songList!.SelectedSetIndex &&
             (item.IsSetHeader || item.DifficultyIndex == _songList.SelectedDifficultyIndex);
 
         private int HitCarouselCard(Point point)
@@ -269,8 +345,10 @@ namespace Nullscent.UI
         private CancellationTokenSource? _backgroundDecodeCts;
         private readonly object _bgResultGate = new();
         private (int Generation, string Directory, DecodedBackground? Decoded)? _completedBackground;
-        public enum SortMode { Artist, Title, Stars, BPM, Length }
+        public enum SortMode { Artist, Title, Creator, Stars, BPM, Length, Keys }
+        public enum GroupMode { None, Stars, Keys, Artist, BPM }
         private SortMode _currentSortMode = SortMode.Artist;
+        private GroupMode _currentGroupMode = GroupMode.None;
 
         public SongSelectScreen(
             Game game,
@@ -311,6 +389,7 @@ namespace Nullscent.UI
             var session = _game.SongSelectState;
             _searchText = session.SearchText;
             _currentSortMode = session.SortMode;
+            _currentGroupMode = session.GroupMode;
             _activeMods.Clear();
             foreach (Type modType in session.ActiveModTypes)
             {
@@ -338,6 +417,7 @@ namespace Nullscent.UI
             session.SelectedDifficultyHash = _songList.SelectedDifficulty?.Hash;
             session.SearchText = _searchText;
             session.SortMode = _currentSortMode;
+            session.GroupMode = _currentGroupMode;
             session.ActiveModTypes.Clear();
             foreach (var mod in _activeMods)
                 session.ActiveModTypes.Add(mod.GetType());
@@ -467,6 +547,16 @@ namespace Nullscent.UI
             {
                 _currentSortMode = (SortMode)(((int)_currentSortMode + 1) % Enum.GetValues(typeof(SortMode)).Length);
                 ApplySorting();
+            }
+
+            // Tecla F3 para ciclo de agrupación
+            if (IsKeyPressed(currentKeyboardState, Keys.F3))
+            {
+                _currentGroupMode = (GroupMode)(((int)_currentGroupMode + 1) % Enum.GetValues(typeof(GroupMode)).Length);
+                _collapsedGroups.Clear();
+                RebuildCarouselItems();
+                ScrollToSelected();
+                SaveSessionState();
             }
 
             int mouseScrollDelta = currentMouseState.ScrollWheelValue - _prevMouseState.ScrollWheelValue;
@@ -661,6 +751,16 @@ namespace Nullscent.UI
         private void ActivateItem(CarouselItem item, bool playIfAlreadySelected)
         {
             if (_songList == null) return;
+            if (item.IsGroupHeader && item.GroupKey != null)
+            {
+                if (!_collapsedGroups.Add(item.GroupKey))
+                    _collapsedGroups.Remove(item.GroupKey);
+                string key = item.GroupKey;
+                RebuildCarouselItems();
+                int headerIndex = _carouselItems.FindIndex(c => c.IsGroupHeader && c.GroupKey == key);
+                if (headerIndex >= 0) { _keyboardFocus = headerIndex; ScrollToFocus(); }
+                return;
+            }
             if (!item.IsSetHeader && IsCarouselSelected(item) && playIfAlreadySelected)
             {
                 StartSelectedBeatmap();
@@ -673,6 +773,22 @@ namespace Nullscent.UI
                 _songList.SelectedDifficultyIndex = item.IsSetHeader ? 0 : item.DifficultyIndex;
             if (changeSet) RebuildCarouselItems();
             ScrollToSelected();
+        }
+
+        private void JumpGroup(int direction)
+        {
+            if (_carouselItems.Count == 0) return;
+            int start = _keyboardFocus >= 0 ? _keyboardFocus : 0;
+            for (int step = 1; step <= _carouselItems.Count; step++)
+            {
+                int idx = (start + direction * step + _carouselItems.Count) % _carouselItems.Count;
+                if (_carouselItems[idx].IsGroupHeader)
+                {
+                    _keyboardFocus = idx;
+                    ScrollToFocus();
+                    return;
+                }
+            }
         }
 
         private void HandleInput(KeyboardState keyboardState, double elapsed)
@@ -688,7 +804,12 @@ namespace Nullscent.UI
             {
                 bool horizontal = arrow is Keys.Right or Keys.Left;
                 _repeatRemaining = arrow != _repeatingArrow ? .28 : (horizontal ? .11 : .065);
-                if (horizontal)
+                bool shiftHeld = keyboardState.IsKeyDown(Keys.LeftShift) || keyboardState.IsKeyDown(Keys.RightShift);
+                if (horizontal && shiftHeld && _currentGroupMode != GroupMode.None)
+                {
+                    JumpGroup(arrow == Keys.Right ? 1 : -1);
+                }
+                else if (horizontal)
                 {
                     bool hasDistinctFocus = _keyboardFocus >= 0 && _keyboardFocus < _carouselItems.Count &&
                         ShouldActivateFocusedOnHorizontalArrow(_keyboardFocus, _carouselItems.Count, IsCarouselSelected(_carouselItems[_keyboardFocus]));
@@ -933,7 +1054,7 @@ namespace Nullscent.UI
 
         private int FindCarouselItem(CarouselItem? previous) => previous is not { } old ? -1 : _carouselItems.FindIndex(item =>
             item.IsSetHeader == old.IsSetHeader && (item.IsSetHeader
-                ? item.Set.GroupKey == old.Set.GroupKey
+                ? item.Set != null && old.Set != null && item.Set.GroupKey == old.Set.GroupKey
                 : string.Equals(item.Difficulty?.FilePath, old.Difficulty?.FilePath, StringComparison.OrdinalIgnoreCase)));
 
         private void CancelPendingMedia()
@@ -1137,6 +1258,10 @@ namespace Nullscent.UI
                 case SortMode.Title:
                     sets.Sort((a, b) => string.Compare(a.DisplayTitle, b.DisplayTitle, StringComparison.OrdinalIgnoreCase));
                     break;
+                case SortMode.Creator:
+                    sets = sets.OrderBy(set => set.Creator, StringComparer.OrdinalIgnoreCase)
+                        .ThenBy(set => set.DisplayTitle, StringComparer.OrdinalIgnoreCase).ToList();
+                    break;
                 case SortMode.Stars:
                     sets = sets.OrderByDescending(set => set.MaxStarsAt(rate)).ToList();
                     break;
@@ -1154,10 +1279,15 @@ namespace Nullscent.UI
                         return maxB.CompareTo(maxA); // Longer first
                     });
                     break;
+                case SortMode.Keys:
+                    sets = sets.OrderBy(set => set.Difficulties.Count > 0 ? set.Difficulties.Max(d => d.KeyCount) : 0)
+                        .ThenBy(set => set.DisplayTitle, StringComparer.OrdinalIgnoreCase).ToList();
+                    break;
             }
 
             var list = new SongList();
             list.LoadBeatmapSets(sets);
+            list.SearchRate = rate;
             if (query.Length != 0) list.SearchQuery = query;
             return list;
         }
@@ -1346,11 +1476,30 @@ namespace Nullscent.UI
                 var bounds = CarouselBounds(item, i, cardHeight);
                 if (bounds.Y >= _game.WindowHeight - 40) break;
                 bool selected = IsCarouselSelected(item);
-                if (item.IsSetHeader)
-                    DrawCarouselSetHeader(ui, item.Set, bounds, selected, item.Hover, item.Focus);
+                if (item.IsGroupHeader)
+                    DrawCarouselGroupHeader(ui, item.GroupLabel ?? "", item.GroupKey ?? "", item.GroupCount, bounds, item.Hover, item.Focus);
+                else if (item.IsSetHeader)
+                    DrawCarouselSetHeader(ui, item.Set!, bounds, selected, item.Hover, item.Focus);
                 else
                     DrawCarouselDifficultyItem(ui, item.Difficulty!, bounds, selected, item.Hover, item.Focus);
             }
+        }
+
+        private void DrawCarouselGroupHeader(UiContext ui, string label, string key, int count, Rectangle bounds, float hover, float focus)
+        {
+            var palette = ui.Theme.Colors;
+            bool collapsed = _collapsedGroups.Contains(key);
+            var bar = new Rectangle(bounds.X, bounds.Y + 6, bounds.Width, Math.Max(28, bounds.Height - 12));
+            Color fill = focus > 0.1f ? palette.Focus : hover > 0.1f ? palette.Hover : palette.Control;
+            ui.Font.DrawBox(bar, fill);
+            ui.Font.DrawBoxBorder(bar, focus > 0.1f ? palette.Accent : palette.Outline, focus > 0.1f ? 2 : 1);
+            ui.Font.DrawBox(new Rectangle(bar.X, bar.Y, 4, bar.Height), palette.Accent);
+
+            ui.Use(UiType.Section);
+            string glyph = collapsed ? "▸ " : "▾ ";
+            ui.Font.DrawText(ui.Font.FitText(glyph + label, Math.Max(40, bar.Width - 88)), bar.X + 14, bar.Y + (bar.Height - 16) / 2, palette.AccentText);
+            ui.Use(UiType.Label);
+            ui.Font.DrawTextRight($"{count}", bar.Right - 14, bar.Y + (bar.Height - 14) / 2, palette.Secondary);
         }
 
         private void DrawCarouselSetHeader(UiContext ui, BeatmapSet set, Rectangle bounds, bool isSelected, float hover, float focus)
@@ -1402,7 +1551,7 @@ namespace Nullscent.UI
         private readonly Dictionary<(int, double, float, float), (string Keys, string Stats)> _rowLabels = new();
         private (int Keys, string Name, double Bpm, int Length, int Objects, float Od, float Hp) _details;
         private string _nameLabel = "", _statsLabel = "", _odLabel = "", _hpLabel = "";
-        private readonly Dictionary<SortMode, string> _sortLabels = new();
+        private readonly Dictionary<(SortMode, GroupMode), string> _sortGroupLabels = new();
         private readonly (LocalScore? Score, string Text, string Grade)[] _rankLabels = new (LocalScore?, string, string)[3];
 
         private string FormatStars(double? stars)
@@ -1609,8 +1758,11 @@ namespace Nullscent.UI
             string searchDisplay = string.IsNullOrEmpty(_searchText) ? "keys=4 tag:SV" : _searchText;
             Color searchColor = string.IsNullOrEmpty(_searchText) ? palette.Muted : palette.Text;
 
-            if (!_sortLabels.TryGetValue(_currentSortMode, out var sortText))
-                _sortLabels[_currentSortMode] = sortText = $"Sort: [F2] {_currentSortMode}";
+            var sortKey = (_currentSortMode, _currentGroupMode);
+            if (!_sortGroupLabels.TryGetValue(sortKey, out var sortText))
+                _sortGroupLabels[sortKey] = sortText = _currentGroupMode == GroupMode.None
+                    ? $"F2:{_currentSortMode} · F3:Grupo"
+                    : $"F2:{_currentSortMode} · F3:{_currentGroupMode}";
             string sortLabel = ui.Font.FitText(sortText, Math.Max(40, searchX - sortX - 8));
             ui.Font.DrawText(sortLabel, sortX, 20 + offsetY, palette.AccentText);
             string searchPrefix = "Search: ";

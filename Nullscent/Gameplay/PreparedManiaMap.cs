@@ -21,7 +21,11 @@ internal sealed record PreparedManiaMap(Beatmap.Beatmap Original, ManiaBeatmap C
     ManiaAutoplay? Auto, int NoteCount, int HoldCount, double FirstNoteTime,
     DecodedBackground? Background = null, PreparedAudioTrack? Audio = null)
 {
-    public static PreparedManiaMap From(Beatmap.Beatmap map, IReadOnlyList<ManiaMod> mods)
+    public PreparedManiaMap Retry(IReadOnlyList<ManiaMod> mods) =>
+        From(Original, mods, this);
+
+    public static PreparedManiaMap From(Beatmap.Beatmap map, IReadOnlyList<ManiaMod> mods,
+        PreparedManiaMap? retry = null)
     {
         var converter = new ManiaBeatmapConverter(map);
         var chart = converter.Convert();
@@ -32,10 +36,11 @@ internal sealed record PreparedManiaMap(Beatmap.Beatmap Original, ManiaBeatmap C
             if (mod is ManiaModMirror) converter.ApplyMirror(chart.HitObjects);
         }
         var auto = mods.Any(mod => mod is ManiaModAutoplay) ? new ManiaAutoplay(chart.HitObjects, chart.KeyCount) : null;
-        var bg = TryDecodeBackgroundOffThread(BeatmapMediaPath.Resolve(map.Directory, map.Metadata.BackgroundFilename));
+        var bg = retry != null ? retry.Background :
+            TryDecodeBackgroundOffThread(BeatmapMediaPath.Resolve(map.Directory, map.Metadata.BackgroundFilename));
         _ = map.MostCommonBPM; // Compute the scroll timeline before the gameplay thread needs it.
         return new PreparedManiaMap(map, chart, auto, chart.Notes.Count(), chart.HoldNotes.Count(),
-            chart.HitObjects.Count == 0 ? 0 : chart.HitObjects.Min(note => note.StartTime), bg);
+            chart.HitObjects.Count == 0 ? 0 : chart.HitObjects.Min(note => note.StartTime), bg, retry?.Audio);
     }
 
     public static async Task<PreparedManiaMap> Load(string path, IReadOnlyList<ManiaMod> mods,
@@ -49,8 +54,8 @@ internal sealed record PreparedManiaMap(Beatmap.Beatmap Original, ManiaBeatmap C
             cancellation.ThrowIfCancellationRequested();
             var prepared = From(map, mods);
             cancellation.ThrowIfCancellationRequested();
-            var audio = AudioEngine.OpenTrack(BeatmapMediaPath.Resolve(map.Directory, map.Metadata.AudioFilename),
-                audioDevice, prescan: true);
+            var audio = AudioEngine.OpenGameplayTrack(BeatmapMediaPath.Resolve(map.Directory, map.Metadata.AudioFilename),
+                audioDevice, cancellation);
             if (cancellation.IsCancellationRequested)
             {
                 audio.Dispose();

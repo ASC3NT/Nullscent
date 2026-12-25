@@ -383,7 +383,10 @@ namespace Nullscent.Rulesets.Mania.UI
             _stateManager.ChangeState(GameState.SongSelect, songSelect);
         }
 
-        private void RetryBeatmap() => _retry ??= Task.Run(() => PreparedManiaMap.From(_beatmap, _activeMods));
+        internal PreparedManiaMap? SessionMap { get; set; }
+
+        private void RetryBeatmap() => _retry ??= Task.Run(() =>
+            SessionMap?.Retry(_activeMods) ?? PreparedManiaMap.From(_beatmap, _activeMods));
 
         private void CompleteRetry()
         {

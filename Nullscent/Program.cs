@@ -55,6 +55,7 @@ namespace Nullscent
                     Beatmap.ManiaScrollSelfTests.RunAll();
                     ThemeSelfTests.RunAll();
                     Core.MenuFlowSelfTests.RunAll();
+                    Audio.GameplayAudioTests.Run();
                     Core.LibrarySelfTests.RunAll();
                     return;
                 }

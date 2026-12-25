@@ -12,7 +12,12 @@ namespace Nullscent.Audio
     internal sealed class PreparedAudioTrack : IDisposable
     {
         private int _handle;
-        public PreparedAudioTrack(int handle) => _handle = handle;
+        internal bool InMemory { get; }
+        public PreparedAudioTrack(int handle, bool inMemory = false)
+        {
+            _handle = handle;
+            InMemory = inMemory;
+        }
         internal int Take() => Interlocked.Exchange(ref _handle, 0);
         public void Dispose()
         {
@@ -29,6 +34,7 @@ namespace Nullscent.Audio
     public class AudioEngine : IDisposable
     {
         private int _currentStream;
+        private PreparedAudioTrack? _activeTrack;
         private bool _isInitialized;
         private bool _isPlaying;
         private double _globalOffsetMs;
@@ -189,6 +195,48 @@ namespace Nullscent.Audio
 
         internal int CurrentDevice => Bass.CurrentDevice;
 
+        // Bound the resident input, including on machines already under memory pressure.
+        internal static bool CanBuffer(long bytes, long available) =>
+            bytes is > 0 and <= 64 * 1024 * 1024 && available >= bytes * 4;
+
+        internal static PreparedAudioTrack OpenGameplayTrack(string path, int device, CancellationToken cancellation,
+            long? memoryBudget = null)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            if (device >= 0) Bass.CurrentDevice = device;
+            try
+            {
+                using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
+                    1, FileOptions.SequentialScan);
+                var gc = GC.GetGCMemoryInfo();
+                // The high-load threshold is a GC trigger, not the amount of usable RAM.
+                long headroom = gc.TotalAvailableMemoryBytes -
+                    Math.Max(GC.GetTotalMemory(false), gc.MemoryLoadBytes) - (128L << 20);
+                if (CanBuffer(file.Length, memoryBudget ?? headroom))
+                {
+                    var bytes = GC.AllocateUninitializedArray<byte>((int)file.Length);
+                    for (int offset = 0; offset < bytes.Length;)
+                    {
+                        cancellation.ThrowIfCancellationRequested();
+                        int count = file.Read(bytes, offset, Math.Min(256 * 1024, bytes.Length - offset));
+                        if (count == 0) throw new EndOfStreamException();
+                        offset += count;
+                    }
+                    cancellation.ThrowIfCancellationRequested();
+                    // ManagedBass pins the byte[] until StreamFree, including after UseTrack.
+                    int handle = Bass.CreateStream(bytes, 0, bytes.Length, BassFlags.Float | BassFlags.Prescan);
+                    if (handle != 0) return new PreparedAudioTrack(handle, inMemory: true);
+                    Console.WriteLine($"[Perf] RAM decoder fallback: {Bass.LastError}");
+                }
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or OutOfMemoryException)
+            {
+                // Let the existing file decoder handle unavailable memory or a transient read failure.
+            }
+            cancellation.ThrowIfCancellationRequested();
+            return OpenTrack(path, device, prescan: true);
+        }
+
         internal static PreparedAudioTrack OpenTrack(string path, int device, bool prescan)
         {
             if (path.Length == 0) throw new FileNotFoundException("El mapa no declara un archivo de audio válido.");
@@ -203,10 +251,19 @@ namespace Nullscent.Audio
 
         internal void UseTrack(PreparedAudioTrack track)
         {
+            // Retry keeps the same session token. A different map must take a fresh stream.
+            if (_activeTrack == track && _currentStream != 0)
+            {
+                Stop();
+                if (!Bass.ChannelSetPosition(_currentStream, 0L))
+                    throw new IOException($"No se pudo reiniciar el audio ({Bass.LastError}).");
+                return;
+            }
             int handle = track.Take();
             if (handle == 0) throw new InvalidOperationException("El audio preparado ya fue liberado.");
             if (_currentStream != 0) Bass.StreamFree(_currentStream);
             _currentStream = handle;
+            _activeTrack = track;
             _isPlaying = false;
             CurrentPositionMs = 0;
 
@@ -270,6 +327,15 @@ namespace Nullscent.Audio
                 _isPlaying = false;
                 CurrentPositionMs = 0.0;
             }
+        }
+
+        internal void ReleaseTrack()
+        {
+            if (_currentStream != 0) Bass.StreamFree(_currentStream);
+            _currentStream = 0;
+            _activeTrack = null;
+            _isPlaying = false;
+            CurrentPositionMs = LengthMs = 0;
         }
 
         /// <summary>
@@ -346,11 +412,7 @@ namespace Nullscent.Audio
         /// </summary>
         public void Dispose()
         {
-            if (_currentStream != 0)
-            {
-                Bass.StreamFree(_currentStream);
-                _currentStream = 0;
-            }
+            ReleaseTrack();
 
             if (_isInitialized)
             {

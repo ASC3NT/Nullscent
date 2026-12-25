@@ -170,6 +170,17 @@ namespace Nullscent.Core
                 && Rulesets.Mania.Scoring.HitTimingStats.FormatMaPaRatio(300, 100) == "3.00:1"
                 && Rulesets.Mania.Scoring.HitTimingStats.FormatMaPaRatio(50, 0) == "50:0",
                 "HitTimingStats computes real-time UR, mean offset, rate scaling, and MA:PA ratio excluding misses");
+            var section = PracticeSectionConfig.Normalize(10000, 10200, 60000, loopEnabled: true);
+            Check(section.IsActive && section.StartTimeMs == 10000 && section.EndTimeMs == 11000
+                && !section.ShouldLoopAt(11200, 10800) && section.ShouldLoopAt(11500, 10800),
+                "PracticeSectionConfig enforces minimum span and loop boundary");
+            var sampleObjs = new List<ManiaHitObject>
+            {
+                new Note { StartTime = 5000, Column = 0 }, new Note { StartTime = 10000, Column = 1 }, new HoldNote { StartTime = 10500, EndTime = 12000, Column = 2 }, new Note { StartTime = 15000, Column = 3 }
+            };
+            var filteredObjs = section.FilterObjects(sampleObjs);
+            Check(filteredObjs.Count == 2 && filteredObjs[0].StartTime == 10000 && filteredObjs[1].StartTime == 10500,
+                "PracticeSectionConfig filters objects cleanly to the [A, B] window");
 
             var list = new SongList();
             list.LoadBeatmapSets(new()

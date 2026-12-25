@@ -11,6 +11,7 @@ using Nullscent.Rulesets.Mania.Beatmaps;
 using Nullscent.Rulesets.Mania.Configuration;
 using Nullscent.Rulesets.Mania.Judgements;
 using Nullscent.Rulesets.Mania.Mods;
+using Nullscent.Rulesets.Mania.Replays;
 using Nullscent.Rulesets.Mania.Scoring;
 using Nullscent.Rulesets.Mania.UI;
 using Nullscent.Skin;
@@ -51,7 +52,9 @@ namespace Nullscent.Gameplay
         private readonly List<HitErrorSample> _hitErrorSamples = new(1024);
         private LoadingScreen? _loadingScreen;
         private GameplayClock? _gameplayClock;
-        private ManiaAutoplay? _autoplay;
+        private ManiaReplayPlayer? _replayPlayer;
+        private readonly ManiaReplayRecorder _replayRecorder = new();
+        internal ManiaReplay? ExternalReplay { get; set; }
 
         // Recurso optimizado para primitivas 2D
         private Texture2D? _whitePixel;
@@ -72,7 +75,7 @@ namespace Nullscent.Gameplay
         private Rectangle _lastSkipBounds;
         private Point _previousSkipMousePos;
         private bool _previousSkipLeftDown;
-        public bool ShowsMenuCursor => _isPaused || _isFailed || _autoplay != null;
+        public bool ShowsMenuCursor => _isPaused || _isFailed || _replayPlayer != null;
         private bool _isInitialized;
         private bool _wasEscapePressed;
         private KeyboardState _previousLaneKeyboard;
@@ -141,7 +144,8 @@ namespace Nullscent.Gameplay
 
             var initSw = System.Diagnostics.Stopwatch.StartNew();
             _maniaBeatmap = _prepared.Converted;
-            _autoplay = _prepared.Auto;
+            var activeReplay = ExternalReplay ?? _prepared.AutoReplay;
+            _replayPlayer = activeReplay != null ? new ManiaReplayPlayer(activeReplay, _maniaBeatmap.KeyCount) : null;
             // Ensure active keymode textures are ready before the first Draw frame (no lazy decode in Draw).
             _game.SkinManager.GetResolvedKeymode(_maniaBeatmap.KeyCount);
 
@@ -441,19 +445,6 @@ namespace Nullscent.Gameplay
                 return;
             }
 
-            if (PracticeSection?.IsActive == true && _fontRenderer != null)
-            {
-                _spriteBatch.Begin(SpriteSortMode.Deferred, BlendState.NonPremultiplied);
-                var pUi = _game.Ui;
-                pUi.Use(UiType.Label);
-                string badge = PracticeSection.FormatBadge();
-                int badgeW = (int)MathF.Ceiling(_fontRenderer.MeasureText(badge).X) + 18;
-                var badgeRect = new Rectangle(14, 14, Math.Min(_game.WindowWidth - 28, badgeW), 26);
-                _fontRenderer.DrawBox(badgeRect, pUi.Theme.Colors.Panel * 0.85f);
-                _fontRenderer.DrawBoxBorder(badgeRect, pUi.Theme.Colors.Accent * 0.8f, 1);
-                _fontRenderer.DrawText(_fontRenderer.FitText(badge, badgeRect.Width - 14), badgeRect.X + 9, badgeRect.Y + 5, pUi.Theme.Colors.AccentText);
-                _spriteBatch.End();
-            }
 
             if (_isFailed && _failOverlay != null)
             {
@@ -551,10 +542,24 @@ namespace Nullscent.Gameplay
             // time, the same domain as the hit windows.
             _hitErrorBar?.Update(_currentTime / playbackRate);
 
-            if (_autoplay != null)
+            if (_replayPlayer != null)
             {
                 _rawKeyboardInput?.ClearPending();
-                _autoplay.Advance(_currentTime, HandleAutoplayInput);
+                if (keyboardState.IsKeyDown(Keys.Right) && _previousKeyboardState.IsKeyUp(Keys.Right) && _gameplayClock != null)
+                {
+                    double target = Math.Min(_lastObjectEndTime, _currentTime + 5000.0);
+                    _gameplayClock.Seek(target);
+                    _currentTime = _gameplayClock.CurrentTime;
+                }
+                else if (keyboardState.IsKeyDown(Keys.F6) && _previousKeyboardState.IsKeyUp(Keys.F6))
+                {
+                    _audioEngine.RateMultiplier = Math.Clamp(_audioEngine.RateMultiplier - 0.10, 0.50, 2.00);
+                }
+                else if (keyboardState.IsKeyDown(Keys.F7) && _previousKeyboardState.IsKeyUp(Keys.F7))
+                {
+                    _audioEngine.RateMultiplier = Math.Clamp(_audioEngine.RateMultiplier + 0.10, 0.50, 2.00);
+                }
+                _replayPlayer.Advance(_currentTime, HandleReplayInput);
             }
             else if (!skippedThisFrame)
             {
@@ -672,9 +677,15 @@ namespace Nullscent.Gameplay
                 if (!_scoreProcessor.UsesScoreV1)
                     _playfield.AdvanceLogicTo(input.Column, input.Time, _scoreProcessor);
                 if (input.Pressed)
+                {
+                    _replayRecorder.Record(input.Column, input.Time, true);
                     _playfield.HandleKeyPress(input.Column, input.Time, _scoreProcessor);
+                }
                 else
+                {
+                    _replayRecorder.Record(input.Column, input.Time, false);
                     _playfield.HandleKeyRelease(input.Column, input.Time, _scoreProcessor);
+                }
             }
         }
 
@@ -699,10 +710,12 @@ namespace Nullscent.Gameplay
                 if (isPressed && !wasPressed)
                 {
                     // Sincronizar el input exactamente con el reloj de audio
+                    _replayRecorder.Record(column, _currentTime, true);
                     _playfield.HandleKeyPress(column, _currentTime, _scoreProcessor);
                 }
                 else if (!isPressed && wasPressed)
                 {
+                    _replayRecorder.Record(column, _currentTime, false);
                     _playfield.HandleKeyRelease(column, _currentTime, _scoreProcessor);
                 }
             }
@@ -837,16 +850,21 @@ namespace Nullscent.Gameplay
                 _pauseOverlay.Draw(gameTime);
             }
 
-            if (PracticeSection?.IsActive == true && _fontRenderer != null)
+
+            if ((PracticeSection?.IsActive == true || _replayPlayer != null) && _fontRenderer != null)
             {
                 _spriteBatch.Begin(SpriteSortMode.Deferred, BlendState.NonPremultiplied);
                 var pUi = _game.Ui;
                 pUi.Use(UiType.Label);
-                string badge = PracticeSection.FormatBadge();
+                string badge = _replayPlayer != null
+                    ? (_replayPlayer.Replay.IsAutoplay
+                        ? $"AUTOPLAY (REPLAY)  ·  {_audioEngine.RateMultiplier:0.00}x   (→:+5s  F6/F7:Vel  Esc:Pausa)"
+                        : $"REPLAY · {_replayPlayer.Replay.PlayerName} ({_replayPlayer.Replay.SourceFormat.ToUpperInvariant()})  ·  {_audioEngine.RateMultiplier:0.00}x   (→:+5s  F6/F7:Vel)")
+                    : PracticeSection!.FormatBadge();
                 int badgeW = (int)MathF.Ceiling(_fontRenderer.MeasureText(badge).X) + 18;
                 var badgeRect = new Rectangle(14, 14, Math.Min(_game.WindowWidth - 28, badgeW), 26);
-                _fontRenderer.DrawBox(badgeRect, pUi.Theme.Colors.Panel * 0.85f);
-                _fontRenderer.DrawBoxBorder(badgeRect, pUi.Theme.Colors.Accent * 0.8f, 1);
+                _fontRenderer.DrawBox(badgeRect, pUi.Theme.Colors.Panel * 0.88f);
+                _fontRenderer.DrawBoxBorder(badgeRect, pUi.Theme.Colors.Accent * 0.85f, 1);
                 _fontRenderer.DrawText(_fontRenderer.FitText(badge, badgeRect.Width - 14), badgeRect.X + 9, badgeRect.Y + 5, pUi.Theme.Colors.AccentText);
                 _spriteBatch.End();
             }
@@ -992,7 +1010,8 @@ namespace Nullscent.Gameplay
                 var next = new ManiaGameplayScreen(_game, _graphicsDevice, _spriteBatch, _stateManager, _audioEngine,
                     _inputManager, _hitSoundPlayer, _settings, retry.GetAwaiter().GetResult(), _activeMods)
                 {
-                    PracticeSection = PracticeSection?.Clone()
+                    PracticeSection = PracticeSection?.Clone(),
+                    ExternalReplay = ExternalReplay
                 };
                 _stateManager.ChangeState(GameState.Gameplay, next);
             }
@@ -1013,9 +1032,10 @@ namespace Nullscent.Gameplay
             _stateManager.ChangeState(GameState.SongSelect, songSelect);
         }
 
-        private void HandleAutoplayInput(int column, double time, bool pressed)
+        private void HandleReplayInput(int column, double time, bool pressed)
         {
             if (_playfield == null || _scoreProcessor == null) return;
+            if (!_scoreProcessor.UsesScoreV1) _playfield.AdvanceLogicTo(column, time, _scoreProcessor);
             if (pressed)
                 _playfield.HandleKeyPress(column, time, _scoreProcessor);
             else
@@ -1047,7 +1067,19 @@ namespace Nullscent.Gameplay
             );
             resultsScreen.SessionMap = _prepared;
             resultsScreen.HitErrorSamples = _hitErrorSamples;
-            if (PracticeSection?.IsActive == true) resultsScreen.NonScoringNotice = "Modo Práctica A–B · no guardado en récords";
+            if (PracticeSection?.IsActive == true)
+                resultsScreen.NonScoringNotice = "Modo Práctica A–B · no guardado en récords";
+            else if (_replayPlayer != null)
+            {
+                resultsScreen.NonScoringNotice = _replayPlayer.Replay.IsAutoplay
+                    ? "Autoplay (Replay) · no guardado en récords"
+                    : $"Replay · {_replayPlayer.Replay.PlayerName} ({_replayPlayer.Replay.SourceFormat.ToUpperInvariant()}) · no guardado";
+                resultsScreen.PlaybackReplay = _replayPlayer.Replay;
+            }
+            else if (_replayRecorder.Frames.Count > 0)
+            {
+                resultsScreen.RecordedReplayFrames = _replayRecorder.ToFrameList();
+            }
             _stateManager.ChangeState(GameState.Results, resultsScreen);
         }
 

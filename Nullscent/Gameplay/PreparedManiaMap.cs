@@ -9,6 +9,7 @@ using System.Threading.Tasks;
 using Nullscent.Beatmap;
 using Nullscent.Rulesets.Mania.Beatmaps;
 using Nullscent.Rulesets.Mania.Mods;
+using Nullscent.Rulesets.Mania.Replays;
 using Nullscent.Skin;
 using Nullscent.IO;
 using Nullscent.Audio;
@@ -18,7 +19,7 @@ namespace Nullscent.Gameplay;
 internal sealed record DecodedBackground(byte[] Pixels, int Width, int Height);
 
 internal sealed record PreparedManiaMap(Beatmap.Beatmap Original, ManiaBeatmap Converted,
-    ManiaAutoplay? Auto, int NoteCount, int HoldCount, double FirstNoteTime,
+    ManiaReplay? AutoReplay, int NoteCount, int HoldCount, double FirstNoteTime,
     DecodedBackground? Background = null, PreparedAudioTrack? Audio = null)
 {
     public PreparedManiaMap Retry(IReadOnlyList<ManiaMod> mods) =>
@@ -35,7 +36,7 @@ internal sealed record PreparedManiaMap(Beatmap.Beatmap Original, ManiaBeatmap C
             if (mod is ManiaModRandom) converter.ApplyRandomization(chart.HitObjects);
             if (mod is ManiaModMirror) converter.ApplyMirror(chart.HitObjects);
         }
-        var auto = mods.Any(mod => mod is ManiaModAutoplay) ? new ManiaAutoplay(chart.HitObjects, chart.KeyCount) : null;
+        var auto = mods.Any(mod => mod is ManiaModAutoplay) ? ManiaReplayPlayer.GenerateAutoReplay(chart.HitObjects, chart.KeyCount, map.Hash, map.Metadata.Title, map.Metadata.Artist, map.Metadata.Version, ManiaModRate.From(mods)) : null;
         var bg = retry != null ? retry.Background :
             TryDecodeBackgroundOffThread(BeatmapMediaPath.Resolve(map.Directory, map.Metadata.BackgroundFilename));
         _ = map.MostCommonBPM; // Compute the scroll timeline before the gameplay thread needs it.

@@ -17,6 +17,7 @@ namespace Nullscent.Core
         public static void RunAll()
         {
             UiPaletteSelfTests.RunAll();
+            Rulesets.Mania.Replays.ReplaySelfTests.RunAll();
             var control = new Rectangle(10, 450, 110, 22);
             var options = UiDropdown.Bounds(control, 600, 6);
             Check(options.Bottom == control.Top && UiDropdown.Hit(options, options.Location, 3) == 3 &&

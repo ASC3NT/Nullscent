@@ -10,6 +10,7 @@ using Nullscent.Gameplay;
 using Nullscent.Rulesets.Mania.Beatmaps;
 using Nullscent.Rulesets.Mania.Judgements;
 using Nullscent.Rulesets.Mania.Mods;
+using Nullscent.Rulesets.Mania.Replays;
 using Nullscent.Rulesets.Mania.Scoring;
 using Nullscent.Screens;
 using Nullscent.UI;
@@ -44,6 +45,10 @@ namespace Nullscent.Rulesets.Mania.UI
         private string? _scoreSaveNotice;
         internal IReadOnlyList<HitErrorSample>? HitErrorSamples { get; set; }
         internal string? NonScoringNotice { get; set; }
+        internal List<ManiaReplayFrame>? RecordedReplayFrames { get; set; }
+        internal ManiaReplay? PlaybackReplay { get; set; }
+        private string? _savedReplayPath;
+        private string? _savedBeatmapPath;
         private HitTimingStats _timingStats;
 
         private TrueTypeFontRenderer? _fontRenderer;
@@ -109,6 +114,8 @@ namespace Nullscent.Rulesets.Mania.UI
             _displayVersion = difficulty.DifficultyName;
             _displayKeyCount = difficulty.KeyCount;
             _backgroundDirectory = set.Directory;
+            _savedReplayPath = savedScore.ReplayFile;
+            _savedBeatmapPath = difficulty.FilePath;
         }
 
         public void Initialize()
@@ -153,6 +160,50 @@ namespace Nullscent.Rulesets.Mania.UI
                 modsText = string.Join(",", _activeMods.Select(m => m.Acronym));
             }
 
+            string? replayFilePath = null;
+            if (RecordedReplayFrames != null && RecordedReplayFrames.Count > 0)
+            {
+                try
+                {
+                    var replay = new ManiaReplay
+                    {
+                        SourceFormat = "nsr",
+                        BeatmapHash = _beatmap.Hash,
+                        BeatmapTitle = _displayTitle,
+                        BeatmapArtist = _displayArtist,
+                        DifficultyName = _displayVersion,
+                        KeyCount = _displayKeyCount,
+                        PlayerName = "Guest",
+                        Mods = modsText,
+                        Rate = ManiaModRate.From(_activeMods),
+                        IsScoreV1 = _scoreProcessor.UsesScoreV1,
+                        Score = _scoreProcessor.Score,
+                        MaxCombo = _scoreProcessor.MaxCombo,
+                        Accuracy = _scoreProcessor.AccuracyPercent,
+                        Grade = _scoreProcessor.Rank.ToString(),
+                        PerfectCount = _scoreProcessor.Statistics.GetValueOrDefault(HitResult.Perfect),
+                        GreatCount = _scoreProcessor.Statistics.GetValueOrDefault(HitResult.Great),
+                        GoodCount = _scoreProcessor.Statistics.GetValueOrDefault(HitResult.Good),
+                        OkCount = _scoreProcessor.Statistics.GetValueOrDefault(HitResult.Ok),
+                        MehCount = _scoreProcessor.Statistics.GetValueOrDefault(HitResult.Meh),
+                        MissCount = _scoreProcessor.Statistics.GetValueOrDefault(HitResult.Miss),
+                        UnstableRate = _timingStats.HasData ? _timingStats.UnstableRate : null,
+                        MeanOffsetMs = _timingStats.HasData ? _timingStats.MeanMs : null,
+                        PlayedAtUtc = DateTime.UtcNow,
+                        Frames = RecordedReplayFrames
+                    };
+                    string fileName = $"{DateTime.UtcNow:yyyyMMdd_HHmmss}_{(_beatmap.Hash.Length >= 8 ? _beatmap.Hash[..8] : "map")}.nsr";
+                    replayFilePath = Path.Combine(NsrReplayCodec.GetReplaysDirectory(), fileName);
+                    NsrReplayCodec.Save(replayFilePath, replay);
+                    _savedReplayPath = replayFilePath;
+                    PlaybackReplay = replay;
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"[ManiaResultsScreen] Failed to save .nsr replay: {ex.Message}");
+                }
+            }
+
             var localScore = new LocalScore
             {
                 PlayerName = "Guest",
@@ -169,6 +220,7 @@ namespace Nullscent.Rulesets.Mania.UI
                 MissCount = _scoreProcessor.Statistics.GetValueOrDefault(HitResult.Miss),
                 UnstableRate = _timingStats.HasData ? _timingStats.UnstableRate : null,
                 MeanOffsetMs = _timingStats.HasData ? _timingStats.MeanMs : null,
+                ReplayFile = replayFilePath,
                 Grade = _scoreProcessor.Rank.ToString(),
                 Mods = modsText,
                 Date = System.DateTime.Now
@@ -200,6 +252,10 @@ namespace Nullscent.Rulesets.Mania.UI
             {
                 RetryBeatmap();
             }
+            if (IsKeyPressed(currentKeyboardState, Keys.W))
+                WatchReplay();
+            if (IsKeyPressed(currentKeyboardState, Keys.E))
+                ExportReplay();
 
             _previousKeyboardState = currentKeyboardState;
         }
@@ -423,7 +479,7 @@ namespace Nullscent.Rulesets.Mania.UI
             }
 
             _fontRenderer.SetFontSize(Math.Max(13, (int)MathF.Round(16f * uiScale)));
-            _fontRenderer.DrawTextCentered("Enter/Esc: Volver al selector  |  R: Reintentar",
+            _fontRenderer.DrawTextCentered("Enter/Esc: Volver  |  R: Reintentar  |  W: Ver Replay  |  E: Exportar .nsr",
                 screenWidth / 2, screenHeight - (int)MathF.Round(32f * uiScale),
                 WithAlpha(new Color(180, 180, 200), footerAlpha), 1.0f);
 
@@ -525,6 +581,104 @@ namespace Nullscent.Rulesets.Mania.UI
         internal PreparedManiaMap? SessionMap { get; set; }
 
         private static ScoreRank ParseRank(string grade) => grade?.ToUpperInvariant() switch { "SS" or "X" or "XH" => ScoreRank.X, "S" or "SH" => ScoreRank.S, "A" => ScoreRank.A, "B" => ScoreRank.B, "C" => ScoreRank.C, _ => ScoreRank.D };
+
+        private ManiaReplay? ResolveReplayForPlayback()
+        {
+            if (PlaybackReplay != null && PlaybackReplay.Frames.Count > 0)
+                return PlaybackReplay;
+            if (!string.IsNullOrWhiteSpace(_savedReplayPath) && File.Exists(_savedReplayPath))
+            {
+                try { return PlaybackReplay = NsrReplayCodec.Load(_savedReplayPath); }
+                catch (Exception ex) { _game.Notify("No se pudo cargar el replay .nsr.", NoticeKind.Warning, ex); }
+            }
+            return null;
+        }
+
+        private void WatchReplay()
+        {
+            var replay = ResolveReplayForPlayback();
+            if (replay == null)
+            {
+                _game.Notify("No hay un replay guardado para este registro.", NoticeKind.Warning);
+                return;
+            }
+            string? mapPath = _beatmap?.FilePath ?? _savedBeatmapPath;
+            if (string.IsNullOrWhiteSpace(mapPath) || !File.Exists(mapPath))
+            {
+                _game.Notify("No se encontró el archivo .osu para reproducir el replay.", NoticeKind.Warning);
+                return;
+            }
+            try
+            {
+                var mods = BuildModsFromReplay(replay);
+                var parsed = Beatmap.BeatmapParser.Parse(mapPath);
+                parsed.UseLegacyTempo = _settings.GameplayRuleset == ManiaGameplayRuleset.Stable;
+                var prepared = SessionMap?.Retry(mods) ?? PreparedManiaMap.From(parsed, mods);
+                var gameplay = new ManiaGameplayScreen(_game, _graphicsDevice, _spriteBatch, _stateManager,
+                    _audioEngine, _inputManager, _game.HitSoundPlayer, _settings, prepared, mods)
+                {
+                    ExternalReplay = replay
+                };
+                _stateManager.ChangeState(GameState.Gameplay, gameplay);
+            }
+            catch (Exception ex)
+            {
+                _game.Notify("No se pudo iniciar el reproductor de replay.", NoticeKind.Error, ex);
+            }
+        }
+
+        private void ExportReplay()
+        {
+            var replay = ResolveReplayForPlayback();
+            if (replay == null)
+            {
+                _game.Notify("No hay replay disponible para exportar.", NoticeKind.Warning);
+                return;
+            }
+            try
+            {
+                using var sfd = new System.Windows.Forms.SaveFileDialog
+                {
+                    Title = "Exportar Replay Nullscent (.nsr)",
+                    Filter = "Nullscent Replay (*.nsr)|*.nsr",
+                    FileName = $"{_displayArtist} - {_displayTitle} [{_displayVersion}].nsr"
+                };
+                foreach (char bad in Path.GetInvalidFileNameChars())
+                    sfd.FileName = sfd.FileName.Replace(bad, '_');
+                if (sfd.ShowDialog() == System.Windows.Forms.DialogResult.OK)
+                {
+                    NsrReplayCodec.Save(sfd.FileName, replay);
+                    _game.Notify($"Replay exportado: {Path.GetFileName(sfd.FileName)}");
+                }
+            }
+            catch (Exception ex)
+            {
+                _game.Notify("No se pudo exportar el replay .nsr.", NoticeKind.Error, ex);
+            }
+        }
+
+        internal static List<ManiaMod> BuildModsFromReplay(ManiaReplay replay)
+        {
+            var mods = new List<ManiaMod>();
+            var tokens = (replay.Mods ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            foreach (string token in tokens)
+            {
+                switch (token.ToUpperInvariant())
+                {
+                    case "EZ": mods.Add(new ManiaModEasy()); break;
+                    case "NF": mods.Add(new ManiaModNoFail()); break;
+                    case "HR": mods.Add(new ManiaModHardRock()); break;
+                    case "HD": mods.Add(new ManiaModHidden()); break;
+                    case "FL": mods.Add(new ManiaModFlashlight()); break;
+                    case "MR": mods.Add(new ManiaModMirror()); break;
+                    case "DT": mods.Add(new ManiaModDoubleTime()); break;
+                    case "HT": mods.Add(new ManiaModHalfTime()); break;
+                }
+            }
+            if (Math.Abs(replay.Rate - 1.0) >= 0.005 && !mods.Exists(m => m is ManiaModDoubleTime or ManiaModHalfTime or ManiaModRateAdjust))
+                mods.Add(new ManiaModRateAdjust(replay.Rate));
+            return mods;
+        }
 
         private void RetryBeatmap() => _retry ??= _beatmap == null ? null : Task.Run(() =>
             SessionMap?.Retry(_activeMods) ?? PreparedManiaMap.From(_beatmap, _activeMods));

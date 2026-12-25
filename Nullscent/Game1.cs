@@ -257,7 +257,11 @@ namespace Nullscent
 
         public void RefreshLibrary(bool rescanDisk = true)
         {
-            _libraryIndex.Invalidate(rescanDisk);
+            if (rescanDisk)
+            {
+                if (!_libraryIndex.RequestRefresh()) return;
+            }
+            else _libraryIndex.Invalidate();
             _refreshSkinCatalog = true;
             if (_stateManager?.CurrentScreen is SongSelectScreen selector) selector.TriggerRescan();
         }
@@ -557,7 +561,7 @@ namespace Nullscent
             _fileDropManager = new FileDropManager(Window, _settings.SongsDirectory, skinsRoot, _skinCatalog);
             _fileDropManager.OnBeatmapImported += path =>
             {
-                _libraryIndex.Invalidate();
+                _libraryIndex.RequestRefresh(imported: true);
                 if (_stateManager?.CurrentScreen is SongSelectScreen songSelect)
                     songSelect.TriggerRescan(path);
                 Notify($"Mapa importado: {Path.GetFileName(path)}");

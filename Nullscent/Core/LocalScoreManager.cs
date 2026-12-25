@@ -18,6 +18,16 @@ namespace Nullscent.Core
         public string Mods { get; set; } = "None";
         public DateTime Date { get; set; } = DateTime.Now;
         public bool IsScoreV1 { get; set; }
+        public double Rate { get; set; } = 1.0;
+        public int PerfectCount { get; set; }
+        public int GreatCount { get; set; }
+        public int GoodCount { get; set; }
+        public int OkCount { get; set; }
+        public int MehCount { get; set; }
+        public int MissCount { get; set; }
+        public double? UnstableRate { get; set; }
+        public double? MeanOffsetMs { get; set; }
+        public string? ReplayFile { get; set; }
 
         internal bool IsAuto => (Mods ?? string.Empty).Split(',', StringSplitOptions.TrimEntries)
             .Any(mod => mod.Equals("AT", StringComparison.OrdinalIgnoreCase));

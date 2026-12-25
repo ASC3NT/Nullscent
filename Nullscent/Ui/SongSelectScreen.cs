@@ -178,6 +178,15 @@ namespace Nullscent.UI
                     if (ch is >= 'A' and <= 'Z') return (ch - 'A' + 1, $"artist:{ch}", ch.ToString());
                     if (char.IsDigit(ch)) return (0, "artist:0-9", "0 – 9");
                     return (99, "artist:#", "#");
+                case GroupMode.Favorites:
+                    return PracticeCollectionsStore.Instance.HasAnyFavorite(set)
+                        ? (0, "fav:yes", "Favoritos")
+                        : (1, "fav:no", "Otros mapas");
+                case GroupMode.Collections:
+                    string? listName = PracticeCollectionsStore.Instance.FirstListFor(set);
+                    return listName != null
+                        ? (0, $"col:{listName}", listName)
+                        : (1, "col:none", "Sin lista");
                 default:
                     return (0, "", "");
             }
@@ -346,7 +355,7 @@ namespace Nullscent.UI
         private readonly object _bgResultGate = new();
         private (int Generation, string Directory, DecodedBackground? Decoded)? _completedBackground;
         public enum SortMode { Artist, Title, Creator, Stars, BPM, Length, Keys }
-        public enum GroupMode { None, Stars, Keys, Artist, BPM }
+        public enum GroupMode { None, Stars, Keys, Artist, BPM, Favorites, Collections }
         private SortMode _currentSortMode = SortMode.Artist;
         private GroupMode _currentGroupMode = GroupMode.None;
 
@@ -558,6 +567,13 @@ namespace Nullscent.UI
                 ScrollToSelected();
                 SaveSessionState();
             }
+            // F4: marcar/desmarcar favorito; Shift+F4: añadir/quitar de lista de práctica
+            if (IsKeyPressed(currentKeyboardState, Keys.F4) && _songList?.SelectedDifficulty is { } f4Diff)
+            {
+                bool shift = currentKeyboardState.IsKeyDown(Keys.LeftShift) || currentKeyboardState.IsKeyDown(Keys.RightShift);
+                if (shift) TogglePracticeList(f4Diff);
+                else ToggleFavorite(f4Diff);
+            }
 
             int mouseScrollDelta = currentMouseState.ScrollWheelValue - _prevMouseState.ScrollWheelValue;
             if (!_showModsOverlay && mouseScrollDelta != 0 && currentMouseState.X >= _game.WindowWidth * 0.55f &&
@@ -662,6 +678,25 @@ namespace Nullscent.UI
                 if (isModsHovered && currentMouseState.LeftButton == ButtonState.Pressed && _prevMouseState.LeftButton == ButtonState.Released)
                 {
                     _showModsOverlay = true;
+                }
+                bool leftClickNow = currentMouseState.LeftButton == ButtonState.Pressed && _prevMouseState.LeftButton == ButtonState.Released;
+                if (leftClickNow && _songList?.SelectedDifficulty is { } activeDiff)
+                {
+                    if (_favButtonBounds.Contains(currentMouseState.Position))
+                        ToggleFavorite(activeDiff);
+                    else if (_practiceListButtonBounds.Contains(currentMouseState.Position))
+                        TogglePracticeList(activeDiff);
+                    else
+                    {
+                        for (int sIdx = 0; sIdx < _visibleScoreCards && sIdx < _selectedScores.Count; sIdx++)
+                        {
+                            if (_scoreCardBounds[sIdx].Contains(currentMouseState.Position))
+                            {
+                                OpenSavedScoreResults(_selectedScores[sIdx], _songList.SelectedBeatmapSet!, activeDiff);
+                                break;
+                            }
+                        }
+                    }
                 }
 
                 // Tecla F1 para abrir mods
@@ -1553,6 +1588,10 @@ namespace Nullscent.UI
         private string _nameLabel = "", _statsLabel = "", _odLabel = "", _hpLabel = "";
         private readonly Dictionary<(SortMode, GroupMode), string> _sortGroupLabels = new();
         private readonly (LocalScore? Score, string Text, string Grade)[] _rankLabels = new (LocalScore?, string, string)[3];
+        private readonly Rectangle[] _scoreCardBounds = new Rectangle[3];
+        private int _visibleScoreCards;
+        private Rectangle _favButtonBounds;
+        private Rectangle _practiceListButtonBounds;
 
         private string FormatStars(double? stars)
         {
@@ -1665,13 +1704,36 @@ namespace Nullscent.UI
 
                 y += 24;
 
-                // Rankings locales
+                // Botones rápidos de Favorito (F4) y Lista de práctica (Shift+F4)
                 int panelBottom = panelY + panelHeight - 10;
+                var mousePos = _game.GetUiMouseState().Position;
+                bool isFav = PracticeCollectionsStore.Instance.IsFavorite(selectedDiff);
+                bool inPractice = PracticeCollectionsStore.Instance.IsInList(PracticeCollectionsStore.DefaultPracticeList, selectedDiff);
+                int actionBtnW = Math.Clamp((innerWidth - 10) / 2, 95, 170);
+                int actionBtnH = 26;
+                if (y + actionBtnH <= panelBottom)
+                {
+                    _favButtonBounds = new Rectangle(x, y, actionBtnW, actionBtnH);
+                    _practiceListButtonBounds = new Rectangle(x + actionBtnW + 10, y, actionBtnW, actionBtnH);
+                    UiButton.Draw(ui, _favButtonBounds, isFav ? "★ Favorito (F4)" : "☆ Favorito (F4)",
+                        active: isFav, hovered: _favButtonBounds.Contains(mousePos), role: UiType.Label);
+                    UiButton.Draw(ui, _practiceListButtonBounds, inPractice ? "✓ En Práctica" : "+ Práctica",
+                        active: inPractice, hovered: _practiceListButtonBounds.Contains(mousePos), role: UiType.Label);
+                    y += actionBtnH + 10;
+                }
+                else
+                {
+                    _favButtonBounds = Rectangle.Empty;
+                    _practiceListButtonBounds = Rectangle.Empty;
+                }
+
+                // Rankings locales clicables (abren pantalla completa de Results)
+                _visibleScoreCards = 0;
                 if (y + 20 > panelBottom) return;
                 ui.Use(UiType.Section);
                 ui.Font.DrawText(_settings.GameplayRuleset == ManiaGameplayRuleset.Stable
-                    ? "LOCAL RANKINGS · SCOREV1:" : "LOCAL RANKINGS · NORMALIZED:", x, y, palette.AccentText);
-                y += 20;
+                    ? "LOCAL RANKINGS · SCOREV1 (clic para ver detalles):" : "LOCAL RANKINGS · NORMALIZED (clic para ver detalles):", x, y, palette.AccentText);
+                y += 22;
 
                 var localScores = _selectedScores;
                 if (localScores.Count == 0)
@@ -1679,30 +1741,40 @@ namespace Nullscent.UI
                     if (y + 14 <= panelBottom)
                     {
                         ui.Use(UiType.Label);
-                        ui.Font.DrawText(ui.Font.FitText("No scores set yet (play this map to set a record!)", innerWidth), x, y, palette.Muted);
+                        ui.Font.DrawText(ui.Font.FitText("Sin registros aún (juega este mapa para guardar un récord)", innerWidth), x, y, palette.Muted);
                     }
                 }
                 else
                 {
+                    int cardH = 36;
                     int displayCount = Math.Min(3, localScores.Count);
-                    ui.Use(UiType.Label);
                     for (int i = 0; i < displayCount; i++)
                     {
-                        if (y + 16 > panelBottom) break;
+                        if (y + cardH > panelBottom) break;
                         var score = localScores[i];
                         ref var rank = ref _rankLabels[i];
                         if (rank.Score != score)
                         {
                             string modsStr = score.Mods == "None" ? "" : $" +{score.Mods}";
-                            rank = (score, $"#{i + 1} {score.PlayerName} - {score.Score:N0} ({score.Accuracy:F2}%){modsStr}", $"[{score.Grade}]");
+                            rank = (score, $"#{i + 1}  {score.Score:N0}  ·  {score.Accuracy:F2}%  ·  {score.MaxCombo}x{modsStr}", score.Grade);
                         }
+
+                        var cardRect = new Rectangle(x, y, innerWidth, cardH);
+                        _scoreCardBounds[i] = cardRect;
+                        _visibleScoreCards = i + 1;
+                        bool cardHovered = cardRect.Contains(mousePos);
+                        ui.Font.DrawBox(cardRect, cardHovered ? palette.Hover : palette.Control);
+                        ui.Font.DrawBoxBorder(cardRect, cardHovered ? palette.Accent : palette.Outline, cardHovered ? 2 : 1);
 
                         Color gradeColor = score.Grade.Contains("SS") || score.Grade.Contains("S") ? palette.Rating : palette.Secondary;
                         if (score.Grade.Contains("XH") || score.Grade.Contains("SH")) gradeColor = palette.Highlight;
 
-                        ui.Font.DrawText(rank.Grade, x, y, gradeColor);
-                        ui.Font.DrawText(ui.Font.FitText(rank.Text, Math.Max(60, innerWidth - 40)), x + 40, y, palette.Text);
-                        y += 18;
+                        ui.Use(UiType.Section);
+                        ui.Font.DrawText(rank.Grade, cardRect.X + 10, cardRect.Y + 9, gradeColor);
+                        ui.Use(UiType.Label);
+                        ui.Font.DrawText(ui.Font.FitText(rank.Text, Math.Max(60, innerWidth - 110)), cardRect.X + 46, cardRect.Y + 10, palette.Text);
+                        ui.Font.DrawTextRight("Ver >", cardRect.Right - 10, cardRect.Y + 10, cardHovered ? palette.AccentText : palette.Secondary);
+                        y += cardH + 6;
                     }
                 }
             }
@@ -1787,6 +1859,38 @@ namespace Nullscent.UI
         private bool IsKeyPressed(KeyboardState current, Keys key)
         {
             return current.IsKeyDown(key) && _previousKeyboardState.IsKeyUp(key);
+        }
+
+        private void ToggleFavorite(BeatmapDifficulty diff)
+        {
+            bool added = PracticeCollectionsStore.Instance.ToggleFavorite(diff);
+            _game.Notify(added ? "Añadido a Favoritos" : "Quitado de Favoritos");
+            if (_currentGroupMode == GroupMode.Favorites)
+            {
+                RebuildCarouselItems();
+                ScrollToSelected();
+            }
+        }
+
+        private void TogglePracticeList(BeatmapDifficulty diff)
+        {
+            bool added = PracticeCollectionsStore.Instance.ToggleInList(PracticeCollectionsStore.DefaultPracticeList, diff);
+            _game.Notify(added ? $"Añadido a '{PracticeCollectionsStore.DefaultPracticeList}'" : $"Quitado de '{PracticeCollectionsStore.DefaultPracticeList}'");
+            if (_currentGroupMode == GroupMode.Collections)
+            {
+                RebuildCarouselItems();
+                ScrollToSelected();
+            }
+        }
+
+        private void OpenSavedScoreResults(LocalScore score, BeatmapSet set, BeatmapDifficulty diff)
+        {
+            SaveSessionState();
+            _audioEngine.Stop();
+            var results = new Rulesets.Mania.UI.ManiaResultsScreen(
+                _game, _graphicsDevice, _spriteBatch, _stateManager,
+                _audioEngine, _inputManager, _settings, score, set, diff);
+            _stateManager.ChangeState(GameState.Results, results);
         }
 
         private static string FormatTime(int milliseconds)

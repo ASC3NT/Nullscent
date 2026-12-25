@@ -31,10 +31,16 @@ namespace Nullscent.Rulesets.Mania.UI
         private readonly InputManager _inputManager;
         private readonly GameSettings _settings;
 
-        private readonly ManiaScoreProcessor _scoreProcessor;
-        private readonly Beatmap.Beatmap _beatmap;
-        private readonly ManiaBeatmap _maniaBeatmap;
+        private readonly ManiaScoreProcessor? _scoreProcessor;
+        private readonly Beatmap.Beatmap? _beatmap;
+        private readonly ManiaBeatmap? _maniaBeatmap;
         private readonly List<ManiaMod> _activeMods;
+        private readonly LocalScore? _savedScore;
+        private readonly string _displayTitle;
+        private readonly string _displayArtist;
+        private readonly string _displayVersion;
+        private readonly int _displayKeyCount;
+        private readonly string? _backgroundDirectory;
         private string? _scoreSaveNotice;
 
         private TrueTypeFontRenderer? _fontRenderer;
@@ -67,6 +73,39 @@ namespace Nullscent.Rulesets.Mania.UI
             _beatmap = beatmap;
             _maniaBeatmap = maniaBeatmap;
             _activeMods = activeMods;
+            _displayTitle = beatmap.Metadata.Title;
+            _displayArtist = beatmap.Metadata.Artist;
+            _displayVersion = beatmap.Metadata.Version;
+            _displayKeyCount = maniaBeatmap.KeyCount;
+            _backgroundDirectory = beatmap.Directory;
+        }
+
+        public ManiaResultsScreen(
+            Game1 game,
+            GraphicsDevice graphicsDevice,
+            SpriteBatch spriteBatch,
+            GameStateManager stateManager,
+            AudioEngine audioEngine,
+            InputManager inputManager,
+            GameSettings settings,
+            LocalScore savedScore,
+            BeatmapSet set,
+            BeatmapDifficulty difficulty)
+        {
+            _game = game;
+            _graphicsDevice = graphicsDevice;
+            _spriteBatch = spriteBatch;
+            _stateManager = stateManager;
+            _audioEngine = audioEngine;
+            _inputManager = inputManager;
+            _settings = settings;
+            _savedScore = savedScore;
+            _activeMods = new List<ManiaMod>();
+            _displayTitle = set.DisplayTitle;
+            _displayArtist = set.DisplayArtist;
+            _displayVersion = difficulty.DifficultyName;
+            _displayKeyCount = difficulty.KeyCount;
+            _backgroundDirectory = set.Directory;
         }
 
         public void Initialize()
@@ -79,6 +118,16 @@ namespace Nullscent.Rulesets.Mania.UI
             _pixel = new Texture2D(_graphicsDevice, 1, 1);
             _pixel.SetData(new[] { Color.White });
             LoadBackground();
+
+            if (_savedScore != null)
+            {
+                string modeLabel = _savedScore.IsScoreV1 ? "ScoreV1" : "Normalized";
+                _scoreSaveNotice = $"Registro guardado ({modeLabel})  ·  {_savedScore.Date:yyyy-MM-dd HH:mm}";
+                return;
+            }
+
+            if (_scoreProcessor == null || _beatmap == null)
+                return;
 
             if (_activeMods.Any(mod => mod is ManiaModAutoplay))
             {
@@ -100,6 +149,13 @@ namespace Nullscent.Rulesets.Mania.UI
                 MaxCombo = _scoreProcessor.MaxCombo,
                 Accuracy = _scoreProcessor.AccuracyPercent,
                 IsScoreV1 = _scoreProcessor.UsesScoreV1,
+                Rate = ManiaModRate.From(_activeMods),
+                PerfectCount = _scoreProcessor.Statistics.GetValueOrDefault(HitResult.Perfect),
+                GreatCount = _scoreProcessor.Statistics.GetValueOrDefault(HitResult.Great),
+                GoodCount = _scoreProcessor.Statistics.GetValueOrDefault(HitResult.Good),
+                OkCount = _scoreProcessor.Statistics.GetValueOrDefault(HitResult.Ok),
+                MehCount = _scoreProcessor.Statistics.GetValueOrDefault(HitResult.Meh),
+                MissCount = _scoreProcessor.Statistics.GetValueOrDefault(HitResult.Miss),
                 Grade = _scoreProcessor.Rank.ToString(),
                 Mods = modsText,
                 Date = System.DateTime.Now
@@ -127,7 +183,7 @@ namespace Nullscent.Rulesets.Mania.UI
                 ReturnToSongSelect();
             }
 
-            if (IsKeyPressed(currentKeyboardState, Keys.R))
+            if (IsKeyPressed(currentKeyboardState, Keys.R) && _beatmap != null)
             {
                 RetryBeatmap();
             }
@@ -190,12 +246,12 @@ namespace Nullscent.Rulesets.Mania.UI
                 WithAlpha(UiPalette.Current.Accent, headerP), 1.0f);
 
             _fontRenderer.SetFontSize(Math.Max(14, (int)MathF.Round(18f * uiScale)));
-            string modsLabel = _activeMods.Count > 0 ? $"  +{string.Join("", _activeMods.Select(m => m.Acronym))}" : "";
-            string titleLine = _fontRenderer.FitText($"{_beatmap.Metadata.Title} - {_beatmap.Metadata.Artist}", Math.Max(120, screenWidth - 60));
+            string modsLabel = _savedScore != null ? (_savedScore.Mods != "None" && !string.IsNullOrWhiteSpace(_savedScore.Mods) ? $"  +{_savedScore.Mods}" : "") : (_activeMods.Count > 0 ? $"  +{string.Join("", _activeMods.Select(m => m.Acronym))}" : "");
+            string titleLine = _fontRenderer.FitText($"{_displayTitle} - {_displayArtist}", Math.Max(120, screenWidth - 60));
             _fontRenderer.DrawTextCentered(titleLine,
                 screenWidth / 2, (int)MathF.Round(84f * uiScale) + headerOffsetY, WithAlpha(Color.White, headerP), 1.0f);
             _fontRenderer.SetFontSize(Math.Max(13, (int)MathF.Round(15f * uiScale)));
-            string diffLine = _fontRenderer.FitText($"[{_beatmap.Metadata.Version}]  {_maniaBeatmap.KeyCount}K{modsLabel}", Math.Max(120, screenWidth - 60));
+            string diffLine = _fontRenderer.FitText($"[{_displayVersion}]  {_displayKeyCount}K{modsLabel}", Math.Max(120, screenWidth - 60));
             _fontRenderer.DrawTextCentered(diffLine,
                 screenWidth / 2, (int)MathF.Round(108f * uiScale) + headerOffsetY, WithAlpha(new Color(185, 185, 210), headerP), 1.0f);
 
@@ -203,8 +259,12 @@ namespace Nullscent.Rulesets.Mania.UI
             int leftCenterX = (int)MathF.Round(screenWidth * 0.38f);
             int centerY = screenHeight / 2;
 
-            long displayScore = (long)Math.Round(_scoreProcessor.Score * scoreRoll);
-            double displayAcc = _scoreProcessor.AccuracyPercent * accRoll;
+            long finalScore = _savedScore?.Score ?? (long)(_scoreProcessor?.Score ?? 0);
+            double finalAcc = _savedScore?.Accuracy ?? (_scoreProcessor?.AccuracyPercent ?? 0);
+            int finalMaxCombo = _savedScore?.MaxCombo ?? (_scoreProcessor?.MaxCombo ?? 0);
+            ScoreRank finalRank = _savedScore != null ? ParseRank(_savedScore.Grade) : (_scoreProcessor?.Rank ?? ScoreRank.D);
+            long displayScore = (long)Math.Round(finalScore * scoreRoll);
+            double displayAcc = finalAcc * accRoll;
 
             _fontRenderer.SetFontSize(Math.Max(34, (int)MathF.Round(56f * uiScale)));
             _fontRenderer.DrawTextCentered($"{displayScore:N0}", leftCenterX, centerY - (int)MathF.Round(110f * uiScale),
@@ -215,18 +275,18 @@ namespace Nullscent.Rulesets.Mania.UI
                 WithAlpha(UiPalette.Current.Accent, scoreAlpha), 1.0f);
 
             _fontRenderer.SetFontSize(Math.Max(16, (int)MathF.Round(22f * uiScale)));
-            _fontRenderer.DrawTextCentered($"Max Combo: {_scoreProcessor.MaxCombo}x",
+            _fontRenderer.DrawTextCentered($"Max Combo: {finalMaxCombo}x",
                 leftCenterX, centerY - (int)MathF.Round(8f * uiScale), WithAlpha(Color.Cyan, statsP), 1.0f);
 
             // Judgement breakdown (2 columns x 3 rows)
             var breakdown = new (string Label, int Count, Color Colour)[]
             {
-                ("MAX", _scoreProcessor.Statistics.GetValueOrDefault(HitResult.Perfect), new Color(160, 235, 255)),
-                ("300", _scoreProcessor.Statistics.GetValueOrDefault(HitResult.Great), new Color(255, 225, 90)),
-                ("200", _scoreProcessor.Statistics.GetValueOrDefault(HitResult.Good), new Color(110, 235, 140)),
-                ("100", _scoreProcessor.Statistics.GetValueOrDefault(HitResult.Ok), new Color(100, 175, 255)),
-                ("50",  _scoreProcessor.Statistics.GetValueOrDefault(HitResult.Meh), new Color(210, 150, 255)),
-                ("MISS", _scoreProcessor.Statistics.GetValueOrDefault(HitResult.Miss), new Color(255, 95, 95)),
+                ("MAX", _savedScore?.PerfectCount ?? _scoreProcessor?.Statistics.GetValueOrDefault(HitResult.Perfect) ?? 0, new Color(160, 235, 255)),
+                ("300", _savedScore?.GreatCount ?? _scoreProcessor?.Statistics.GetValueOrDefault(HitResult.Great) ?? 0, new Color(255, 225, 90)),
+                ("200", _savedScore?.GoodCount ?? _scoreProcessor?.Statistics.GetValueOrDefault(HitResult.Good) ?? 0, new Color(110, 235, 140)),
+                ("100", _savedScore?.OkCount ?? _scoreProcessor?.Statistics.GetValueOrDefault(HitResult.Ok) ?? 0, new Color(100, 175, 255)),
+                ("50",  _savedScore?.MehCount ?? _scoreProcessor?.Statistics.GetValueOrDefault(HitResult.Meh) ?? 0, new Color(210, 150, 255)),
+                ("MISS", _savedScore?.MissCount ?? _scoreProcessor?.Statistics.GetValueOrDefault(HitResult.Miss) ?? 0, new Color(255, 95, 95)),
             };
 
             int gridStartY = centerY + (int)MathF.Round(38f * uiScale);
@@ -250,7 +310,7 @@ namespace Nullscent.Rulesets.Mania.UI
             int rankCenterY = centerY - (int)MathF.Round(10f * uiScale);
             float stampScale = Math.Max(0.2f, 1.85f - 0.85f * rankScaleP);
 
-            string rankTexName = RankTextureName(_scoreProcessor.Rank);
+            string rankTexName = RankTextureName(finalRank);
             Texture2D? rankTex = _game.SkinManager.GetTexture(rankTexName);
             if (rankTex != null && !_game.SkinManager.IsIntentionalBlank(rankTex))
             {
@@ -269,10 +329,10 @@ namespace Nullscent.Rulesets.Mania.UI
             }
             else
             {
-                string rankText = _scoreProcessor.Rank == ScoreRank.X ? "SS" : _scoreProcessor.Rank.ToString();
+                string rankText = finalRank == ScoreRank.X ? "SS" : finalRank.ToString();
                 _fontRenderer.SetFontSize(Math.Max(48, (int)MathF.Round(124f * uiScale * stampScale)));
                 _fontRenderer.DrawTextCentered(rankText, rankCenterX, rankCenterY,
-                    WithAlpha(RankColour(_scoreProcessor.Rank), rankAlpha), 1.0f);
+                    WithAlpha(RankColour(finalRank), rankAlpha), 1.0f);
             }
 
             // Footer notice & instructions
@@ -284,7 +344,7 @@ namespace Nullscent.Rulesets.Mania.UI
             }
 
             _fontRenderer.SetFontSize(Math.Max(13, (int)MathF.Round(16f * uiScale)));
-            _fontRenderer.DrawTextCentered("Enter/Esc: Return to Song Select  |  R: Retry",
+            _fontRenderer.DrawTextCentered("Enter/Esc: Volver al selector  |  R: Reintentar",
                 screenWidth / 2, screenHeight - (int)MathF.Round(32f * uiScale),
                 WithAlpha(new Color(180, 180, 200), footerAlpha), 1.0f);
 
@@ -345,12 +405,12 @@ namespace Nullscent.Rulesets.Mania.UI
         {
             try
             {
-                if (string.IsNullOrWhiteSpace(_beatmap.Directory) || !Directory.Exists(_beatmap.Directory))
+                if (string.IsNullOrWhiteSpace(_backgroundDirectory) || !Directory.Exists(_backgroundDirectory))
                     return;
                 string? bgPath = null;
                 foreach (string ext in new[] { "*.jpg", "*.jpeg", "*.png" })
                 {
-                    var files = Directory.GetFiles(_beatmap.Directory, ext);
+                    var files = Directory.GetFiles(_backgroundDirectory, ext);
                     if (files.Length > 0)
                     {
                         bgPath = files[0];
@@ -385,7 +445,9 @@ namespace Nullscent.Rulesets.Mania.UI
 
         internal PreparedManiaMap? SessionMap { get; set; }
 
-        private void RetryBeatmap() => _retry ??= Task.Run(() =>
+        private static ScoreRank ParseRank(string grade) => grade?.ToUpperInvariant() switch { "SS" or "X" or "XH" => ScoreRank.X, "S" or "SH" => ScoreRank.S, "A" => ScoreRank.A, "B" => ScoreRank.B, "C" => ScoreRank.C, _ => ScoreRank.D };
+
+        private void RetryBeatmap() => _retry ??= _beatmap == null ? null : Task.Run(() =>
             SessionMap?.Retry(_activeMods) ?? PreparedManiaMap.From(_beatmap, _activeMods));
 
         private void CompleteRetry()

@@ -148,6 +148,13 @@ namespace Nullscent.Core
                 Check(reloaded.IsFavorite(colDiff) && reloaded.IsInList(PracticeCollectionsStore.DefaultPracticeList, colDiff), "favorites and practice lists reload from disk");
             }
             finally { if (File.Exists(colFile)) File.Delete(colFile); }
+            var customRateMods = new List<Rulesets.Mania.Mods.ManiaMod> { new Rulesets.Mania.Mods.ManiaModRateAdjust(1.25) };
+            Check(Math.Abs(Rulesets.Mania.Mods.ManiaModRate.From(customRateMods) - 1.25) < 1e-9
+                && Math.Abs(Rulesets.Mania.Mods.ManiaModRate.From(null) - 1.0) < 1e-9,
+                "ManiaModRate resolves custom rates and null collections safely");
+            var srSample = new Rulesets.Mania.Difficulty.ManiaStarRatings(4.0, 3.0, 6.0);
+            Check(Math.Abs(srSample.AtRate(1.25) - 5.0) < 1e-9 && Math.Abs(srSample.AtRate(0.50) - 2.0) < 1e-9 && Math.Abs(srSample.AtRate(2.00) - 8.0) < 1e-9,
+                "ManiaStarRatings interpolates custom rates smoothly across 0.50x-2.00x");
 
             var list = new SongList();
             list.LoadBeatmapSets(new()

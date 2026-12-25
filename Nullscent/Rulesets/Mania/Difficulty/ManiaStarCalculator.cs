@@ -10,12 +10,15 @@ namespace Nullscent.Rulesets.Mania.Difficulty
 
     public readonly record struct ManiaStarRatings(double Normal, double HalfTime, double DoubleTime)
     {
-        public double AtRate(double rate) => rate switch
+        public double AtRate(double rate)
         {
-            0.75 => HalfTime,
-            1.5 => DoubleTime,
-            _ => Normal
-        };
+            if (!double.IsFinite(rate) || Math.Abs(rate - 1.0) < 1e-6) return Normal;
+            if (Math.Abs(rate - 0.75) < 1e-6) return HalfTime;
+            if (Math.Abs(rate - 1.5) < 1e-6) return DoubleTime;
+            if (rate < 1.0)
+                return Math.Max(0.0, Normal + (Normal - HalfTime) * ((rate - 1.0) / 0.25));
+            return Math.Max(0.0, Normal + (DoubleTime - Normal) * ((rate - 1.0) / 0.50));
+        }
     }
 
     // Adapted from ppy/osu mania difficulty version 20241007 (MIT).

@@ -127,6 +127,7 @@ namespace Nullscent.Rulesets.Mania.Scoring
                     {
                         case ManiaModEasy:
                         case ManiaModNoFail:
+                        case ManiaModRateAdjust ra when ra.SpeedMultiplier < 1.0:
                         case ManiaModHalfTime:
                             multiplier *= 0.5;
                             break;

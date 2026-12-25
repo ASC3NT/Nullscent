@@ -48,6 +48,7 @@ namespace Nullscent.Gameplay
         private bool _isFailed;
         private TrueTypeFontRenderer? _fontRenderer;
         private HitErrorBar? _hitErrorBar;
+        private readonly List<HitErrorSample> _hitErrorSamples = new(1024);
         private LoadingScreen? _loadingScreen;
         private GameplayClock? _gameplayClock;
         private ManiaAutoplay? _autoplay;
@@ -955,6 +956,7 @@ namespace Nullscent.Gameplay
                 _settings, _scoreProcessor!, _originalBeatmap!, _maniaBeatmap!, _activeMods
             );
             resultsScreen.SessionMap = _prepared;
+            resultsScreen.HitErrorSamples = _hitErrorSamples;
             _stateManager.ChangeState(GameState.Results, resultsScreen);
         }
 
@@ -1125,6 +1127,7 @@ namespace Nullscent.Gameplay
         /// </summary>
         private void OnJudgementOccurred(HitResult result, double offsetMs, double eventTime)
         {
+            _hitErrorSamples.Add(new HitErrorSample(eventTime, offsetMs, result));
             _hitErrorBar?.RecordHit(offsetMs, result, eventTime / ManiaModRate.From(_activeMods));
         }
 

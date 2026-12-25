@@ -400,6 +400,7 @@ namespace Nullscent
                 Console.WriteLine($"[Game1] Initial ExclusiveFullscreen {_settings.WindowWidth}x{_settings.WindowHeight} is not natively supported by adapter; starting in Borderless.");
                 initialMode = WindowDisplayMode.Borderless;
             }
+            initialMode = _displayController.PrepareStartup(_settings.WindowWidth, _settings.WindowHeight, initialMode);
             SetDisplayParameters(_settings.WindowWidth, _settings.WindowHeight, initialMode);
             _lastValidWidth = _settings.WindowWidth;
             _lastValidHeight = _settings.WindowHeight;
@@ -1098,11 +1099,15 @@ namespace Nullscent
                 _lastValidFullscreen = mode != WindowDisplayMode.Windowed;
                 _refreshRateDirty = true;
 
-                _settings.WindowWidth = width;
-                _settings.WindowHeight = height;
-                _settings.DisplayMode = mode;
-                _settings.Fullscreen = _lastValidFullscreen;
-                _settings.Save();
+                if (_settings.WindowWidth != width || _settings.WindowHeight != height ||
+                    _settings.EffectiveDisplayMode != mode || _settings.Fullscreen != _lastValidFullscreen)
+                {
+                    _settings.WindowWidth = width;
+                    _settings.WindowHeight = height;
+                    _settings.DisplayMode = mode;
+                    _settings.Fullscreen = _lastValidFullscreen;
+                    _settings.Save();
+                }
 
                 Console.WriteLine($"[Game1] Display applied: {WindowWidth}x{WindowHeight} (requested {width}x{height}, mode: {mode}, hardwareModeSwitch: {_graphics.HardwareModeSwitch}, recovery: {request.IsRecovery})");
                 return true;

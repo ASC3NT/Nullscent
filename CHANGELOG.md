@@ -1,5 +1,25 @@
 # Cambios de Nullscent
 
+## [0.1.3-Alpha]
+
+### Añadido
+- Motor completo de Replays locales: grabación, reproducción, exportación/importación `.nsr` e importación de `.osr` (decodificador LZMA puro en C#), con Autoplay ejecutándose como replay.
+- Herramientas de práctica: tasas personalizadas (`0,50×–2,00×` en pasos de `0,05×`), bucle de secciones A–B (`F8`/`F9`), métricas reales en tiempo real y resultados (UR, media Early/Late, ratio MA:PA y gráfico de dispersión con marcas de Miss).
+- Agrupación y ordenamiento avanzado en Song Select (`F2` mapa aleatorio, `Shift+F2` anterior, `F3` ordenamiento, `F4` agrupación), tarjetas de récords locales clicables hacia Results, Favoritos y Listas de práctica.
+- Control rápido global de volumen (consola vertical interactiva de 3 canales `MST`/`MUS`/`SFX` acoplada al borde derecho, usable con cursor, rueda, arrastre o atajos `Alt`).
+- Barra lateral vertical de íconos generados por código y buscador en vivo en Ajustes (`Ctrl+O`).
+- Sistema de diseño nativo y temas configurables en Apariencia con vista previa y exportación/importación.
+
+### Mejorado
+- Curva perceptual de volumen y headroom equilibrado para hitsounds, haciendo usable todo el rango `0–100%`.
+- Refresco manual (`F5`) silencioso sin ocultar el carrusel, preselección central en navegación y secuencia animada original en Fail.
+- Estabilidad de `RawKeyboardInput` ante concurrencia y pérdida de foco, y optimizaciones de arranque y caché en menús y selector.
+
+### Corregido
+- Eliminado el hitsound indebido al soltar la cola de una Long Note (LN).
+- Conservación de la altura lógica en texturas repetidas de LN y correcciones visuales de superposición en Mods, Fail y barra superior de Song Select.
+- Inclusión del ícono de aplicación (`Icon.ico`) tanto en el ejecutable compilado como en la ventana en builds Release/single-file.
+
 ## [0.1.2-Alpha]
 
 ### Añadido

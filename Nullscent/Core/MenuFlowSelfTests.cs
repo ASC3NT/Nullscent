@@ -203,6 +203,14 @@ namespace Nullscent.Core
                 Check(ml.Panel.Contains(lastMod) && lastMod.Bottom < ml.RateReset.Top && ml.RateReset.Bottom < ml.CloseButton.Top && ml.Panel.Contains(ml.CloseButton),
                     $"Mods overlay keeps all mod cards, rate bar, and Close inside panel without overlap at {mw}x{mh}");
             }
+            var rng = new Random(42);
+            for (int trial = 0; trial < 20; trial++)
+            {
+                int picked = SongSelectScreen.PickRandomSetIndex(10, 3, rng);
+                Check(picked >= 0 && picked < 10 && picked != 3, "F2 random pick stays in bounds and avoids repeating current set");
+            }
+            Check(SongSelectScreen.PickRandomSetIndex(1, 0, rng) == 0 && SongSelectScreen.PickRandomSetIndex(0, 0, rng) == -1,
+                "F2 random pick handles single-set and empty libraries safely");
 
             var list = new SongList();
             list.LoadBeatmapSets(new()

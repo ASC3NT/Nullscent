@@ -327,6 +327,11 @@ namespace Nullscent.Screens
             string footer = "UP/DOWN/WS: Navigate  |  ENTER: Select  |  ESC: Exit";
             _fontRenderer.DrawTextCentered(footer, new Vector2(_game.WindowWidth / 2, _game.WindowHeight - 35), Palette.CanvasText, 1.0f);
 
+            // Etiqueta de versión y canal en esquina inferior izquierda (fácilmente revertible)
+            ui.Use(UiType.Micro, uiScale, 11);
+            _fontRenderer.DrawText($"Nullscent v{AppBuildInfo.Version} · {AppBuildInfo.ChannelDisplayName(_game.Settings.UpdateChannel)}",
+                new Vector2(18, _game.WindowHeight - 26), Palette.AccentText * 0.85f);
+
             // Dibujar diálogo de confirmación de salida
             if (_exitOverlayAlpha > 0.01f)
             {

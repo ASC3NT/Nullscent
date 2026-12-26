@@ -325,6 +325,11 @@ namespace Nullscent.Config
         /// </summary>
         public bool CompressScreenshots { get; set; } = true;
 
+        /// <summary>
+        /// Bloquea las teclas Windows (Izq/Der) únicamente durante gameplay activo.
+        /// </summary>
+        public bool DisableWindowsKeyInGameplay { get; set; } = false;
+
         // === ACTUALIZACIONES Y COMPATIBILIDAD DE DATOS ===
 
         /// <summary>
@@ -495,6 +500,7 @@ namespace Nullscent.Config
             UseSkinHitsounds = defaults.UseSkinHitsounds;
             CursorSize = defaults.CursorSize;
             CompressScreenshots = defaults.CompressScreenshots;
+            DisableWindowsKeyInGameplay = defaults.DisableWindowsKeyInGameplay;
 
             Console.WriteLine("[GameSettings] Reset to defaults");
         }

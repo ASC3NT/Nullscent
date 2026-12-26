@@ -76,6 +76,8 @@ namespace Nullscent.Gameplay
         private Point _previousSkipMousePos;
         private bool _previousSkipLeftDown;
         public bool ShowsMenuCursor => _isPaused || _isFailed || _replayPlayer != null;
+        public bool IsActiveGameplay => !_isPaused && !_isFailed && !_settingsSuspended &&
+            _retry == null && _loadingScreen?.IsActive != true && _replayPlayer == null;
         private bool _isInitialized;
         private bool _wasEscapePressed;
         private KeyboardState _previousLaneKeyboard;

@@ -82,6 +82,14 @@ namespace Nullscent.Core
             Check(Screens.SettingsOverlay.FilterItemIndices(sampleSettings, "inexistente").Count == 0,
                 "settings search returns empty list on no match");
             Check(new GameSettings().MasterVolume == .30f, "fresh master volume");
+            Check(!new GameSettings().DisableWindowsKeyInGameplay, "Windows key blocker defaults to off");
+            Check(WindowsKeyBlocker.ShouldSuppressVirtualKey(WindowsKeyBlocker.VK_LWIN, true, true, true) &&
+                  WindowsKeyBlocker.ShouldSuppressVirtualKey(WindowsKeyBlocker.VK_RWIN, true, true, true) &&
+                  !WindowsKeyBlocker.ShouldSuppressVirtualKey(WindowsKeyBlocker.VK_LWIN, false, true, true) &&
+                  !WindowsKeyBlocker.ShouldSuppressVirtualKey(WindowsKeyBlocker.VK_LWIN, true, false, true) &&
+                  !WindowsKeyBlocker.ShouldSuppressVirtualKey(WindowsKeyBlocker.VK_LWIN, true, true, false) &&
+                  !WindowsKeyBlocker.ShouldSuppressVirtualKey((int)Microsoft.Xna.Framework.Input.Keys.D, true, true, true),
+                "Windows key blocker suppresses only LWIN/RWIN during active focused gameplay");
             VerifyNullscentPathsIsolation();
             VerifyUserDataMigration();
             VerifyClientNotificationsProgress();

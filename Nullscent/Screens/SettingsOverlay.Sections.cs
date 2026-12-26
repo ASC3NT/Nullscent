@@ -321,6 +321,14 @@ namespace Nullscent.Screens
                 () => false,
                 () => { _showKeybinds = true; }, () => "Configurar…"
             ));
+            AddToggle(
+                "Bloquear tecla Windows en partida",
+                () => _settings.DisableWindowsKeyInGameplay,
+                value =>
+                {
+                    _settings.DisableWindowsKeyInGameplay = value;
+                    _settings.Save();
+                });
         }
 
         private void AddGameplaySettings()

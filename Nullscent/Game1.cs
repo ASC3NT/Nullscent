@@ -85,6 +85,7 @@ namespace Nullscent
         private bool _volumeCapturedMouse;
         private KeyboardState _previousKeyboardState;
         private NullscentUpdateService? _updateService;
+        private readonly WindowsKeyBlocker _windowsKeyBlocker = new();
 
         // Último estado de pantalla válido aplicado con éxito
         private int _lastValidWidth;
@@ -690,6 +691,14 @@ namespace Nullscent
                 if (!gameplayOrPreparing)
                     _updateService?.Update(gameTime.ElapsedGameTime.TotalSeconds);
 
+                // Bloquear tecla Windows exclusivamente en gameplay activo con foco (nunca en Results, Pausa, Fail ni menús)
+                bool blockWindowsKey = _settings.DisableWindowsKeyInGameplay
+                    && IsActive
+                    && !SettingsOwnInput
+                    && _stateManager?.CurrentScreen is ManiaGameplayScreen activeGameplayForWinKey
+                    && activeGameplayForWinKey.IsActiveGameplay;
+                _windowsKeyBlocker.SetActive(blockWindowsKey, Window.Handle);
+
                 _noticeCapturedMouse = _notifications.Update(gameTime.ElapsedGameTime.TotalSeconds,
                     pointer, IsActive, CanUseNoticeActions || SettingsOwnInput);
                 if (_noticeCapturedMouse)
@@ -1199,6 +1208,7 @@ namespace Nullscent
                     _saveDisplayDelay = 0;
                     _settings.Save();
                 }
+                _windowsKeyBlocker.Dispose();
                 _updateService?.Dispose();
                 _audioEngine?.Dispose();
                 _hitSoundPlayer?.Dispose();

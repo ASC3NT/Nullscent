@@ -190,9 +190,24 @@ try {
         throw "La versión Tester debe seguir el formato '<major>.<minor>.<patch>-tester.<N>' (recibido: '$Version')."
     }
 
-    # Protección contra colisión de versión/tag existente
+    # Protección contra colisión de versión/tag existente (releases, drafts y tags remotos/locales de CI)
     if ($remoteReleases | Where-Object { $_.tagName -eq $tagName }) {
-        throw "Colisión detectada: ya existe la release remota '$tagName' en $Repo."
+        throw "Colisión detectada: ya existe la release o draft remoto '$tagName' en $Repo."
+    }
+    Push-Location $repoRoot
+    try {
+        $existingLocalTag = @(git tag -l $tagName)
+        if ($existingLocalTag.Count -gt 0) {
+            throw "Colisión detectada: el tag local '$tagName' ya existe."
+        }
+        if ($ghAvailable) {
+            $remoteTagMatch = @(git ls-remote --tags origin "refs/tags/$tagName" 2>$null)
+            if ($remoteTagMatch.Count -gt 0) {
+                throw "Colisión detectada: el tag remoto '$tagName' ya existe en origin (posible publicación paralela de CI)."
+            }
+        }
+    } finally {
+        Pop-Location
     }
 
     # 3. Descargar artefactos de la última release Tester (si existe) para generar deltas
@@ -266,17 +281,35 @@ Nullscent Tester Build **$Version**
     gh release edit $tagName --repo $Repo --draft=false
     if ($LASTEXITCODE -ne 0) { throw "Falló la publicación final del draft '$tagName'." }
 
-    # 7. Verificar artefactos publicados antes de eliminar releases antiguas
+    # 7. Verificar artefactos publicados (tamaño > 0 y SHA-256 cuando GitHub API provea digest) antes de retener
     $publishedView = gh release view $tagName --repo $Repo --json isDraft,isPrerelease,assets | ConvertFrom-Json
     if ($publishedView.isDraft -or -not $publishedView.isPrerelease) {
         throw "Verificación post-publicación fallida: estado inesperado en '$tagName'."
     }
-    $publishedNames = @($publishedView.assets | Where-Object { $_.size -gt 0 } | ForEach-Object { $_.name })
+    $localHashes = @{}
+    foreach ($a in $summary.Artifacts) { $localHashes[$a.Name] = $a.Sha256.ToLowerInvariant() }
+
+    $publishedNames = New-Object System.Collections.Generic.List[string]
+    foreach ($asset in $publishedView.assets) {
+        if ($asset.size -le 0) {
+            throw "Verificación post-publicación fallida: asset '$($asset.name)' tiene tamaño 0."
+        }
+        $publishedNames.Add($asset.name)
+        if ($asset.PSObject.Properties["digest"] -and $asset.digest -match '^sha256:([0-9a-fA-F]{64})$') {
+            $remoteSha = $Matches[1].ToLowerInvariant()
+            if ($localHashes.ContainsKey($asset.name) -and $localHashes[$asset.name] -ne $remoteSha) {
+                throw "Verificación SHA-256 fallida para '$($asset.name)': local=$($localHashes[$asset.name]) != remoto=$remoteSha"
+            }
+        }
+    }
     if (-not ($publishedNames -contains "releases.$channelId.json")) {
         throw "Verificación post-publicación fallida: falta releases.$channelId.json."
     }
     if (-not ($publishedNames | Where-Object { $_ -like "*-full.nupkg" })) {
         throw "Verificación post-publicación fallida: falta paquete -full.nupkg."
+    }
+    if (-not ($publishedNames -contains "SHA256SUMS.txt")) {
+        throw "Verificación post-publicación fallida: falta SHA256SUMS.txt."
     }
 
     # 8. Retención segura de las últimas -KeepLast builds Tester (nunca afecta Alpha ni Stable)

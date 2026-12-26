@@ -1,6 +1,8 @@
 #nullable enable
 
 using System;
+using System.Collections.Generic;
+using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
 using Velopack;
@@ -19,9 +21,41 @@ namespace Nullscent.Core
         bool IsInstalled { get; }
         bool IsPortable { get; }
         string CurrentVersion { get; }
-        Task<PendingUpdateDescriptor?> CheckForUpdatesAsync(UpdateChannel channel);
+        Task<PendingUpdateDescriptor?> CheckForUpdatesAsync(UpdateChannel channel, CancellationToken cancellationToken = default);
         Task DownloadUpdatesAsync(UpdateChannel channel, PendingUpdateDescriptor update, Action<int> progress, CancellationToken cancellationToken);
         void WaitExitThenApplyUpdates(UpdateChannel channel, PendingUpdateDescriptor update);
+    }
+
+    /// <summary>
+    /// Adaptador ligero de IFileDownloader que enlaza un CancellationToken externo a DownloadString/DownloadBytes
+    /// (usados por Velopack CheckForUpdatesAsync) para cancelar la solicitud HTTP al entrar en gameplay.
+    /// </summary>
+    internal sealed class CancelableHttpFileDownloader : HttpClientFileDownloader
+    {
+        private readonly CancellationToken _checkCancellation;
+
+        public CancelableHttpFileDownloader(CancellationToken checkCancellation)
+        {
+            _checkCancellation = checkCancellation;
+        }
+
+        public override async Task<byte[]> DownloadBytes(string url, IDictionary<string, string>? headers = null, double timeout = 30)
+        {
+            _checkCancellation.ThrowIfCancellationRequested();
+            using var client = CreateHttpClient(headers, timeout);
+            using var response = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, _checkCancellation).ConfigureAwait(false);
+            response.EnsureSuccessStatusCode();
+            return await response.Content.ReadAsByteArrayAsync(_checkCancellation).ConfigureAwait(false);
+        }
+
+        public override async Task<string> DownloadString(string url, IDictionary<string, string>? headers = null, double timeout = 30)
+        {
+            _checkCancellation.ThrowIfCancellationRequested();
+            using var client = CreateHttpClient(headers, timeout);
+            using var response = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, _checkCancellation).ConfigureAwait(false);
+            response.EnsureSuccessStatusCode();
+            return await response.Content.ReadAsStringAsync(_checkCancellation).ConfigureAwait(false);
+        }
     }
 
     internal sealed class VelopackUpdateBackend : IUpdateBackend
@@ -33,11 +67,14 @@ namespace Nullscent.Core
             _repoUrl = repoUrl;
         }
 
-        private Velopack.UpdateManager CreateManager(UpdateChannel channel)
+        private Velopack.UpdateManager CreateManager(UpdateChannel channel, CancellationToken checkCancellation = default)
         {
             // Se habilita AllowVersionDowngrade=true en UpdateOptions únicamente para que CheckForUpdatesAsync
             // informe update.IsDowngrade y podamos validar compatibilidad de esquema de datos ANTES de descargar.
-            var source = new GithubSource(_repoUrl, accessToken: null, prerelease: AppBuildInfo.IncludesPrereleases(channel));
+            IFileDownloader? downloader = checkCancellation.CanBeCanceled
+                ? new CancelableHttpFileDownloader(checkCancellation)
+                : null;
+            var source = new GithubSource(_repoUrl, accessToken: null, prerelease: AppBuildInfo.IncludesPrereleases(channel), downloader: downloader);
             var options = new UpdateOptions
             {
                 ExplicitChannel = AppBuildInfo.ChannelId(channel),
@@ -73,9 +110,9 @@ namespace Nullscent.Core
             }
         }
 
-        public async Task<PendingUpdateDescriptor?> CheckForUpdatesAsync(UpdateChannel channel)
+        public async Task<PendingUpdateDescriptor?> CheckForUpdatesAsync(UpdateChannel channel, CancellationToken cancellationToken = default)
         {
-            var manager = CreateManager(channel);
+            var manager = CreateManager(channel, cancellationToken);
             if (!manager.IsInstalled) return null;
 
             UpdateInfo? info = await manager.CheckForUpdatesAsync().ConfigureAwait(false);
@@ -136,6 +173,7 @@ namespace Nullscent.Core
         private readonly Action _requestCleanExit;
 
         private readonly object _gate = new();
+        private CancellationTokenSource? _activeCheckCts;
         private CancellationTokenSource? _activeDownloadCts;
         private PendingUpdateDescriptor? _downloadedUpdate;
         private UpdateChannel _downloadedChannel;
@@ -196,21 +234,35 @@ namespace Nullscent.Core
         /// </summary>
         public void SetGameplayBusy(bool busy)
         {
-            CancellationTokenSource? toCancel = null;
+            CancellationTokenSource? checkToCancel = null;
+            CancellationTokenSource? downloadToCancel = null;
             lock (_gate)
             {
                 if (_gameplayBusy == busy) return;
                 _gameplayBusy = busy;
-                if (busy && _activeDownloadCts != null)
+                if (busy)
                 {
-                    toCancel = _activeDownloadCts;
-                    _activeDownloadCts = null;
+                    if (_activeCheckCts != null)
+                    {
+                        checkToCancel = _activeCheckCts;
+                        _activeCheckCts = null;
+                    }
+                    if (_activeDownloadCts != null)
+                    {
+                        downloadToCancel = _activeDownloadCts;
+                        _activeDownloadCts = null;
+                    }
                 }
             }
 
-            if (toCancel != null)
+            if (checkToCancel != null)
             {
-                try { toCancel.Cancel(); } catch { }
+                try { checkToCancel.Cancel(); } catch { }
+                Console.WriteLine("[Updater] Gameplay/map preparation started — active update check cancelled.");
+            }
+            if (downloadToCancel != null)
+            {
+                try { downloadToCancel.Cancel(); } catch { }
                 Console.WriteLine("[Updater] Gameplay/map preparation started — active update download cancelled.");
             }
         }
@@ -318,15 +370,26 @@ namespace Nullscent.Core
                 if (State is UpdateServiceState.Checking or UpdateServiceState.Downloading)
                     return;
 
+                _activeCheckCts?.Dispose();
+                _activeCheckCts = new CancellationTokenSource();
                 State = UpdateServiceState.Checking;
             }
+
+            CancellationToken checkToken;
+            lock (_gate) checkToken = _activeCheckCts!.Token;
 
             Console.WriteLine($"[Updater] Checking updates for {AppBuildInfo.FormatBuildTag(channel)} (manual={manual})...");
 
             PendingUpdateDescriptor? update;
             try
             {
-                update = await Task.Run(() => _backend.CheckForUpdatesAsync(channel)).ConfigureAwait(false);
+                update = await Task.Run(() => _backend.CheckForUpdatesAsync(channel, checkToken), checkToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                ResetToIdle();
+                Console.WriteLine("[Updater] Update check cancelled cleanly (gameplay/disposal).");
+                return;
             }
             catch (Exception ex)
             {
@@ -337,6 +400,14 @@ namespace Nullscent.Core
                 if (manual)
                     _notifications.Post("No se pudo comprobar actualizaciones. Revisa tu conexión.", NoticeKind.Warning);
                 return;
+            }
+            finally
+            {
+                lock (_gate)
+                {
+                    _activeCheckCts?.Dispose();
+                    _activeCheckCts = null;
+                }
             }
 
             // Re-verificar si el jugador entró a gameplay mientras la consulta HTTP estaba en vuelo
@@ -539,6 +610,13 @@ namespace Nullscent.Core
         {
             if (Interlocked.Exchange(ref _disposed, 1) != 0)
                 return;
+            CancellationTokenSource? checkCts;
+            lock (_gate)
+            {
+                checkCts = _activeCheckCts;
+                _activeCheckCts = null;
+            }
+            try { checkCts?.Cancel(); } catch { }
             CancelActiveDownload();
         }
     }

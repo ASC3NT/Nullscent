@@ -1493,8 +1493,9 @@ namespace Nullscent.Core
             public System.Threading.ManualResetEventSlim? DownloadStartedSignal;
             public System.Threading.ManualResetEventSlim? AllowDownloadFinish;
 
-            public Task<PendingUpdateDescriptor?> CheckForUpdatesAsync(UpdateChannel channel)
+            public Task<PendingUpdateDescriptor?> CheckForUpdatesAsync(UpdateChannel channel, CancellationToken cancellationToken = default)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 System.Threading.Interlocked.Increment(ref CheckCalls);
                 return Task.FromResult(NextUpdate);
             }
@@ -1630,6 +1631,17 @@ namespace Nullscent.Core
                 dupUpdater.ApplyPendingOnExitIfRequested();
                 Check(exitCalls == 1 && dupBackend.ApplyCalls == 1,
                     "multiple restart requests trigger clean exit and Velopack apply only once");
+
+                // 8. Overhead durante gameplay: 0 bytes asignados en 10.000 ticks de Update()
+                dupUpdater.SetGameplayBusy(true);
+                dupUpdater.Update(0.001); // warmup
+                long allocStart = GC.GetAllocatedBytesForCurrentThread();
+                long startTicks = System.Diagnostics.Stopwatch.GetTimestamp();
+                for (int i = 0; i < 10_000; i++) dupUpdater.Update(0.001);
+                TimeSpan elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(startTicks);
+                long allocDelta = GC.GetAllocatedBytesForCurrentThread() - allocStart;
+                Check(allocDelta == 0, $"UpdateService.Update allocates 0 bytes during gameplay (got {allocDelta})");
+                Console.WriteLine($"[UpdaterPerf] Gameplay Update overhead: {elapsed.TotalNanoseconds / 10_000.0:F1} ns/frame, {allocDelta} B allocated");
             }
         }
 

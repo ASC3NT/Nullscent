@@ -81,6 +81,7 @@ namespace Nullscent.Core
                 "settings search returns empty list on no match");
             Check(new GameSettings().MasterVolume == .30f, "fresh master volume");
             VerifyNullscentPathsIsolation();
+            VerifyUserDataMigration();
             Check(Audio.AudioVolumeCurve.ToAmplitude(0f) == 0f &&
                   Audio.AudioVolumeCurve.ToAmplitude(-0.5f) == 0f &&
                   Audio.AudioVolumeCurve.ToAmplitude(1f) == 1f &&
@@ -1242,6 +1243,98 @@ namespace Nullscent.Core
             Check(dev.GetLogFilePath(diagnosticRun: true).Equals(Path.Combine(dev.InstallDirectory, "nullscent-tests.log"), StringComparison.OrdinalIgnoreCase) &&
                   dev.GetLogFilePath(diagnosticRun: false).Equals(Path.Combine(dev.LogsDirectory, "nullscent_log.txt"), StringComparison.OrdinalIgnoreCase),
                 "Diagnostic logs stay in InstallDirectory while runtime logs go to LogsDirectory");
+        }
+
+        private static void VerifyUserDataMigration()
+        {
+            string root = Path.Combine(Path.GetTempPath(), "NullscentMigrationTest-" + Guid.NewGuid().ToString("N")[..8]);
+            string installDir = Path.Combine(root, "LocalAppData", "Nullscent", "current");
+            string localAppData = Path.Combine(root, "LocalAppData");
+            string legacyRoaming = Path.Combine(root, "LegacyRoaming", "Nullscent");
+
+            try
+            {
+                Directory.CreateDirectory(installDir);
+                Directory.CreateDirectory(legacyRoaming);
+
+                // Crear skins integradas (NO deben migrarse) + skin de usuario (SÍ debe migrarse) en installDir
+                Directory.CreateDirectory(Path.Combine(installDir, "Skins", "Bars"));
+                File.WriteAllText(Path.Combine(installDir, "Skins", "Bars", "NullscentSkin.json"), "{}");
+                Directory.CreateDirectory(Path.Combine(installDir, "Skins", "MyCustomSkin"));
+                File.WriteAllText(Path.Combine(installDir, "Skins", "MyCustomSkin", "skin.ini"), "[General]\nName: Custom");
+
+                // Crear datos heredados en legacyRoaming (incluyendo subcarpeta Songs con 2 archivos y un .tmp que debe ignorarse)
+                File.WriteAllText(Path.Combine(legacyRoaming, "settings.json"), "{\"MasterVolume\":0.42}");
+                File.WriteAllText(Path.Combine(legacyRoaming, "scores.json"), "{\"hash1\":[{\"Score\":950000}]}");
+                File.WriteAllText(Path.Combine(legacyRoaming, "beatmap-cache.json"), "{\"Version\":1}");
+                Directory.CreateDirectory(Path.Combine(legacyRoaming, "Songs", "SetA"));
+                File.WriteAllText(Path.Combine(legacyRoaming, "Songs", "SetA", "chart1.osu"), "osu file format v14");
+                File.WriteAllText(Path.Combine(legacyRoaming, "Songs", "SetA", "chart2.osu"), "osu file format v14 #2");
+                File.WriteAllText(Path.Combine(legacyRoaming, "Songs", "SetA", "orphan.tmp"), "ignore-me");
+                Directory.CreateDirectory(Path.Combine(legacyRoaming, "Replays"));
+                File.WriteAllText(Path.Combine(legacyRoaming, "Replays", "run1.nsr"), "NSR1DATA");
+
+                var prodPaths = NullscentPaths.Resolve(installDir, localAppData, Array.Empty<string>(),
+                    null, null, hasPortableMarker: false, isDebugBuild: false);
+                prodPaths.EnsureBaseDirectories();
+
+                // Pre-crear settings.json y chart1.osu en destino para probar no-sobrescritura y carpeta parcialmente migrada
+                File.WriteAllText(prodPaths.SettingsFilePath, "{\"MasterVolume\":0.77}");
+                Directory.CreateDirectory(Path.Combine(prodPaths.SongsDirectory, "SetA"));
+                File.WriteAllText(Path.Combine(prodPaths.SongsDirectory, "SetA", "chart1.osu"), "EXISTING-CHART-1");
+
+                // 1. Primera pasada con fallo simulado en chart2.osu -> debe ser parcial/reanudable y sin .tmp huérfanos
+                string failTarget = Path.Combine(legacyRoaming, "Songs", "SetA", "chart2.osu");
+                var first = UserDataMigration.Run(prodPaths, new[] { installDir, legacyRoaming },
+                    simulateReadFailure: p => string.Equals(p, failTarget, StringComparison.OrdinalIgnoreCase));
+                Check(first.Status == MigrationStatus.CompletedWithWarnings &&
+                      first.FailedFiles == 1 &&
+                      first.CopiedFiles == 4 && // MyCustomSkin/skin.ini, scores.json, beatmap-cache.json, run1.nsr
+                      first.SkippedExistingFiles == 2, // settings.json y chart1.osu
+                    "partial migration copies remaining files, skips existing ones, and records failure cleanly");
+                Check(File.ReadAllText(prodPaths.SettingsFilePath) == "{\"MasterVolume\":0.77}" &&
+                      File.ReadAllText(Path.Combine(prodPaths.SongsDirectory, "SetA", "chart1.osu")) == "EXISTING-CHART-1",
+                    "migration never overwrites existing destination files");
+                Check(!Directory.Exists(Path.Combine(prodPaths.SkinsDirectory, "Bars")) &&
+                      File.Exists(Path.Combine(prodPaths.SkinsDirectory, "MyCustomSkin", "skin.ini")),
+                    "migration skips built-in skins from InstallDirectory while preserving user skins");
+                Check(!File.Exists(Path.Combine(prodPaths.SongsDirectory, "SetA", "orphan.tmp")) &&
+                      !Directory.EnumerateFiles(prodPaths.DataDirectory, "*.tmp", SearchOption.AllDirectories).Any(),
+                    "migration ignores temporary files and leaves no orphan .tmp files after failure");
+                Check(File.Exists(prodPaths.DefaultBeatmapCachePath) &&
+                      File.ReadAllText(prodPaths.DefaultBeatmapCachePath) == "{\"Version\":1}",
+                    "legacy beatmap-cache.json migrates into CacheDirectory");
+
+                // 2. Reanudación sin fallo -> solo copia chart2.osu y marca Completed
+                var resumed = UserDataMigration.Run(prodPaths, new[] { installDir, legacyRoaming });
+                Check(resumed.Status == MigrationStatus.Completed &&
+                      resumed.FailedFiles == 0 &&
+                      File.Exists(Path.Combine(prodPaths.SongsDirectory, "SetA", "chart2.osu")) &&
+                      File.ReadAllText(Path.Combine(prodPaths.SongsDirectory, "SetA", "chart2.osu")) == "osu file format v14 #2",
+                    "resumed migration completes missing files inside partially migrated folders");
+
+                // 3. No destructiva: todos los archivos de origen siguen intactos
+                Check(File.ReadAllText(Path.Combine(legacyRoaming, "settings.json")) == "{\"MasterVolume\":0.42}" &&
+                      File.ReadAllText(failTarget) == "osu file format v14 #2",
+                    "migration is strictly non-destructive to source files");
+
+                // 4. Idempotencia: una tercera ejecución no vuelve a copiar nada
+                int copiedBefore = resumed.CopiedFiles;
+                var third = UserDataMigration.Run(prodPaths, new[] { installDir, legacyRoaming });
+                Check(third.Status == MigrationStatus.Completed && third.CopiedFiles == copiedBefore,
+                    "completed migration is idempotent on subsequent startups");
+
+                // 5. Modo Portable omite migración automática
+                var portablePaths = NullscentPaths.Resolve(installDir, localAppData, Array.Empty<string>(),
+                    null, null, hasPortableMarker: true, isDebugBuild: false);
+                Check(UserDataMigration.RunStartupMigration(portablePaths).Status == MigrationStatus.Skipped,
+                    "portable mode skips automatic startup migration");
+            }
+            finally
+            {
+                if (Directory.Exists(root))
+                    Directory.Delete(root, recursive: true);
+            }
         }
 
         private static void Check(bool condition, string scenario)

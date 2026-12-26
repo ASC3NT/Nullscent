@@ -234,6 +234,12 @@ namespace Nullscent
                     activeGame?.Exit();
                 };
 
+                var migration = Core.UserDataMigration.RunStartupMigration(paths);
+                if (migration.CopiedFiles > 0 || migration.FailedFiles > 0)
+                {
+                    Console.WriteLine($"[Migration] Status={migration.Status}, Copied={migration.CopiedFiles}, Skipped={migration.SkippedExistingFiles}, Failed={migration.FailedFiles}");
+                }
+
                 using var game = new Nullscent.Game1();
                 activeGame = game;
                 game.Run();

@@ -82,6 +82,7 @@ namespace Nullscent.Core
             Check(new GameSettings().MasterVolume == .30f, "fresh master volume");
             VerifyNullscentPathsIsolation();
             VerifyUserDataMigration();
+            VerifyClientNotificationsProgress();
             Check(Audio.AudioVolumeCurve.ToAmplitude(0f) == 0f &&
                   Audio.AudioVolumeCurve.ToAmplitude(-0.5f) == 0f &&
                   Audio.AudioVolumeCurve.ToAmplitude(1f) == 1f &&
@@ -1335,6 +1336,99 @@ namespace Nullscent.Core
                 if (Directory.Exists(root))
                     Directory.Delete(root, recursive: true);
             }
+        }
+
+        private static void VerifyClientNotificationsProgress()
+        {
+            var notifications = new ClientNotifications();
+            var releasedMouse = new Microsoft.Xna.Framework.Input.MouseState(0, 0, 0,
+                Microsoft.Xna.Framework.Input.ButtonState.Released,
+                Microsoft.Xna.Framework.Input.ButtonState.Released,
+                Microsoft.Xna.Framework.Input.ButtonState.Released,
+                Microsoft.Xna.Framework.Input.ButtonState.Released,
+                Microsoft.Xna.Framework.Input.ButtonState.Released);
+
+            // 1. Crear progreso desde hilo secundario y actualizar concurrentemente
+            ProgressNoticeHandle? handle = null;
+            int actionThreadId = -1;
+            int actionCalls = 0;
+
+            System.Threading.Tasks.Task.Run(() =>
+            {
+                handle = notifications.PostProgress("Descargando recurso…", initialProgress: 0f, detail: "Inicializando");
+                System.Threading.Tasks.Parallel.For(1, 51, i => handle.Report(i / 100f));
+            }).GetAwaiter().GetResult();
+
+            Check(handle != null && handle.State == ProgressNoticeState.Running,
+                "ProgressNoticeHandle can be created and updated from background threads safely");
+
+            // Activar en hilo principal y confirmar que NO auto-expira mientras está Running
+            notifications.Update(0.016, releasedMouse, windowActive: true, interactive: true);
+            Check(notifications.HasActiveNotice, "progress notification dequeues on main thread Update");
+
+            int textVersionBeforeNumeric = handle!.TextVersion;
+            handle.Report(0.65f);
+            handle.Report(0.82f);
+            Check(handle.TextVersion == textVersionBeforeNumeric,
+                "numeric-only progress updates do not invalidate text layout");
+
+            for (int f = 0; f < 40; f++)
+                notifications.Update(1.0, releasedMouse, windowActive: true, interactive: true);
+            Check(notifications.HasActiveNotice,
+                "running progress notification does not auto-expire before completion");
+
+            // 2. Completar desde hilo secundario con acción; al hacer clic izquierdo, la acción corre en el hilo principal
+            int mainThreadId = Environment.CurrentManagedThreadId;
+            System.Threading.Tasks.Task.Run(() =>
+                handle.Complete("Descarga completada", "Clic para aplicar", () =>
+                {
+                    actionThreadId = Environment.CurrentManagedThreadId;
+                    actionCalls++;
+                })).GetAwaiter().GetResult();
+
+            notifications.Update(0.016, releasedMouse, windowActive: true, interactive: true);
+            var hitRect = new Rectangle(100, 100, 300, 80);
+            notifications.SetBoundsForTests(hitRect);
+            var pressedInside = new Microsoft.Xna.Framework.Input.MouseState(150, 140, 0,
+                Microsoft.Xna.Framework.Input.ButtonState.Pressed,
+                Microsoft.Xna.Framework.Input.ButtonState.Released,
+                Microsoft.Xna.Framework.Input.ButtonState.Released,
+                Microsoft.Xna.Framework.Input.ButtonState.Released,
+                Microsoft.Xna.Framework.Input.ButtonState.Released);
+            var releasedInside = new Microsoft.Xna.Framework.Input.MouseState(150, 140, 0,
+                Microsoft.Xna.Framework.Input.ButtonState.Released,
+                Microsoft.Xna.Framework.Input.ButtonState.Released,
+                Microsoft.Xna.Framework.Input.ButtonState.Released,
+                Microsoft.Xna.Framework.Input.ButtonState.Released,
+                Microsoft.Xna.Framework.Input.ButtonState.Released);
+
+            bool consumedPress = notifications.Update(0.016, pressedInside, windowActive: true, interactive: true);
+            notifications.Update(0.016, releasedInside, windowActive: true, interactive: true);
+            Check(consumedPress && actionCalls == 1 && actionThreadId == mainThreadId,
+                "progress notification click action executes on the main Update thread");
+
+            // Cerrar transición de salida
+            notifications.Update(0.5, releasedMouse, windowActive: true, interactive: true);
+            Check(!notifications.HasActiveNotice, "progress notification closes cleanly after action");
+
+            // 3. Notificación clásica Post() + Fail/Cancel + clic derecho sin invocar acción
+            int skippedAction = 0;
+            var failHandle = notifications.PostProgress("Verificando…", initialProgress: null);
+            notifications.Post("Aviso clásico posterior");
+            notifications.Update(0.016, releasedMouse, windowActive: true, interactive: true);
+            failHandle.Fail("Falló la verificación", actionLabel: "Reintentar", onAction: () => skippedAction++);
+            notifications.Update(0.016, releasedMouse, windowActive: true, interactive: true);
+            notifications.SetBoundsForTests(hitRect);
+            var rightClickInside = new Microsoft.Xna.Framework.Input.MouseState(150, 140, 0,
+                Microsoft.Xna.Framework.Input.ButtonState.Released,
+                Microsoft.Xna.Framework.Input.ButtonState.Released,
+                Microsoft.Xna.Framework.Input.ButtonState.Pressed,
+                Microsoft.Xna.Framework.Input.ButtonState.Released,
+                Microsoft.Xna.Framework.Input.ButtonState.Released);
+            notifications.Update(0.016, rightClickInside, windowActive: true, interactive: true);
+            notifications.Update(0.5, releasedMouse, windowActive: true, interactive: true);
+            Check(skippedAction == 0 && notifications.HasActiveNotice,
+                "right-click dismisses without invoking action and advances to queued classic notice");
         }
 
         private static void Check(bool condition, string scenario)

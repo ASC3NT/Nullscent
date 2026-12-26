@@ -48,6 +48,33 @@ namespace Nullscent.Screens
                 });
             _settingItems.Add(_librarySelector);
 
+            AddSelector(
+                "Canal de actualizaciones",
+                new[] { "Estable", "Alpha", "Tester" },
+                () => (int)_settings.UpdateChannel,
+                index =>
+                {
+                    if (index < 0 || index > 2) return;
+                    _settings.UpdateChannel = (UpdateChannel)index;
+                    ClientNotifications.ActiveDiagnosticChannel = _settings.UpdateChannel;
+                    _settings.Save();
+                    Console.WriteLine($"[Settings] Update channel set to {AppBuildInfo.ChannelId(_settings.UpdateChannel)}");
+                });
+
+            _settingItems.Add(OverlaySettingItem.CreateToggle(
+                $"Actualizaciones (v{AppBuildInfo.Version})",
+                () => _game.UpdateService?.State == UpdateServiceState.ReadyToRestart,
+                () =>
+                {
+                    var updater = _game.UpdateService;
+                    if (updater == null) return;
+                    if (updater.State == UpdateServiceState.ReadyToRestart)
+                        updater.RequestRestartToApply();
+                    else
+                        _ = updater.CheckForUpdatesManualAsync();
+                },
+                () => _game.UpdateService?.StatusSummary ?? "Inactivo"));
+
             // --- CATEGORÍA: GAMEPLAY ---
         }
 

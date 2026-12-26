@@ -18,6 +18,8 @@ internal enum NoticeKind { Info, Warning, Error }
 internal enum ProgressNoticeState { Running, Completed, Failed, Cancelled }
 
 internal readonly record struct ProgressNoticeSnapshot(
+    int Version,
+    int TextVersion,
     string Title,
     string? Detail,
     float? Progress,
@@ -176,7 +178,7 @@ internal sealed class ProgressNoticeHandle
         lock (_gate)
         {
             return new ProgressNoticeSnapshot(
-                _title, _detail, _progress, _percentIndex, _state, _kind, _actionLabel, _action, _dismissRequested);
+                _version, _textVersion, _title, _detail, _progress, _percentIndex, _state, _kind, _actionLabel, _action, _dismissRequested);
         }
     }
 
@@ -217,7 +219,9 @@ internal sealed class ClientNotifications
     }
 
     private readonly ConcurrentQueue<Notice> _pending = new();
+    private readonly ConcurrentQueue<Notice> _priorityPending = new();
     private Notice? _current;
+    private Notice? _suspendedProgress;
     private ProgressNoticeSnapshot _currentProgress;
     private int _syncedProgressVersion = -1;
     private int _syncedTextVersion = -1;
@@ -229,14 +233,22 @@ internal sealed class ClientNotifications
     private bool _hovered, _leftCaptured, _rightCaptured;
     private MouseState _previousMouse;
 
+    internal static Core.UpdateChannel ActiveDiagnosticChannel { get; set; } = Core.UpdateChannel.Alpha;
+
     internal bool HasActiveNotice => _current != null;
+    internal bool HasSuspendedProgress => _suspendedProgress != null;
     internal Rectangle CurrentBounds => _bounds;
     internal void SetBoundsForTests(Rectangle bounds) => _bounds = bounds;
 
     public void Post(string message, NoticeKind kind = NoticeKind.Info, Exception? error = null,
         string? actionLabel = null, Action? action = null)
     {
-        _pending.Enqueue(new Notice(message, kind, actionLabel, action));
+        var notice = new Notice(message, kind, actionLabel, action);
+        if (kind != NoticeKind.Info)
+            _priorityPending.Enqueue(notice);
+        else
+            _pending.Enqueue(notice);
+
         if (kind != NoticeKind.Info || error != null)
             _ = Task.Run(() => WriteDiagnostic(kind, message, error));
     }
@@ -266,7 +278,8 @@ internal sealed class ClientNotifications
                     Directory.CreateDirectory(dir);
                 if (new FileInfo(path) is { Exists: true, Length: > 1024 * 1024 })
                     File.Move(path, path + ".previous", overwrite: true);
-                File.AppendAllText(path, $"[{DateTimeOffset.Now:O}] [{kind}] {message}{Environment.NewLine}" +
+                File.AppendAllText(path,
+                    $"[{DateTimeOffset.Now:O}] [{kind}] [{AppBuildInfo.FormatBuildTag(ActiveDiagnosticChannel)}] {message}{Environment.NewLine}" +
                     (error == null ? "" : error + Environment.NewLine));
             }
         }
@@ -347,19 +360,43 @@ internal sealed class ClientNotifications
             }
         }
 
-        if (_current == null && _pending.TryDequeue(out _current))
+        // Una notificación Running nunca debe bloquear indefinidamente avisos importantes (Warning/Error).
+        if (_current?.Progress != null && _currentProgress.State == ProgressNoticeState.Running &&
+            _closing < 0 && _priorityPending.TryDequeue(out var urgent))
         {
-            _bounds = Rectangle.Empty;
-            _age = _idle = 0;
-            _closing = -1;
-            _page = 0;
-            _layoutWidth = 0;
-            _lines.Clear();
-            _syncedProgressVersion = -1;
-            _syncedTextVersion = -1;
-            SyncActiveProgressState();
+            _suspendedProgress = _current;
+            ActivateNotice(urgent);
+            current = _current;
+        }
+
+        if (_current == null)
+        {
+            if (_priorityPending.TryDequeue(out var nextPriority))
+                ActivateNotice(nextPriority);
+            else if (_suspendedProgress != null)
+            {
+                var resumed = _suspendedProgress;
+                _suspendedProgress = null;
+                ActivateNotice(resumed);
+            }
+            else if (_pending.TryDequeue(out var nextNormal))
+                ActivateNotice(nextNormal);
         }
         return consumesMouse;
+    }
+
+    private void ActivateNotice(Notice notice)
+    {
+        _current = notice;
+        _bounds = Rectangle.Empty;
+        _age = _idle = 0;
+        _closing = -1;
+        _page = 0;
+        _layoutWidth = 0;
+        _lines.Clear();
+        _syncedProgressVersion = -1;
+        _syncedTextVersion = -1;
+        SyncActiveProgressState();
     }
 
     private void SyncActiveProgressState()
@@ -367,27 +404,26 @@ internal sealed class ClientNotifications
         if (_current?.Progress is not { } handle)
             return;
 
-        int ver = handle.Version;
-        if (ver == _syncedProgressVersion)
+        if (handle.Version == _syncedProgressVersion)
             return;
 
         var prevState = _syncedProgressVersion >= 0 ? _currentProgress.State : ProgressNoticeState.Running;
-        _currentProgress = handle.CaptureSnapshot();
-        _syncedProgressVersion = ver;
+        var snapshot = handle.CaptureSnapshot();
+        _currentProgress = snapshot;
+        _syncedProgressVersion = snapshot.Version;
 
-        int textVer = handle.TextVersion;
-        if (textVer != _syncedTextVersion)
+        if (snapshot.TextVersion != _syncedTextVersion)
         {
-            _syncedTextVersion = textVer;
+            _syncedTextVersion = snapshot.TextVersion;
             _layoutWidth = 0;
         }
 
-        if (prevState == ProgressNoticeState.Running && _currentProgress.State != ProgressNoticeState.Running)
+        if (prevState == ProgressNoticeState.Running && snapshot.State != ProgressNoticeState.Running)
         {
             _idle = 0;
         }
 
-        if (_currentProgress.DismissRequested && _closing < 0)
+        if (snapshot.DismissRequested && _closing < 0)
         {
             _closing = 0;
         }

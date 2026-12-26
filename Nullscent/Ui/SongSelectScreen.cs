@@ -77,6 +77,7 @@ namespace Nullscent.UI
         private float _entranceProgress = 0f;
         private float EaseOutCubic(float x) => 1f - (float)Math.Pow(1f - x, 3);
         private Task<PreparedManiaMap>? _pendingGameplay;
+        internal bool IsPreparingGameplay => _pendingGameplay != null;
         private CancellationTokenSource? _gameplayLoadCancellation;
         private float _outgoingFade;
         private string? _loadError;

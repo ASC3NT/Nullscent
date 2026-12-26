@@ -4,6 +4,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using Microsoft.Xna.Framework;
 using Nullscent.Config;
 using Nullscent.Gameplay;
@@ -83,6 +85,7 @@ namespace Nullscent.Core
             VerifyNullscentPathsIsolation();
             VerifyUserDataMigration();
             VerifyClientNotificationsProgress();
+            VerifyUpdateServiceContracts();
             Check(Audio.AudioVolumeCurve.ToAmplitude(0f) == 0f &&
                   Audio.AudioVolumeCurve.ToAmplitude(-0.5f) == 0f &&
                   Audio.AudioVolumeCurve.ToAmplitude(1f) == 1f &&
@@ -1429,6 +1432,205 @@ namespace Nullscent.Core
             notifications.Update(0.5, releasedMouse, windowActive: true, interactive: true);
             Check(skippedAction == 0 && notifications.HasActiveNotice,
                 "right-click dismisses without invoking action and advances to queued classic notice");
+
+            // 4. Consistencia atómica y carreras entre Report/Complete/Fail/Cancel/Dismiss
+            var raceHandle = new ProgressNoticeHandle("Carrera", 0f);
+            System.Threading.Tasks.Parallel.For(0, 64, i =>
+            {
+                switch (i % 5)
+                {
+                    case 0: raceHandle.Report(i / 64f, "T" + i); break;
+                    case 1: raceHandle.Complete("Done"); break;
+                    case 2: raceHandle.Fail("Err"); break;
+                    case 3: raceHandle.Cancel("Stop"); break;
+                    default: raceHandle.Dismiss(); break;
+                }
+            });
+            var terminalSnap = raceHandle.CaptureSnapshot();
+            Check(terminalSnap.State != ProgressNoticeState.Running,
+                "concurrent terminal calls transition handle out of Running");
+            var stateAfterTerminal = terminalSnap.State;
+            raceHandle.Report(0.1f, "ShouldBeIgnored");
+            raceHandle.Complete("ShouldBeIgnored");
+            raceHandle.Fail("ShouldBeIgnored");
+            raceHandle.Cancel("ShouldBeIgnored");
+            Check(raceHandle.CaptureSnapshot().State == stateAfterTerminal,
+                "terminal ProgressNoticeHandle state never regresses to Running or changes");
+
+            // 5. Una notificación Running NO bloquea avisos importantes (Warning/Error) y se restaura luego
+            var prioNotifs = new ClientNotifications();
+            var running = prioNotifs.PostProgress("Descargando…", 0.3f);
+            prioNotifs.Update(0.016, releasedMouse, windowActive: true, interactive: true);
+            prioNotifs.Post("Alerta crítica", NoticeKind.Warning);
+            prioNotifs.Update(0.016, releasedMouse, windowActive: true, interactive: true);
+            Check(prioNotifs.HasActiveNotice && prioNotifs.HasSuspendedProgress,
+                "priority Warning/Error preempts Running progress notice without dropping it");
+            // Expirar el warning y comprobar que el progreso se restaura
+            for (int f = 0; f < 25; f++)
+                prioNotifs.Update(0.5, releasedMouse, windowActive: true, interactive: true);
+            Check(prioNotifs.HasActiveNotice && !prioNotifs.HasSuspendedProgress && running.State == ProgressNoticeState.Running,
+                "suspended Running progress notice resumes automatically after urgent notice closes");
+
+            // 6. Cero asignaciones administradas en estado estable durante Update repetido sin cambios
+            long allocBefore = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 100; i++)
+                prioNotifs.Update(0.016, releasedMouse, windowActive: true, interactive: true);
+            long allocAfter = GC.GetAllocatedBytesForCurrentThread();
+            Check(allocAfter - allocBefore == 0,
+                "steady-state ClientNotifications.Update performs zero managed allocations");
+        }
+
+        private sealed class FakeUpdateBackend : IUpdateBackend
+        {
+            public bool IsInstalled { get; set; } = true;
+            public bool IsPortable { get; set; } = false;
+            public string CurrentVersion { get; set; } = "0.1.3-alpha";
+            public PendingUpdateDescriptor? NextUpdate { get; set; }
+            public int CheckCalls;
+            public int DownloadCalls;
+            public int ApplyCalls;
+            public int DownloadCancelledCount;
+            public System.Threading.ManualResetEventSlim? DownloadStartedSignal;
+            public System.Threading.ManualResetEventSlim? AllowDownloadFinish;
+
+            public Task<PendingUpdateDescriptor?> CheckForUpdatesAsync(UpdateChannel channel)
+            {
+                System.Threading.Interlocked.Increment(ref CheckCalls);
+                return Task.FromResult(NextUpdate);
+            }
+
+            public async Task DownloadUpdatesAsync(UpdateChannel channel, PendingUpdateDescriptor update,
+                Action<int> progress, CancellationToken cancellationToken)
+            {
+                System.Threading.Interlocked.Increment(ref DownloadCalls);
+                progress(25);
+                DownloadStartedSignal?.Set();
+                if (AllowDownloadFinish != null)
+                {
+                    try
+                    {
+                        await Task.Run(() => AllowDownloadFinish.Wait(cancellationToken), cancellationToken);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        System.Threading.Interlocked.Increment(ref DownloadCancelledCount);
+                        throw;
+                    }
+                }
+                cancellationToken.ThrowIfCancellationRequested();
+                progress(100);
+            }
+
+            public void WaitExitThenApplyUpdates(UpdateChannel channel, PendingUpdateDescriptor update) =>
+                System.Threading.Interlocked.Increment(ref ApplyCalls);
+        }
+
+        private static void VerifyUpdateServiceContracts()
+        {
+            string fakeRoot = Path.Combine(Path.GetTempPath(), "NullscentUpdaterUnit");
+            string installDir = Path.Combine(fakeRoot, "Nullscent", "current");
+            string localAppData = Path.Combine(fakeRoot, "LocalAppData");
+
+            var prodPaths = NullscentPaths.Resolve(installDir, localAppData, Array.Empty<string>(),
+                null, null, hasPortableMarker: false, isDebugBuild: false);
+            var portablePaths = NullscentPaths.Resolve(installDir, localAppData, Array.Empty<string>(),
+                null, null, hasPortableMarker: true, isDebugBuild: false);
+
+            // 1. Aislamiento de los 3 canales y valores por defecto
+            Check(new GameSettings().UpdateChannel == UpdateChannel.Alpha &&
+                  AppBuildInfo.ChannelId(UpdateChannel.Stable) == "win-stable" &&
+                  !AppBuildInfo.IncludesPrereleases(UpdateChannel.Stable) &&
+                  AppBuildInfo.ChannelId(UpdateChannel.Alpha) == "win-alpha" &&
+                  AppBuildInfo.IncludesPrereleases(UpdateChannel.Alpha) &&
+                  AppBuildInfo.ChannelId(UpdateChannel.Tester) == "win-tester" &&
+                  AppBuildInfo.IncludesPrereleases(UpdateChannel.Tester),
+                "Stable, Alpha, and Tester channels map to distinct Velopack feeds with Alpha default");
+
+            // 2. Modo Portable desactiva actualizaciones automáticas (cero llamadas de red)
+            var portableBackend = new FakeUpdateBackend();
+            using (var portableUpdater = new NullscentUpdateService(portablePaths, portableBackend, new ClientNotifications(),
+                () => UpdateChannel.Alpha, () => AppBuildInfo.CurrentDataSchemaVersion, () => {}))
+            {
+                Check(!portableUpdater.IsEnabled && portableUpdater.State == UpdateServiceState.Disabled,
+                    "portable mode disables automatic updates");
+                portableUpdater.Update(60.0);
+                portableUpdater.CheckForUpdatesManualAsync().GetAwaiter().GetResult();
+                Check(portableBackend.CheckCalls == 0 && portableBackend.DownloadCalls == 0,
+                    "portable mode performs zero network calls");
+            }
+
+            // 3. Bloqueo estricto durante gameplay / preparación de mapas
+            var busyBackend = new FakeUpdateBackend { NextUpdate = new PendingUpdateDescriptor("0.1.4-alpha", false, true, new object()) };
+            using (var busyUpdater = new NullscentUpdateService(prodPaths, busyBackend, new ClientNotifications(),
+                () => UpdateChannel.Alpha, () => AppBuildInfo.CurrentDataSchemaVersion, () => {}))
+            {
+                busyUpdater.SetGameplayBusy(true);
+                busyUpdater.Update(60.0);
+                busyUpdater.CheckForUpdatesManualAsync().GetAwaiter().GetResult();
+                Check(busyBackend.CheckCalls == 0 && busyBackend.DownloadCalls == 0,
+                    "no update checks or downloads run during gameplay or map preparation");
+            }
+
+            // 4. Cancelación efectiva de descarga activa al entrar en gameplay
+            using var startedSig = new System.Threading.ManualResetEventSlim(false);
+            using var finishGate = new System.Threading.ManualResetEventSlim(false);
+            var cancelBackend = new FakeUpdateBackend
+            {
+                NextUpdate = new PendingUpdateDescriptor("0.1.4-alpha", false, true, new object()),
+                DownloadStartedSignal = startedSig,
+                AllowDownloadFinish = finishGate
+            };
+            using (var cancelUpdater = new NullscentUpdateService(prodPaths, cancelBackend, new ClientNotifications(),
+                () => UpdateChannel.Alpha, () => AppBuildInfo.CurrentDataSchemaVersion, () => {}))
+            {
+                var task = cancelUpdater.CheckForUpdatesManualAsync();
+                Check(startedSig.Wait(3000), "download started before entering gameplay");
+                cancelUpdater.SetGameplayBusy(true);
+                task.Wait(3000);
+                Check(cancelBackend.DownloadCancelledCount == 1 && cancelUpdater.State == UpdateServiceState.Idle,
+                    "entering gameplay actively cancels in-flight update download");
+            }
+
+            // 5. Protección contra downgrade incompatible con esquema de datos
+            var downgradeBackend = new FakeUpdateBackend { NextUpdate = new PendingUpdateDescriptor("0.1.0-alpha", true, false, new object()) };
+            using (var downgradeUpdater = new NullscentUpdateService(prodPaths, downgradeBackend, new ClientNotifications(),
+                () => UpdateChannel.Stable, () => AppBuildInfo.CurrentDataSchemaVersion, () => {}))
+            {
+                downgradeUpdater.CheckForUpdatesManualAsync().GetAwaiter().GetResult();
+                Check(downgradeBackend.CheckCalls == 1 && downgradeBackend.DownloadCalls == 0 &&
+                      !NullscentUpdateService.IsDowngradeCompatible("0.1.3-alpha", AppBuildInfo.CurrentDataSchemaVersion + 1) &&
+                      NullscentUpdateService.IsDowngradeCompatible("0.1.3-alpha", AppBuildInfo.CurrentDataSchemaVersion),
+                    "incompatible downgrades are blocked before downloading");
+            }
+
+            // 6. Ausencia de feed en Tester NO cambia el canal a Alpha automáticamente
+            UpdateChannel activeChannel = UpdateChannel.Tester;
+            var emptyTesterBackend = new FakeUpdateBackend { NextUpdate = null };
+            using (var testerUpdater = new NullscentUpdateService(prodPaths, emptyTesterBackend, new ClientNotifications(),
+                () => activeChannel, () => AppBuildInfo.CurrentDataSchemaVersion, () => {}))
+            {
+                testerUpdater.CheckForUpdatesManualAsync().GetAwaiter().GetResult();
+                Check(activeChannel == UpdateChannel.Tester && emptyTesterBackend.DownloadCalls == 0,
+                    "empty Tester feed does not auto-migrate channel to Alpha");
+            }
+
+            // 7. Protección contra descargas duplicadas y múltiples solicitudes de reinicio
+            int exitCalls = 0;
+            var dupBackend = new FakeUpdateBackend { NextUpdate = new PendingUpdateDescriptor("0.1.4-alpha", false, true, new object()) };
+            using (var dupUpdater = new NullscentUpdateService(prodPaths, dupBackend, new ClientNotifications(),
+                () => UpdateChannel.Alpha, () => AppBuildInfo.CurrentDataSchemaVersion, () => System.Threading.Interlocked.Increment(ref exitCalls)))
+            {
+                dupUpdater.CheckForUpdatesManualAsync().GetAwaiter().GetResult();
+                dupUpdater.CheckForUpdatesManualAsync().GetAwaiter().GetResult();
+                Check(dupBackend.DownloadCalls == 1 && dupUpdater.State == UpdateServiceState.ReadyToRestart,
+                    "already downloaded version is not downloaded twice");
+
+                dupUpdater.RequestRestartToApply();
+                dupUpdater.RequestRestartToApply();
+                dupUpdater.ApplyPendingOnExitIfRequested();
+                Check(exitCalls == 1 && dupBackend.ApplyCalls == 1,
+                    "multiple restart requests trigger clean exit and Velopack apply only once");
+            }
         }
 
         private static void Check(bool condition, string scenario)

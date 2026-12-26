@@ -325,6 +325,19 @@ namespace Nullscent.Config
         /// </summary>
         public bool CompressScreenshots { get; set; } = true;
 
+        // === ACTUALIZACIONES Y COMPATIBILIDAD DE DATOS ===
+
+        /// <summary>
+        /// Canal de actualizaciones de Velopack (Stable, Alpha o Tester). Predeterminado: Alpha.
+        /// </summary>
+        public Core.UpdateChannel UpdateChannel { get; set; } = Core.UpdateChannel.Alpha;
+
+        /// <summary>
+        /// Versión del esquema de datos persistentes con la que se guardó esta configuración.
+        /// Se usa para validar compatibilidad antes de permitir un downgrade.
+        /// </summary>
+        public int DataSchemaVersion { get; set; } = Core.AppBuildInfo.CurrentDataSchemaVersion;
+
         // === MÉTODOS ===
 
         /// <summary>

@@ -17,6 +17,9 @@ namespace Nullscent
             diagnosticRun = args.Length > 0 && (args[0] == "--skin-tests" ||
                 args[0].StartsWith("--skin-visual-", StringComparison.Ordinal));
 #endif
+            if (!diagnosticRun)
+                SetupVelopack(args);
+
             var paths = Core.NullscentPaths.Initialize(args);
             string logPath = paths.GetLogFilePath(diagnosticRun);
             FileStream fileStream;
@@ -45,6 +48,7 @@ namespace Nullscent
             Console.WriteLine("==============================================");
             Console.WriteLine($"=== Nullscent Practice Client Log Started ===");
             Console.WriteLine($"Time: {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
+            Console.WriteLine($"Build: v{Core.AppBuildInfo.Version} (commit {Core.AppBuildInfo.CommitHash})");
             Console.WriteLine($"Mode: {paths.Mode} | Install: {paths.InstallDirectory}");
             Console.WriteLine($"Data: {paths.DataDirectory} | Cache: {paths.CacheDirectory}");
             Console.WriteLine($"Log file path: {logPath}");
@@ -260,6 +264,23 @@ namespace Nullscent
                 Console.SetOut(originalOut);
                 logWriter.Close();
                 fileStream.Close();
+            }
+        }
+
+        private static void SetupVelopack(string[] args)
+        {
+            // Solo ejecutar el bootstrap de Velopack en arranques normales o con argumentos --velo*.
+            // Evita interferir con flags propios como --portable o --data-dir.
+            if (args.Length > 0 && !args[0].StartsWith("--velo", StringComparison.Ordinal))
+                return;
+
+            try
+            {
+                Velopack.VelopackApp.Build().Run();
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"[Velopack] Bootstrap warning: {ex.Message}");
             }
         }
 

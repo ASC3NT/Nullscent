@@ -80,6 +80,7 @@ namespace Nullscent.Core
             Check(Screens.SettingsOverlay.FilterItemIndices(sampleSettings, "inexistente").Count == 0,
                 "settings search returns empty list on no match");
             Check(new GameSettings().MasterVolume == .30f, "fresh master volume");
+            VerifyNullscentPathsIsolation();
             Check(Audio.AudioVolumeCurve.ToAmplitude(0f) == 0f &&
                   Audio.AudioVolumeCurve.ToAmplitude(-0.5f) == 0f &&
                   Audio.AudioVolumeCurve.ToAmplitude(1f) == 1f &&
@@ -1171,6 +1172,76 @@ namespace Nullscent.Core
             {
                 Directory.Delete(directory, recursive: true);
             }
+        }
+
+        private static void VerifyNullscentPathsIsolation()
+        {
+            string fakeRoot = Path.Combine(Path.GetTempPath(), "NullscentPathsUnit");
+            string installDir = Path.Combine(fakeRoot, "LocalAppData", "Nullscent", "current");
+            string localAppData = Path.Combine(fakeRoot, "LocalAppData");
+
+            // 1. Producción: %LocalAppData%\Nullscent.Data separado de %LocalAppData%\Nullscent\current
+            var prod = NullscentPaths.Resolve(installDir, localAppData, Array.Empty<string>(),
+                null, null, hasPortableMarker: false, isDebugBuild: false);
+            Check(prod.Mode == NullscentRuntimeMode.Production &&
+                  prod.DataDirectory.Equals(Path.Combine(localAppData, "Nullscent.Data"), StringComparison.OrdinalIgnoreCase) &&
+                  !prod.DataDirectory.StartsWith(Path.Combine(localAppData, "Nullscent") + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) &&
+                  !prod.SettingsFilePath.StartsWith(prod.InstallDirectory, StringComparison.OrdinalIgnoreCase) &&
+                  prod.CacheDirectory.Equals(Path.Combine(prod.DataDirectory, "Cache"), StringComparison.OrdinalIgnoreCase) &&
+                  prod.LogsDirectory.Equals(Path.Combine(prod.DataDirectory, "Logs"), StringComparison.OrdinalIgnoreCase) &&
+                  prod.BuiltInSkinsDirectory.Equals(Path.Combine(prod.InstallDirectory, "Skins"), StringComparison.OrdinalIgnoreCase),
+                "Production paths isolate persistent data in LocalAppData\\Nullscent.Data outside Velopack install root");
+
+            // 2. Desarrollo: %LocalAppData%\Nullscent.Dev, nunca dentro de bin/Debug ni Production
+            string devBinDir = Path.Combine(fakeRoot, "repo", "Nullscent", "bin", "Debug", "net8.0-windows");
+            var dev = NullscentPaths.Resolve(devBinDir, localAppData, Array.Empty<string>(),
+                null, null, hasPortableMarker: false, isDebugBuild: true);
+            Check(dev.Mode == NullscentRuntimeMode.Development &&
+                  dev.DataDirectory.Equals(Path.Combine(localAppData, "Nullscent.Dev"), StringComparison.OrdinalIgnoreCase) &&
+                  !dev.DataDirectory.StartsWith(devBinDir, StringComparison.OrdinalIgnoreCase) &&
+                  !dev.DataDirectory.Equals(prod.DataDirectory, StringComparison.OrdinalIgnoreCase),
+                "Development paths isolate data in LocalAppData\\Nullscent.Dev outside bin/Debug and Production");
+
+            // 3. Sin heurísticas por nombre de directorio: Release dentro de bin/Release sigue siendo Production
+            string releaseBinDir = Path.Combine(fakeRoot, "repo", "Nullscent", "bin", "Release", "net8.0-windows");
+            var releaseInBin = NullscentPaths.Resolve(releaseBinDir, localAppData, Array.Empty<string>(),
+                null, null, hasPortableMarker: false, isDebugBuild: false);
+            Check(releaseInBin.Mode == NullscentRuntimeMode.Production &&
+                  releaseInBin.DataDirectory.Equals(prod.DataDirectory, StringComparison.OrdinalIgnoreCase),
+                "Environment resolution is explicit and does not rely on directory name heuristics");
+
+            // 4. Modo Portable explícito (por marcador o flag) totalmente autocontenido
+            var portableMarker = NullscentPaths.Resolve(installDir, localAppData, Array.Empty<string>(),
+                null, null, hasPortableMarker: true, isDebugBuild: true);
+            var portableFlag = NullscentPaths.Resolve(installDir, localAppData, new[] { "--portable" },
+                null, null, hasPortableMarker: false, isDebugBuild: false);
+            Check(portableMarker.Mode == NullscentRuntimeMode.Portable &&
+                  portableMarker.DataDirectory.Equals(portableMarker.InstallDirectory, StringComparison.OrdinalIgnoreCase) &&
+                  portableMarker.CacheDirectory.Equals(Path.Combine(portableMarker.InstallDirectory, "Cache"), StringComparison.OrdinalIgnoreCase) &&
+                  portableFlag.Mode == NullscentRuntimeMode.Portable &&
+                  portableFlag.SettingsFilePath.Equals(Path.Combine(portableFlag.InstallDirectory, "settings.json"), StringComparison.OrdinalIgnoreCase),
+                "Portable mode is explicit and fully self-contained");
+
+            // 5. Override explícito (--data-dir tiene prioridad sobre --portable y env var)
+            string customCli = Path.Combine(fakeRoot, "CustomCli");
+            string customEnv = Path.Combine(fakeRoot, "CustomEnv");
+            var custom = NullscentPaths.Resolve(installDir, localAppData, new[] { "--portable", $"--data-dir={customCli}" },
+                customEnv, "Development", hasPortableMarker: true, isDebugBuild: true);
+            Check(custom.Mode == NullscentRuntimeMode.Custom &&
+                  custom.DataDirectory.Equals(Path.GetFullPath(customCli), StringComparison.OrdinalIgnoreCase),
+                "CLI --data-dir takes deterministic precedence over portable and env vars");
+
+            // 6. Resolución de rutas relativas anclada a DataDirectory (no a CurrentDirectory)
+            Check(prod.ResolveUserPath("./Songs/", prod.SongsDirectory)
+                    .Equals(Path.Combine(prod.DataDirectory, "Songs"), StringComparison.OrdinalIgnoreCase) &&
+                  prod.ResolveUserPath("./Skins/", prod.SkinsDirectory)
+                    .Equals(Path.Combine(prod.DataDirectory, "Skins"), StringComparison.OrdinalIgnoreCase),
+                "Relative user paths resolve against DataDirectory rather than CurrentDirectory");
+
+            // 7. Logs de diagnóstico quedan en InstallDirectory para no contaminar datos de usuario
+            Check(dev.GetLogFilePath(diagnosticRun: true).Equals(Path.Combine(dev.InstallDirectory, "nullscent-tests.log"), StringComparison.OrdinalIgnoreCase) &&
+                  dev.GetLogFilePath(diagnosticRun: false).Equals(Path.Combine(dev.LogsDirectory, "nullscent_log.txt"), StringComparison.OrdinalIgnoreCase),
+                "Diagnostic logs stay in InstallDirectory while runtime logs go to LogsDirectory");
         }
 
         private static void Check(bool condition, string scenario)

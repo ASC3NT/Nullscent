@@ -17,19 +17,21 @@ namespace Nullscent
             diagnosticRun = args.Length > 0 && (args[0] == "--skin-tests" ||
                 args[0].StartsWith("--skin-visual-", StringComparison.Ordinal));
 #endif
-            string logName = diagnosticRun ? "nullscent-tests.log" : "nullscent_log.txt";
-            string logPath;
+            var paths = Core.NullscentPaths.Initialize(args);
+            string logPath = paths.GetLogFilePath(diagnosticRun);
             FileStream fileStream;
             try
             {
-                logPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, logName);
+                string? logDir = Path.GetDirectoryName(logPath);
+                if (!string.IsNullOrEmpty(logDir))
+                    Directory.CreateDirectory(logDir);
                 fileStream = new FileStream(logPath, FileMode.Create, FileAccess.Write, FileShare.ReadWrite);
             }
             catch
             {
-                string appDataFolder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Nullscent");
-                Directory.CreateDirectory(appDataFolder);
-                logPath = Path.Combine(appDataFolder, logName);
+                string fallbackDir = Path.Combine(Path.GetTempPath(), "Nullscent", "Logs");
+                Directory.CreateDirectory(fallbackDir);
+                logPath = Path.Combine(fallbackDir, diagnosticRun ? "nullscent-tests.log" : "nullscent_log.txt");
                 fileStream = new FileStream(logPath, FileMode.Create, FileAccess.Write, FileShare.ReadWrite);
             }
 
@@ -43,6 +45,8 @@ namespace Nullscent
             Console.WriteLine("==============================================");
             Console.WriteLine($"=== Nullscent Practice Client Log Started ===");
             Console.WriteLine($"Time: {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
+            Console.WriteLine($"Mode: {paths.Mode} | Install: {paths.InstallDirectory}");
+            Console.WriteLine($"Data: {paths.DataDirectory} | Cache: {paths.CacheDirectory}");
             Console.WriteLine($"Log file path: {logPath}");
             Console.WriteLine("==============================================");
 

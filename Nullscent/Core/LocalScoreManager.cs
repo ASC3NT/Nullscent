@@ -35,36 +35,13 @@ namespace Nullscent.Core
 
     public static class LocalScoreManager
     {
-        private static readonly Store Scores = new(GetScoresPath());
-
-        private static string GetScoresPath()
-        {
-            string localPath = Path.Combine(AppContext.BaseDirectory, "scores.json");
-
-            try
-            {
-                string probePath = Path.Combine(AppContext.BaseDirectory, $".scores-{Guid.NewGuid():N}.tmp");
-                using (new FileStream(probePath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1,
-                    FileOptions.DeleteOnClose)) { }
-                return localPath;
-            }
-            catch (UnauthorizedAccessException)
-            {
-                return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-                    "Nullscent", "scores.json");
-            }
-            catch (IOException)
-            {
-                return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-                    "Nullscent", "scores.json");
-            }
-        }
+        private static readonly Lazy<Store> Scores = new(() => new Store(NullscentPaths.Current.ScoresFilePath));
 
         public static bool AddScore(string beatmapPath, LocalScore score, string hash = "") =>
-            Scores.AddScore(beatmapPath, score, hash);
+            Scores.Value.AddScore(beatmapPath, score, hash);
 
         public static List<LocalScore> GetScores(string beatmapPath, string hash = "", bool scoreV1 = false) =>
-            Scores.GetScores(beatmapPath, hash, scoreV1);
+            Scores.Value.GetScores(beatmapPath, hash, scoreV1);
 
         internal sealed class Store(string path)
         {

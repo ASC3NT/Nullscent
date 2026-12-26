@@ -37,7 +37,7 @@ namespace Nullscent.Core
                 string timestamp = DateTime.Now.ToString("yyyyMMdd_HHmmss_fff");
                 string extension = compress ? ".png" : ".bmp";
                 string fileName = $"screenshot_{timestamp}{extension}";
-                string screenshotsDir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Screenshots");
+                string screenshotsDir = NullscentPaths.Current.ScreenshotsDirectory;
                 string filePath = Path.Combine(screenshotsDir, fileName);
 
                 Task.Run(() =>

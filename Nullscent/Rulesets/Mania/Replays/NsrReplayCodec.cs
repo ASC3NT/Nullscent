@@ -19,20 +19,9 @@ namespace Nullscent.Rulesets.Mania.Replays
 
         public static string GetReplaysDirectory()
         {
-            string localDir = Path.Combine(AppContext.BaseDirectory, "Replays");
-            try
-            {
-                Directory.CreateDirectory(localDir);
-                string probe = Path.Combine(localDir, $".probe-{Guid.NewGuid():N}.tmp");
-                using (new FileStream(probe, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1, FileOptions.DeleteOnClose)) { }
-                return localDir;
-            }
-            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
-            {
-                string fallback = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Nullscent", "Replays");
-                Directory.CreateDirectory(fallback);
-                return fallback;
-            }
+            string dir = Core.NullscentPaths.Current.ReplaysDirectory;
+            Directory.CreateDirectory(dir);
+            return dir;
         }
 
         public static void Save(string path, ManiaReplay replay)

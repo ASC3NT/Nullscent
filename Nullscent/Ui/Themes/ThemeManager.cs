@@ -48,21 +48,7 @@ internal sealed class ThemeManager
         _activePath = Path.GetFullPath(activePath);
     }
 
-    internal static string ResolveDefaultPath()
-    {
-        string local = Path.Combine(AppContext.BaseDirectory, "theme.json");
-        try
-        {
-            string? dir = Path.GetDirectoryName(local);
-            if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
-                return local;
-        }
-        catch { }
-
-        return Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-            "Nullscent", "theme.json");
-    }
+    internal static string ResolveDefaultPath() => Nullscent.Core.NullscentPaths.Current.ThemeFilePath;
 
     /// <summary>
     /// Loads the saved active theme on startup. If missing, applies Default.

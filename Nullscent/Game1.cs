@@ -131,7 +131,7 @@ namespace Nullscent
         public SkinCatalog SkinCatalog => _skinCatalog!;
         public string? StableLibraryPath => _stableLibrary?.Root ?? _settings.StableLibraryPath;
         internal Task<System.Collections.Generic.List<BeatmapSet>> LoadBeatmapIndex() =>
-            _libraryIndex.Load(_settings.SongsDirectory, _stableLibrary?.Songs, _stableLibrary?.DatabasePath);
+            _libraryIndex.Load(_settings.ResolveSongsDirectory(), _stableLibrary?.Songs, _stableLibrary?.DatabasePath);
         internal Nullscent.UI.BeatmapScanProgress BeatmapScanProgress => _libraryIndex.Progress;
         internal BeatmapLibraryIndex LibraryIndex => _libraryIndex;
 
@@ -157,7 +157,7 @@ namespace Nullscent
                 return;
             }
 
-            var localSongs = _settings.SongsDirectory;
+            var localSongs = _settings.ResolveSongsDirectory();
             var localSkins = _settings.ResolveSkinPaths().Root;
             _openingLibrary = Task.Run<StableLibrary?>(() =>
             {
@@ -453,27 +453,30 @@ namespace Nullscent
                 catch (Exception ex) { Notify("Biblioteca de osu!stable no disponible.", NoticeKind.Warning, ex); }
             }
 
-            // Crear directorios necesarios con salvaguardas para permisos de escritura
+            // Crear directorios necesarios en DataDirectory con salvaguardas para biblioteca externa
+            NullscentPaths.Current.EnsureBaseDirectories();
+            string resolvedSongsDir = _settings.ResolveSongsDirectory();
             try
             {
-                if (_stableLibrary?.Overlaps(_settings.SongsDirectory) == true)
+                if (_stableLibrary?.Overlaps(resolvedSongsDir) == true)
                     throw new IOException("SongsDirectory apunta a la biblioteca externa.");
-                Directory.CreateDirectory(_settings.SongsDirectory);
+                Directory.CreateDirectory(resolvedSongsDir);
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[Game1] Warning: Failed to create Songs directory at {_settings.SongsDirectory}: {ex.Message}");
-                string appDataSongs = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Nullscent", "Songs");
-                if (_stableLibrary?.Overlaps(appDataSongs) == true) throw;
-                _settings.SongsDirectory = appDataSongs;
-                Directory.CreateDirectory(appDataSongs);
+                Console.WriteLine($"[Game1] Warning: Failed to create Songs directory at {resolvedSongsDir}: {ex.Message}");
+                string fallbackSongs = NullscentPaths.Current.SongsDirectory;
+                if (_stableLibrary?.Overlaps(fallbackSongs) == true) throw;
+                _settings.SongsDirectory = fallbackSongs;
+                resolvedSongsDir = fallbackSongs;
+                Directory.CreateDirectory(fallbackSongs);
                 _settings.Save();
             }
 
             var (skinsRoot, _) = _settings.ResolveSkinPaths();
             if (_stableLibrary?.Overlaps(skinsRoot) == true)
             {
-                skinsRoot = Path.Combine(AppContext.BaseDirectory, "LocalSkins");
+                skinsRoot = Path.Combine(NullscentPaths.Current.DataDirectory, "LocalSkins");
                 if (_stableLibrary.Overlaps(skinsRoot))
                     throw new IOException("No hay un destino local seguro para importar skins.");
                 _settings.SkinsRootDirectory = skinsRoot;
@@ -481,7 +484,7 @@ namespace Nullscent
             try { Directory.CreateDirectory(skinsRoot); }
             catch (Exception ex) { Console.WriteLine($"[Game1] Skins directory unavailable; using internal skin: {ex.Message}"); }
 
-            Console.WriteLine($"[Game1] Songs: {Path.GetFullPath(_settings.SongsDirectory)}");
+            Console.WriteLine($"[Game1] Songs: {resolvedSongsDir}");
             Console.WriteLine($"[Game1] Skins: {skinsRoot}");
 
             // Inicializar AudioEngine (BASS)
@@ -525,9 +528,9 @@ namespace Nullscent
 
             _spriteBatch = new SpriteBatch(GraphicsDevice);
 
-            // Inicializar TrueTypeFontRenderer con fuente.otf
+            // Inicializar TrueTypeFontRenderer con fuente.otf desde el directorio de instalación
             _fontRenderer = new TrueTypeFontRenderer(GraphicsDevice, _spriteBatch);
-            string fontPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "fuente.otf");
+            string fontPath = NullscentPaths.Current.DefaultFontPath;
 
             // Textura y suscripción para transiciones suaves
             _fadeTexture = new Texture2D(GraphicsDevice, 1, 1);
@@ -562,12 +565,12 @@ namespace Nullscent
             _skinManager = new SkinManager(GraphicsDevice);
 
             var (skinsRoot, selectedSkin) = _settings.ResolveSkinPaths();
-            string builtInSkinsRoot = Path.Combine(AppContext.BaseDirectory, "Skins");
+            string builtInSkinsRoot = NullscentPaths.Current.BuiltInSkinsDirectory;
             _skinCatalog = new SkinCatalog(skinsRoot, builtInSkinsRoot, _settings.LegacySkinCompatibilityMode);
             _skinCatalog.SetExternalRoot(_stableLibrary?.Skins);
             _refreshSkinCatalog = true;
             if (selectedSkin != null) ActivateStoredSkin(selectedSkin);
-            _fileDropManager = new FileDropManager(Window, _settings.SongsDirectory, skinsRoot, _skinCatalog);
+            _fileDropManager = new FileDropManager(Window, _settings.ResolveSongsDirectory(), skinsRoot, _skinCatalog);
             _fileDropManager.OnBeatmapImported += path =>
             {
                 _libraryIndex.RequestRefresh(imported: true);

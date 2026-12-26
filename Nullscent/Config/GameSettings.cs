@@ -56,9 +56,20 @@ namespace Nullscent.Config
         public string? SkinsRootDirectory { get; set; }
         public string? SelectedSkinDirectory { get; set; }
 
+        public string ResolveSongsDirectory(string? baseDirectory = null)
+        {
+            if (string.IsNullOrWhiteSpace(baseDirectory))
+                return Core.NullscentPaths.Current.ResolveUserPath(SongsDirectory, Core.NullscentPaths.Current.SongsDirectory);
+
+            string raw = string.IsNullOrWhiteSpace(SongsDirectory) ? "./Songs/" : SongsDirectory.Trim();
+            return Path.IsPathRooted(raw) ? Path.GetFullPath(raw) : Path.GetFullPath(raw, baseDirectory);
+        }
+
         public (string Root, string? Selected) ResolveSkinPaths(string? baseDirectory = null)
         {
-            string anchor = string.IsNullOrWhiteSpace(baseDirectory) ? Environment.CurrentDirectory : baseDirectory;
+            string anchor = string.IsNullOrWhiteSpace(baseDirectory)
+                ? Core.NullscentPaths.Current.DataDirectory
+                : baseDirectory;
             if (!string.IsNullOrWhiteSpace(SkinsRootDirectory))
             {
                 string? selected = string.IsNullOrWhiteSpace(SelectedSkinDirectory) ? null
@@ -316,30 +327,10 @@ namespace Nullscent.Config
 
         // === MÉTODOS ===
 
-        private static string GetConfigPath(string fileName)
-        {
-            // 1. Intentar usar la ruta local (directorio del ejecutable) para mantener portabilidad
-            string localPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, fileName);
-            try
-            {
-                // Verificar si tenemos permisos de escritura en la carpeta del ejecutable
-                string probe = Path.Combine(AppContext.BaseDirectory, $".settings-{Guid.NewGuid():N}.tmp");
-                using (new FileStream(probe, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1,
-                    FileOptions.DeleteOnClose)) { }
-                return localPath;
-            }
-            catch
-            {
-                // 2. Si no hay permisos (ej. instalado en Program Files), usar AppData
-                string appDataFolder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Nullscent");
-                return Path.Combine(appDataFolder, fileName);
-            }
-        }
-
         /// <summary>
-        /// Ruta al archivo de configuración.
+        /// Ruta al archivo de configuración centralizada en NullscentPaths.
         /// </summary>
-        private static readonly string ConfigFilePath = GetConfigPath("settings.json");
+        private static string ConfigFilePath => Core.NullscentPaths.Current.SettingsFilePath;
 
         /// <summary>
         /// Guarda la configuración actual en un archivo JSON.

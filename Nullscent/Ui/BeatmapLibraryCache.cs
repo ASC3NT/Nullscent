@@ -107,9 +107,8 @@ namespace Nullscent.UI
     internal static class BeatmapLibraryCache
     {
         private static readonly JsonSerializerOptions CompactJson = new() { WriteIndented = false };
-        private static readonly Lazy<string> ResolvedDefaultPath = new(ResolveCachePath);
 
-        public static string DefaultPath => ResolvedDefaultPath.Value;
+        public static string DefaultPath => Nullscent.Core.NullscentPaths.Current.DefaultBeatmapCachePath;
 
         // Opening a fresh installation before linking stable must not overwrite its cache.
         public static string ForLibrary(string? external)
@@ -118,18 +117,6 @@ namespace Nullscent.UI
             string root = NormalizeRoot(external).ToUpperInvariant();
             byte[] key = System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(root));
             return Path.Combine(Path.GetDirectoryName(DefaultPath)!, $"beatmap-cache-{Convert.ToHexString(key, 0, 12)}.json");
-        }
-
-        private static string ResolveCachePath()
-        {
-            string appName = System.Reflection.Assembly.GetEntryAssembly()?.GetName().Name ?? "Nullscent";
-            if (!string.Equals(appName, "Nullscent", StringComparison.OrdinalIgnoreCase))
-                appName = "Nullscent-" + appName;
-#if DEBUG
-            appName += "-debug";
-#endif
-            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                appName, "beatmap-cache.json");
         }
 
         public static PersistentBeatmapCache? TryLoad(string path, string? external = null)

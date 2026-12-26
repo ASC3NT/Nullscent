@@ -23,7 +23,9 @@ namespace Nullscent.Core
     internal sealed class PracticeCollectionsStore
     {
         public const string DefaultPracticeList = "Práctica";
-        public static PracticeCollectionsStore Instance { get; } = new(ResolvePath());
+        private static readonly Lazy<PracticeCollectionsStore> LazyInstance =
+            new(() => new PracticeCollectionsStore(NullscentPaths.Current.PracticeCollectionsFilePath));
+        public static PracticeCollectionsStore Instance => LazyInstance.Value;
 
         private readonly string _path;
         private readonly object _gate = new();
@@ -34,22 +36,6 @@ namespace Nullscent.Core
         internal PracticeCollectionsStore(string path)
         {
             _path = path;
-        }
-
-        private static string ResolvePath()
-        {
-            string localPath = Path.Combine(AppContext.BaseDirectory, "practice-collections.json");
-            try
-            {
-                string probe = Path.Combine(AppContext.BaseDirectory, $".collections-{Guid.NewGuid():N}.tmp");
-                using (new FileStream(probe, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1, FileOptions.DeleteOnClose)) { }
-                return localPath;
-            }
-            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
-            {
-                return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-                    "Nullscent", "practice-collections.json");
-            }
         }
 
         internal static string KeyFor(BeatmapDifficulty diff) =>

@@ -45,9 +45,12 @@ internal sealed class ClientNotifications
     {
         try
         {
-            string path = Path.Combine(AppContext.BaseDirectory, "nullscent-errors.log");
+            string path = NullscentPaths.Current.ErrorLogFilePath;
             lock (LogLock)
             {
+                string? dir = Path.GetDirectoryName(path);
+                if (!string.IsNullOrEmpty(dir))
+                    Directory.CreateDirectory(dir);
                 if (new FileInfo(path) is { Exists: true, Length: > 1024 * 1024 })
                     File.Move(path, path + ".previous", overwrite: true);
                 File.AppendAllText(path, $"[{DateTimeOffset.Now:O}] [{kind}] {message}{Environment.NewLine}" +

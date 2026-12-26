@@ -84,6 +84,7 @@ namespace Nullscent
         private readonly VolumeControlOverlay _volumeOverlay = new();
         private bool _volumeCapturedMouse;
         private KeyboardState _previousKeyboardState;
+        private NullscentUpdateService? _updateService;
 
         // Último estado de pantalla válido aplicado con éxito
         private int _lastValidWidth;
@@ -379,6 +380,7 @@ namespace Nullscent
                     (int)Math.Floor((double)position.Y * viewport.Y / client.Y))
                 : new Point(-1, -1);
         public SettingsOverlay SettingsOverlay => _settingsOverlay!;
+        internal NullscentUpdateService? UpdateService => _updateService;
         public void ToggleSettingsOverlay() => _settingsOverlay?.Toggle();
 
         public Game1()
@@ -515,6 +517,17 @@ namespace Nullscent
             // Inicializar GameStateManager
             _stateManager = new GameStateManager();
             Console.WriteLine("[Game1] Game state manager initialized");
+
+            // Inicializar servicio de actualizaciones Velopack (solo activo en builds instaladas, nunca en Portable)
+            ClientNotifications.ActiveDiagnosticChannel = _settings.UpdateChannel;
+            Console.WriteLine($"[Game1] Build: {AppBuildInfo.FormatBuildTag(_settings.UpdateChannel)}");
+            _updateService = new NullscentUpdateService(
+                NullscentPaths.Current,
+                new VelopackUpdateBackend(),
+                _notifications,
+                () => _settings.UpdateChannel,
+                () => _settings.DataSchemaVersion,
+                Exit);
 
             base.Initialize();
 
@@ -669,6 +682,13 @@ namespace Nullscent
                 var pointer = GetPointerState();
                 int pointerScrollDelta = pointer.ScrollWheelValue - _previousPointerScroll;
                 _previousPointerScroll = pointer.ScrollWheelValue;
+
+                // Informar estado de gameplay/preparación al actualizador (bloqueo estricto y cancelación de descarga)
+                bool gameplayOrPreparing = _stateManager?.CurrentScreen is ManiaGameplayScreen
+                    || (_stateManager?.CurrentScreen is SongSelectScreen selectorScreen && selectorScreen.IsPreparingGameplay);
+                _updateService?.SetGameplayBusy(gameplayOrPreparing);
+                if (!gameplayOrPreparing)
+                    _updateService?.Update(gameTime.ElapsedGameTime.TotalSeconds);
 
                 _noticeCapturedMouse = _notifications.Update(gameTime.ElapsedGameTime.TotalSeconds,
                     pointer, IsActive, CanUseNoticeActions || SettingsOwnInput);
@@ -1174,6 +1194,12 @@ namespace Nullscent
                 _catalogCancellation?.Dispose();
                 _libraryIndex.Invalidate();
                 _stateManager?.Cleanup();
+                if (_saveDisplayDelay > 0)
+                {
+                    _saveDisplayDelay = 0;
+                    _settings.Save();
+                }
+                _updateService?.Dispose();
                 _audioEngine?.Dispose();
                 _hitSoundPlayer?.Dispose();
                 _fullscreenRenderTarget?.Dispose();
@@ -1182,6 +1208,7 @@ namespace Nullscent
                 _fadeTexture?.Dispose();
                 _skinManager?.Dispose();
                 _spriteBatch?.Dispose();
+                _updateService?.ApplyPendingOnExitIfRequested();
 
                 // Guardar configuración al salir
                 _settings.Save();

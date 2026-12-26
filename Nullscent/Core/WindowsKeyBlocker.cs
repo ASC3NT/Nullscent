@@ -47,11 +47,15 @@ namespace Nullscent.Core
         [DllImport("user32.dll")]
         private static extern IntPtr GetForegroundWindow();
 
+        [DllImport("user32.dll")]
+        private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
         [DllImport("kernel32.dll", CharSet = CharSet.Auto, SetLastError = true)]
         private static extern IntPtr GetModuleHandle(string? lpModuleName);
 
         // Referencia fuerte al delegado mientras el hook esté instalado para evitar recolección del GC.
         private readonly LowLevelKeyboardProc _proc;
+        private readonly uint _currentProcessId = (uint)Environment.ProcessId;
         private IntPtr _hookHandle = IntPtr.Zero;
         private IntPtr _targetWindowHandle = IntPtr.Zero;
         private bool _disposed;
@@ -104,9 +108,7 @@ namespace Nullscent.Core
                 if (msg is WM_KEYDOWN or WM_KEYUP or WM_SYSKEYDOWN or WM_SYSKEYUP)
                 {
                     int vkCode = Marshal.ReadInt32(lParam);
-                    if ((vkCode == VK_LWIN || vkCode == VK_RWIN) &&
-                        _targetWindowHandle != IntPtr.Zero &&
-                        GetForegroundWindow() == _targetWindowHandle)
+                    if ((vkCode == VK_LWIN || vkCode == VK_RWIN) && IsTargetProcessForeground())
                     {
                         return (IntPtr)1;
                     }
@@ -114,6 +116,15 @@ namespace Nullscent.Core
             }
 
             return CallNextHookEx(_hookHandle, nCode, wParam, lParam);
+        }
+
+        private bool IsTargetProcessForeground()
+        {
+            IntPtr fg = GetForegroundWindow();
+            if (fg == IntPtr.Zero) return false;
+            if (_targetWindowHandle != IntPtr.Zero && fg == _targetWindowHandle) return true;
+            GetWindowThreadProcessId(fg, out uint fgPid);
+            return fgPid == _currentProcessId;
         }
 
         private void UninstallHook()

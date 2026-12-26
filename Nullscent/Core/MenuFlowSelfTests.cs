@@ -90,6 +90,12 @@ namespace Nullscent.Core
                   !WindowsKeyBlocker.ShouldSuppressVirtualKey(WindowsKeyBlocker.VK_LWIN, true, true, false) &&
                   !WindowsKeyBlocker.ShouldSuppressVirtualKey((int)Microsoft.Xna.Framework.Input.Keys.D, true, true, true),
                 "Windows key blocker suppresses only LWIN/RWIN during active focused gameplay");
+            var sampleModes = new (int Width, int Height)[] { (800, 600), (1024, 768), (1280, 720), (1360, 768), (1920, 1080) };
+            Check(DisplayModeController.ResolveExclusiveResolution(1360, 705, sampleModes, 1360, 768) == (1360, 768) &&
+                  DisplayModeController.ResolveExclusiveResolution(1920, 1017, sampleModes, 1920, 1080) == (1920, 1080) &&
+                  DisplayModeController.ResolveExclusiveResolution(1280, 720, sampleModes, 1360, 768) == (1280, 720) &&
+                  DisplayModeController.ResolveExclusiveResolution(1360, 705, Array.Empty<(int, int)>(), 1360, 768) == null,
+                "ExclusiveFullscreen snaps taskbar-clamped windowed resolutions (e.g. 1360x705 -> 1360x768) to supported adapter modes");
             VerifyNullscentPathsIsolation();
             VerifyUserDataMigration();
             VerifyClientNotificationsProgress();

@@ -136,6 +136,93 @@ internal sealed class DisplayModeController
     };
 
     /// <summary>
+    /// Resuelve una resolución compatible con ExclusiveFullscreen cuando la resolución pedida
+    /// proviene de una ventana recortada al área de trabajo (p. ej. 1360x705 -> 1360x768).
+    /// Devuelve null únicamente si el adaptador no expone ningún modo válido.
+    /// </summary>
+    public static (int Width, int Height)? ResolveExclusiveResolution(
+        int requestedWidth,
+        int requestedHeight,
+        System.Collections.Generic.IReadOnlyList<(int Width, int Height)> supportedModes,
+        int nativeWidth,
+        int nativeHeight)
+    {
+        if (supportedModes == null || supportedModes.Count == 0)
+            return null;
+
+        // 1. Coincidencia exacta
+        for (int i = 0; i < supportedModes.Count; i++)
+        {
+            if (supportedModes[i].Width == requestedWidth && supportedModes[i].Height == requestedHeight)
+                return supportedModes[i];
+        }
+
+        // 2. Mismo ancho con altura igual o ligeramente superior (caso típico: ventana recortada por barra de tareas/título)
+        (int Width, int Height)? sameWidthBest = null;
+        int bestHeightDiff = int.MaxValue;
+        for (int i = 0; i < supportedModes.Count; i++)
+        {
+            var m = supportedModes[i];
+            if (m.Width == requestedWidth && m.Height >= requestedHeight)
+            {
+                int diff = m.Height - requestedHeight;
+                if (diff < bestHeightDiff)
+                {
+                    bestHeightDiff = diff;
+                    sameWidthBest = m;
+                }
+            }
+        }
+        if (sameWidthBest.HasValue)
+            return sameWidthBest;
+
+        // 3. Resolución soportada más cercana que cubra al menos el tamaño pedido (evita encoger respecto a la ventana)
+        (int Width, int Height)? nearestCovering = null;
+        long bestCoveringDist = long.MaxValue;
+        for (int i = 0; i < supportedModes.Count; i++)
+        {
+            var m = supportedModes[i];
+            if (m.Width >= requestedWidth && m.Height >= requestedHeight)
+            {
+                long dw = m.Width - requestedWidth;
+                long dh = m.Height - requestedHeight;
+                long dist = dw * dw + dh * dh;
+                if (dist < bestCoveringDist)
+                {
+                    bestCoveringDist = dist;
+                    nearestCovering = m;
+                }
+            }
+        }
+        if (nearestCovering.HasValue)
+            return nearestCovering;
+
+        // 4. Modo nativo actual del adaptador si está en la lista
+        for (int i = 0; i < supportedModes.Count; i++)
+        {
+            if (supportedModes[i].Width == nativeWidth && supportedModes[i].Height == nativeHeight)
+                return supportedModes[i];
+        }
+
+        // 5. Modo soportado más cercano en general
+        (int Width, int Height) closest = supportedModes[0];
+        long closestDist = long.MaxValue;
+        for (int i = 0; i < supportedModes.Count; i++)
+        {
+            var m = supportedModes[i];
+            long dw = m.Width - requestedWidth;
+            long dh = m.Height - requestedHeight;
+            long dist = dw * dw + dh * dh;
+            if (dist < closestDist)
+            {
+                closestDist = dist;
+                closest = m;
+            }
+        }
+        return closest;
+    }
+
+    /// <summary>
     /// Identifies DXGI fullscreen/presentation transition failures that are recoverable by falling back
     /// to Borderless or Windowed mode, without swallowing unrelated application exceptions.
     /// </summary>

@@ -407,17 +407,30 @@ namespace Nullscent
                     form.Icon = _windowIcon;
                 }
             }
+            int initialWidth = _settings.WindowWidth;
+            int initialHeight = _settings.WindowHeight;
             var initialMode = _settings.EffectiveDisplayMode;
-            if (initialMode == WindowDisplayMode.ExclusiveFullscreen &&
-                !IsAdapterResolutionSupported(_settings.WindowWidth, _settings.WindowHeight))
+            if (initialMode == WindowDisplayMode.ExclusiveFullscreen)
             {
-                Console.WriteLine($"[Game1] Initial ExclusiveFullscreen {_settings.WindowWidth}x{_settings.WindowHeight} is not natively supported by adapter; starting in Borderless.");
-                initialMode = WindowDisplayMode.Borderless;
+                var supported = GetSupportedAdapterResolutions();
+                var currentMode = GraphicsAdapter.DefaultAdapter.CurrentDisplayMode;
+                var resolved = DisplayModeController.ResolveExclusiveResolution(
+                    initialWidth, initialHeight, supported, currentMode.Width, currentMode.Height);
+                if (resolved.HasValue)
+                {
+                    initialWidth = resolved.Value.Width;
+                    initialHeight = resolved.Value.Height;
+                }
+                else
+                {
+                    Console.WriteLine($"[Game1] Initial ExclusiveFullscreen {initialWidth}x{initialHeight} has no supported adapter modes; starting in Borderless.");
+                    initialMode = WindowDisplayMode.Borderless;
+                }
             }
-            initialMode = _displayController.PrepareStartup(_settings.WindowWidth, _settings.WindowHeight, initialMode);
-            SetDisplayParameters(_settings.WindowWidth, _settings.WindowHeight, initialMode);
-            _lastValidWidth = _settings.WindowWidth;
-            _lastValidHeight = _settings.WindowHeight;
+            initialMode = _displayController.PrepareStartup(initialWidth, initialHeight, initialMode);
+            SetDisplayParameters(initialWidth, initialHeight, initialMode);
+            _lastValidWidth = initialWidth;
+            _lastValidHeight = initialHeight;
             _lastValidDisplayMode = initialMode;
             _lastValidFullscreen = initialMode != WindowDisplayMode.Windowed;
             _graphics.SynchronizeWithVerticalRetrace = FramePacing.UsesVSync(_settings.EffectiveFrameLimiter);
@@ -1016,21 +1029,23 @@ namespace Nullscent
             return bounds.Width <= 0 || bounds.Height <= 0;
         }
 
-        private static bool IsAdapterResolutionSupported(int width, int height)
+        private static System.Collections.Generic.List<(int Width, int Height)> GetSupportedAdapterResolutions()
         {
+            var list = new System.Collections.Generic.List<(int Width, int Height)>();
             try
             {
                 foreach (var mode in GraphicsAdapter.DefaultAdapter.SupportedDisplayModes)
                 {
-                    if (mode.Width == width && mode.Height == height)
-                        return true;
+                    var pair = (mode.Width, mode.Height);
+                    if (!list.Contains(pair))
+                        list.Add(pair);
                 }
             }
             catch (Exception ex)
             {
                 Console.WriteLine($"[Game1] Unable to enumerate SupportedDisplayModes: {ex.Message}");
             }
-            return false;
+            return list;
         }
 
         private void ProcessPendingDisplayTransition()
@@ -1086,11 +1101,30 @@ namespace Nullscent
             WindowDisplayMode mode = request.Mode;
 
             // Validate hardware fullscreen resolutions before calling DXGI SetFullscreenState.
-            if (mode == WindowDisplayMode.ExclusiveFullscreen && !IsAdapterResolutionSupported(width, height))
+            // If the current resolution came from a taskbar/chrome-clamped window (e.g. 1360x705),
+            // snap to the nearest supported fullscreen display mode (e.g. 1360x768) instead of failing.
+            if (mode == WindowDisplayMode.ExclusiveFullscreen)
             {
-                Console.WriteLine($"[Game1] ExclusiveFullscreen {width}x{height} is not supported by adapter; degrading to Borderless.");
-                mode = WindowDisplayMode.Borderless;
-                Notify("Resolución no soportada en Fullscreen exclusivo; usando Borderless.", NoticeKind.Warning);
+                var supported = GetSupportedAdapterResolutions();
+                var currentMode = GraphicsAdapter.DefaultAdapter.CurrentDisplayMode;
+                var resolved = DisplayModeController.ResolveExclusiveResolution(
+                    width, height, supported, currentMode.Width, currentMode.Height);
+
+                if (resolved.HasValue)
+                {
+                    if (resolved.Value.Width != width || resolved.Value.Height != height)
+                    {
+                        Console.WriteLine($"[Game1] ExclusiveFullscreen snapped {width}x{height} -> {resolved.Value.Width}x{resolved.Value.Height} (adapter supported mode).");
+                        width = resolved.Value.Width;
+                        height = resolved.Value.Height;
+                    }
+                }
+                else
+                {
+                    Console.WriteLine($"[Game1] ExclusiveFullscreen {width}x{height} has no supported adapter modes; degrading to Borderless.");
+                    mode = WindowDisplayMode.Borderless;
+                    Notify("No se encontraron resoluciones de Fullscreen exclusivo; usando Borderless.", NoticeKind.Warning);
+                }
             }
 
             try

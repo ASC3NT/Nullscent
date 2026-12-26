@@ -1,0 +1,121 @@
+name: Release (Velopack + Portable)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'SemVer2 version (e.g. 0.1.4-alpha or 0.1.4-tester.1)'
+        required: true
+        type: string
+      channel:
+        description: 'Target release channel'
+        required: true
+        default: 'Alpha'
+        type: choice
+        options:
+          - Stable
+          - Alpha
+          - Tester
+
+permissions:
+  contents: write
+
+jobs:
+  pack-and-publish:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Install Velopack CLI (vpk)
+        shell: pwsh
+        run: dotnet tool install -g vpk
+
+      - name: Resolve version and channel
+        id: meta
+        shell: pwsh
+        run: |
+          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            $ver = "${{ inputs.version }}"
+            $channel = "${{ inputs.channel }}"
+          } else {
+            $tag = "${{ github.ref_name }}"
+            $ver = $tag.TrimStart('v')
+            if ($ver -match '-tester\.\d+$') { $channel = 'Tester' }
+            elseif ($ver -match '-(alpha|beta|rc)') { $channel = 'Alpha' }
+            else { $channel = 'Stable' }
+          }
+          $channelId = switch ($channel) { 'Stable' { 'win-stable' } 'Alpha' { 'win-alpha' } 'Tester' { 'win-tester' } }
+          $isPre = ($channel -ne 'Stable').ToString().ToLowerInvariant()
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "tag=v$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "channel=$channel" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "channel_id=$channelId" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "prerelease=$isPre" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Download previous channel release for delta generation
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          New-Item -ItemType Directory -Force -Path "${{ runner.temp }}\prev-release" | Out-Null
+          $chId = "${{ steps.meta.outputs.channel_id }}"
+          $releases = gh release list --repo "${{ github.repository }}" --limit 50 --json tagName,isPrerelease | ConvertFrom-Json
+          foreach ($rel in $releases) {
+            $assets = (gh release view $rel.tagName --repo "${{ github.repository }}" --json assets | ConvertFrom-Json).assets
+            if ($assets | Where-Object { $_.name -eq "releases.$chId.json" }) {
+              gh release download $rel.tagName --repo "${{ github.repository }}" --dir "${{ runner.temp }}\prev-release" --pattern "*.nupkg" --pattern "releases.$chId.json"
+              break
+            }
+          }
+
+      - name: Package release via scripts/pack-release.ps1
+        shell: pwsh
+        env:
+          SIGNPATH_ENABLED: ${{ vars.SIGNPATH_ENABLED }}
+        run: |
+          $argsList = @{
+            Version = "${{ steps.meta.outputs.version }}"
+            Channel = "${{ steps.meta.outputs.channel }}"
+            OutputDir = "${{ runner.temp }}\pack-out"
+            PreviousReleasesDir = "${{ runner.temp }}\prev-release"
+          }
+          if ("${{ vars.SIGNPATH_ENABLED }}" -eq "true") {
+            $argsList["SignScript"] = "scripts\sign-signpath.ps1"
+          }
+          .\scripts\pack-release.ps1 @argsList
+
+      - name: Publish GitHub Release (binaries in draft first, manifest last)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ steps.meta.outputs.tag }}"
+          $chId = "${{ steps.meta.outputs.channel_id }}"
+          $artDir = "${{ runner.temp }}\pack-out\artifacts"
+          $manifest = Join-Path $artDir "releases.$chId.json"
+          $binaries = @(Get-ChildItem -Path $artDir -File | Where-Object { $_.Name -ne "releases.$chId.json" } | ForEach-Object { $_.FullName })
+          $preFlag = if ("${{ steps.meta.outputs.prerelease }}" -eq "true") { "--prerelease" } else { "" }
+
+          if ($preFlag) {
+            gh release create $tag @binaries --repo "${{ github.repository }}" --title "Nullscent ${{ steps.meta.outputs.version }}" --generate-notes --prerelease --draft
+          } else {
+            gh release create $tag @binaries --repo "${{ github.repository }}" --title "Nullscent ${{ steps.meta.outputs.version }}" --generate-notes --draft
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          gh release upload $tag $manifest --repo "${{ github.repository }}" --clobber
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          gh release edit $tag --repo "${{ github.repository }}" --draft=false
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

@@ -96,6 +96,13 @@ namespace Nullscent.Core
                   DisplayModeController.ResolveExclusiveResolution(1280, 720, sampleModes, 1360, 768) == (1280, 720) &&
                   DisplayModeController.ResolveExclusiveResolution(1360, 705, Array.Empty<(int, int)>(), 1360, 768) == null,
                 "ExclusiveFullscreen snaps taskbar-clamped windowed resolutions (e.g. 1360x705 -> 1360x768) to supported adapter modes");
+            Check(DxgiFlipPresentation.ShouldUseFlipModel(isHardwareModeSwitch: false, isWindows: true) &&
+                  !DxgiFlipPresentation.ShouldUseFlipModel(isHardwareModeSwitch: true, isWindows: true) &&
+                  !DxgiFlipPresentation.ShouldUseFlipModel(isHardwareModeSwitch: false, isWindows: false) &&
+                  DxgiFlipPresentation.ComputePresentArgs(vsync: false, allowTearing: true) == (0, SharpDX.DXGI.PresentFlags.AllowTearing) &&
+                  DxgiFlipPresentation.ComputePresentArgs(vsync: false, allowTearing: false) == (0, SharpDX.DXGI.PresentFlags.None) &&
+                  DxgiFlipPresentation.ComputePresentArgs(vsync: true, allowTearing: true) == (1, SharpDX.DXGI.PresentFlags.None),
+                "DXGI FlipDiscard presentation policy selects Flip+AllowTearing only for non-exclusive non-VSync on Windows");
             VerifyNullscentPathsIsolation();
             VerifyUserDataMigration();
             VerifyClientNotificationsProgress();

@@ -86,6 +86,7 @@ namespace Nullscent
         private KeyboardState _previousKeyboardState;
         private NullscentUpdateService? _updateService;
         private readonly WindowsKeyBlocker _windowsKeyBlocker = new();
+        private readonly DxgiFlipPresentation _dxgiFlip = new();
 
         // Último estado de pantalla válido aplicado con éxito
         private int _lastValidWidth;
@@ -545,6 +546,11 @@ namespace Nullscent
 
             base.Initialize();
 
+            // Actualizar SwapChain a DXGI FlipDiscard + AllowTearing en modos Ventana/Borderless
+            GraphicsDevice.DeviceResetting += (_, _) => _dxgiFlip.NotifyBeforeReset();
+            GraphicsDevice.DeviceReset += (_, _) => _dxgiFlip.TryAttach(GraphicsDevice, _graphics.HardwareModeSwitch);
+            _dxgiFlip.TryAttach(GraphicsDevice, _graphics.HardwareModeSwitch);
+
             Console.WriteLine("[Game1] Initialization complete");
         }
 
@@ -868,7 +874,10 @@ namespace Nullscent
             try
             {
                 var renderTarget = GetFullscreenRenderTarget();
-                if (renderTarget != null) GraphicsDevice.SetRenderTarget(renderTarget);
+                if (renderTarget != null)
+                    GraphicsDevice.SetRenderTarget(renderTarget);
+                else
+                    _dxgiFlip.RebindBackBuffer();
                 if (_stateManager?.CurrentScreen == null) GraphicsDevice.Clear(Color.Black);
 
                 // Dibujar pantalla actual
@@ -912,6 +921,7 @@ namespace Nullscent
                 if (renderTarget != null)
                 {
                     GraphicsDevice.SetRenderTarget(null);
+                    _dxgiFlip.RebindBackBuffer();
                     _spriteBatch!.Begin(SpriteSortMode.Deferred, BlendState.Opaque, SamplerState.LinearClamp);
                     _spriteBatch.Draw(renderTarget, GraphicsDevice.Viewport.Bounds, Color.White);
                     _spriteBatch.End();
@@ -946,7 +956,8 @@ namespace Nullscent
         protected override void EndDraw()
         {
             long presentStartTicks = Stopwatch.GetTimestamp();
-            base.EndDraw();
+            if (!_dxgiFlip.TryPresent(_graphics.SynchronizeWithVerticalRetrace))
+                base.EndDraw();
             double targetFps = _frameLimit > 0 ? _frameLimit : Math.Max(60, _monitorRefreshRate);
             _performanceMonitor.RecordPresentTicks(Stopwatch.GetTimestamp() - presentStartTicks, targetFps);
             MenuFrameSummary? menu = !IsActive || _menuLibrarySuspended || _transitionAlpha > 0 ? null :
@@ -1186,10 +1197,15 @@ namespace Nullscent
         private void ApplyGraphicsChanges()
         {
             _applyingDisplayMode = true;
+            _dxgiFlip.NotifyBeforeReset();
             _fullscreenRenderTarget?.Dispose();
             _fullscreenRenderTarget = null;
             try { _graphics.ApplyChanges(); }
-            finally { _applyingDisplayMode = false; }
+            finally
+            {
+                _applyingDisplayMode = false;
+                _dxgiFlip.TryAttach(GraphicsDevice, _graphics.HardwareModeSwitch);
+            }
         }
 
         private void OnWindowSizeChanged(object? sender, EventArgs e)
@@ -1242,6 +1258,7 @@ namespace Nullscent
                     _saveDisplayDelay = 0;
                     _settings.Save();
                 }
+                _dxgiFlip.Dispose();
                 _windowsKeyBlocker.Dispose();
                 _updateService?.Dispose();
                 _audioEngine?.Dispose();

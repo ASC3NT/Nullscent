@@ -32,6 +32,13 @@ namespace Nullscent.Config
         ExclusiveFullscreen
     }
 
+    public enum PresentationBackend
+    {
+        Default = 0,
+        ExperimentalExclusiveFlip = 1,
+        LegacyDxgi = 2
+    }
+
     /// <summary>
     /// Configuración global del juego.
     /// Almacena preferencias del usuario, rutas, ajustes de audio/video/gameplay.
@@ -187,6 +194,14 @@ namespace Nullscent.Config
         [System.Text.Json.Serialization.JsonIgnore]
         public WindowDisplayMode EffectiveDisplayMode =>
             DisplayMode ?? (Fullscreen ? WindowDisplayMode.ExclusiveFullscreen : WindowDisplayMode.Windowed);
+
+        /// <summary>
+        /// Backend de presentación Direct3D 11 / DXGI.
+        /// Default = FlipDiscard en Ventana/Borderless y Sequential en ExclusiveFullscreen;
+        /// ExperimentalExclusiveFlip = FlipDiscard (3B, Lat=2 sin VSync) también en ExclusiveFullscreen;
+        /// LegacyDxgi = backend nativo de MonoGame.
+        /// </summary>
+        public PresentationBackend PresentationBackend { get; set; } = PresentationBackend.Default;
 
         /// <summary>
         /// Indica si VSync está habilitado.
@@ -448,6 +463,8 @@ namespace Nullscent.Config
                 HitErrorBarStyle = HitErrorBarStyle.Lazer;
             if (!Enum.IsDefined(GameplayRuleset))
                 GameplayRuleset = ManiaGameplayRuleset.Stable;
+            if (!Enum.IsDefined(PresentationBackend))
+                PresentationBackend = PresentationBackend.Default;
             ScoreMeterScale = float.IsFinite(ScoreMeterScale) ? Math.Clamp(ScoreMeterScale, 0.5f, 3f) : 1f;
         }
 
@@ -475,6 +492,7 @@ namespace Nullscent.Config
             WindowHeight = defaults.WindowHeight;
             Fullscreen = defaults.Fullscreen;
             DisplayMode = defaults.DisplayMode;
+            PresentationBackend = defaults.PresentationBackend;
             VSync = defaults.VSync;
             ScaleScrollSpeedWithBPM = defaults.ScaleScrollSpeedWithBPM;
             FPSLimit = defaults.FPSLimit;

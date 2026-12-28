@@ -98,12 +98,15 @@ namespace Nullscent.Core
                 "ExclusiveFullscreen snaps taskbar-clamped windowed resolutions (e.g. 1360x705 -> 1360x768) to supported adapter modes");
             Check(DxgiFlipPresentation.ShouldUseFlipModel(isHardwareModeSwitch: false, isWindows: true, tearingSupported: true) &&
                   !DxgiFlipPresentation.ShouldUseFlipModel(isHardwareModeSwitch: false, isWindows: true, tearingSupported: false) &&
-                  !DxgiFlipPresentation.ShouldUseFlipModel(isHardwareModeSwitch: true, isWindows: true, tearingSupported: true) &&
+                  !DxgiFlipPresentation.ShouldUseFlipModel(isHardwareModeSwitch: true, isWindows: true, tearingSupported: true, allowExperimentalExclusive: false) &&
+                  DxgiFlipPresentation.ShouldUseFlipModel(isHardwareModeSwitch: true, isWindows: true, tearingSupported: false, allowExperimentalExclusive: true) &&
                   !DxgiFlipPresentation.ShouldUseFlipModel(isHardwareModeSwitch: false, isWindows: false, tearingSupported: true) &&
-                  DxgiFlipPresentation.ComputePresentArgs(vsync: false, allowTearing: true) == (0, SharpDX.DXGI.PresentFlags.AllowTearing) &&
-                  DxgiFlipPresentation.ComputePresentArgs(vsync: false, allowTearing: false) == (0, SharpDX.DXGI.PresentFlags.None) &&
-                  DxgiFlipPresentation.ComputePresentArgs(vsync: true, allowTearing: true) == (1, SharpDX.DXGI.PresentFlags.None),
-                "DXGI FlipDiscard presentation policy requires Windows + non-exclusive + AllowTearing support");
+                  DxgiFlipPresentation.ComputePresentArgs(vsync: false, allowTearing: true, isExclusive: false) == (0, SharpDX.DXGI.PresentFlags.AllowTearing) &&
+                  DxgiFlipPresentation.ComputePresentArgs(vsync: false, allowTearing: true, isExclusive: true) == (0, SharpDX.DXGI.PresentFlags.None) &&
+                  DxgiFlipPresentation.ComputePresentArgs(vsync: false, allowTearing: false, isExclusive: false) == (0, SharpDX.DXGI.PresentFlags.None) &&
+                  DxgiFlipPresentation.ComputePresentArgs(vsync: true, allowTearing: true, isExclusive: false) == (1, SharpDX.DXGI.PresentFlags.None) &&
+                  DxgiFlipPresentation.ComputePresentArgs(vsync: true, allowTearing: false, isExclusive: true) == (1, SharpDX.DXGI.PresentFlags.None),
+                "DXGI FlipDiscard policy enforces AllowTearing for Windowed/Borderless and AllowModeSwitch (never AllowTearing) for experimental ExclusiveFullscreen");
             Check(DxgiFlipPresentation.ComputeMaxFrameLatency(flipActive: true, vsync: false) == 2 &&
                   DxgiFlipPresentation.ComputeMaxFrameLatency(flipActive: true, vsync: true) == 1 &&
                   DxgiFlipPresentation.ComputeMaxFrameLatency(flipActive: false, vsync: false) == 1 &&
@@ -134,6 +137,7 @@ namespace Nullscent.Core
                   !DisplayModeController.ValidateActualDxgiState(WindowDisplayMode.Borderless, true, actualIsWindowed: false, 1920, 1080, out _) &&
                   !DisplayModeController.ValidateActualDxgiState(WindowDisplayMode.Windowed, false, actualIsWindowed: true, 0, 0, out _),
                 "DisplayModeController validates real DXGI SwapChain state before persisting graphics settings");
+            VerifyPresentationBackendPolicyAndPersistence();
             VerifyNullscentPathsIsolation();
             VerifyUserDataMigration();
             VerifyClientNotificationsProgress();
@@ -1695,6 +1699,105 @@ namespace Nullscent.Core
                 Check(allocDelta == 0, $"UpdateService.Update allocates 0 bytes during gameplay (got {allocDelta})");
                 Console.WriteLine($"[UpdaterPerf] Gameplay Update overhead: {elapsed.TotalNanoseconds / 10_000.0:F1} ns/frame, {allocDelta} B allocated");
             }
+        }
+
+        private static void VerifyPresentationBackendPolicyAndPersistence()
+        {
+            // 1. Valor predeterminado en instalaciones nuevas y JSON legado sin campo PresentationBackend
+            var fresh = new GameSettings();
+            Check(fresh.PresentationBackend == PresentationBackend.Default,
+                "fresh GameSettings defaults PresentationBackend to Default");
+            var legacyLoaded = System.Text.Json.JsonSerializer.Deserialize<GameSettings>("{\"WindowWidth\":1280,\"WindowHeight\":720}")!;
+            legacyLoaded.Validate();
+            Check(legacyLoaded.PresentationBackend == PresentationBackend.Default,
+                "legacy settings.json without PresentationBackend defaults cleanly to Default");
+
+            // 2. Roundtrip JSON y validación de valores fuera de rango
+            var expSettings = new GameSettings { PresentationBackend = PresentationBackend.ExperimentalExclusiveFlip };
+            string roundtripJson = System.Text.Json.JsonSerializer.Serialize(expSettings);
+            var roundtripLoaded = System.Text.Json.JsonSerializer.Deserialize<GameSettings>(roundtripJson)!;
+            roundtripLoaded.Validate();
+            Check(roundtripLoaded.PresentationBackend == PresentationBackend.ExperimentalExclusiveFlip,
+                "PresentationBackend survives JSON roundtrip");
+
+            var invalidSettings = new GameSettings { PresentationBackend = (PresentationBackend)99 };
+            invalidSettings.Validate();
+            Check(invalidSettings.PresentationBackend == PresentationBackend.Default,
+                "out-of-range PresentationBackend clamps back to Default in Validate()");
+
+            expSettings.ResetToDefaults();
+            Check(expSettings.PresentationBackend == PresentationBackend.Default,
+                "ResetToDefaults restores PresentationBackend to Default");
+
+            // 3. Prioridad CLI: --legacy-dxgi > --experimental-exclusive-flip > persistido (sin mutar persistido)
+            var rLegacyOverridesAll = PresentationBackendPolicy.Resolve(
+                PresentationBackend.ExperimentalExclusiveFlip, cliLegacyDxgi: true, cliExperimentalExclusive: true, previousStartupCrashed: false);
+            Check(rLegacyOverridesAll.PersistedBackend == PresentationBackend.ExperimentalExclusiveFlip &&
+                  rLegacyOverridesAll.RequestedBackend == PresentationBackend.LegacyDxgi &&
+                  rLegacyOverridesAll.EffectiveBackend == PresentationBackend.LegacyDxgi &&
+                  rLegacyOverridesAll.HasCliOverride &&
+                  !rLegacyOverridesAll.StartupCrashGuardTriggered,
+                "--legacy-dxgi takes absolute priority over --experimental-exclusive-flip and persisted settings");
+
+            var rExpCliOverridesLegacyPersisted = PresentationBackendPolicy.Resolve(
+                PresentationBackend.LegacyDxgi, cliLegacyDxgi: false, cliExperimentalExclusive: true, previousStartupCrashed: false);
+            Check(rExpCliOverridesLegacyPersisted.PersistedBackend == PresentationBackend.LegacyDxgi &&
+                  rExpCliOverridesLegacyPersisted.EffectiveBackend == PresentationBackend.ExperimentalExclusiveFlip &&
+                  rExpCliOverridesLegacyPersisted.HasCliOverride,
+                "--experimental-exclusive-flip overrides persisted LegacyDxgi for session only");
+
+            var rPersistedNormal = PresentationBackendPolicy.Resolve(
+                PresentationBackend.LegacyDxgi, cliLegacyDxgi: false, cliExperimentalExclusive: false, previousStartupCrashed: false);
+            Check(rPersistedNormal.EffectiveBackend == PresentationBackend.LegacyDxgi && !rPersistedNormal.HasCliOverride,
+                "persisted PresentationBackend applies when no CLI override is present");
+
+            // 4. Guardia anti crash-loop en arranque con ExperimentalExclusiveFlip
+            string tempCache = Path.Combine(Path.GetTempPath(), $"ns-bootguard-{Guid.NewGuid():N}");
+            try
+            {
+                bool firstCrashed = PresentationBackendPolicy.BeginStartupGuard(tempCache, PresentationBackend.ExperimentalExclusiveFlip);
+                Check(!firstCrashed && File.Exists(Path.Combine(tempCache, PresentationBackendPolicy.PendingBootMarkerFileName)),
+                    "first startup with ExperimentalExclusiveFlip writes pending boot marker");
+
+                // Simular crash antes del primer frame: el marcador sigue en disco al siguiente arranque
+                bool secondCrashed = PresentationBackendPolicy.BeginStartupGuard(tempCache, PresentationBackend.ExperimentalExclusiveFlip);
+                Check(secondCrashed && !File.Exists(Path.Combine(tempCache, PresentationBackendPolicy.PendingBootMarkerFileName)),
+                    "second startup after crash detects pending boot marker and cleans it up");
+
+                var degraded = PresentationBackendPolicy.Resolve(
+                    PresentationBackend.ExperimentalExclusiveFlip, cliLegacyDxgi: false, cliExperimentalExclusive: false, previousStartupCrashed: secondCrashed);
+                Check(degraded.RequestedBackend == PresentationBackend.ExperimentalExclusiveFlip &&
+                      degraded.EffectiveBackend == PresentationBackend.Default &&
+                      degraded.StartupCrashGuardTriggered,
+                    "startup crash guard degrades ExperimentalExclusiveFlip to Default to prevent boot loops");
+
+                // Arranque exitoso: MarkFirstFramePresented limpia el marcador y el siguiente arranque no se degrada
+                bool thirdCrashed = PresentationBackendPolicy.BeginStartupGuard(tempCache, PresentationBackend.ExperimentalExclusiveFlip);
+                Check(!thirdCrashed, "subsequent startup after cleanup starts normally");
+                PresentationBackendPolicy.MarkFirstFramePresented(tempCache);
+                Check(!File.Exists(Path.Combine(tempCache, PresentationBackendPolicy.PendingBootMarkerFileName)),
+                    "MarkFirstFramePresented clears pending boot marker");
+            }
+            finally
+            {
+                try { if (Directory.Exists(tempCache)) Directory.Delete(tempCache, recursive: true); } catch { }
+            }
+
+            // 5. ConfigureForSession y etiquetas en español
+            using (var flip = new DxgiFlipPresentation())
+            {
+                flip.ConfigureForSession(PresentationBackend.LegacyDxgi);
+                Check(flip.IsDisabledForSession && !flip.IsExperimentalExclusiveEnabled, "ConfigureForSession(LegacyDxgi)");
+                flip.ConfigureForSession(PresentationBackend.Default);
+                Check(!flip.IsDisabledForSession && !flip.IsExperimentalExclusiveEnabled, "ConfigureForSession(Default)");
+                flip.ConfigureForSession(PresentationBackend.ExperimentalExclusiveFlip);
+                Check(!flip.IsDisabledForSession && flip.IsExperimentalExclusiveEnabled, "ConfigureForSession(ExperimentalExclusiveFlip)");
+            }
+
+            Check(PresentationBackendPolicy.FormatLabel(PresentationBackend.Default) == "Predeterminado" &&
+                  PresentationBackendPolicy.FormatLabel(PresentationBackend.ExperimentalExclusiveFlip) == "Flip Model (experimental)" &&
+                  PresentationBackendPolicy.FormatLabel(PresentationBackend.LegacyDxgi) == "Legacy DXGI",
+                "PresentationBackend Spanish labels match design specification");
         }
 
         private static void Check(bool condition, string scenario)

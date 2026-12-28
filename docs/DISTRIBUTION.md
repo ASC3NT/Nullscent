@@ -1,81 +1,78 @@
-# Distribución y Actualizaciones de Nullscent (Velopack + GitHub Releases)
+# Distribución, rutas y actualizaciones de Nullscent
 
-## 1. Requisitos de herramientas (desarrollo y publicación local)
+Nullscent se distribuye para Windows x64 a través de [GitHub Releases](https://github.com/ASC3NT/Nullscent/releases) en dos formatos: **instalador Velopack** (con actualizaciones diferenciales) y **archivo portable (`.zip`)**.
 
+---
+
+## 1. Arquitectura de directorios y prioridad de resolución
+
+Todas las rutas persistentes se centralizan en `Nullscent/Core/NullscentPaths.cs`. La selección del modo de ejecución es determinista y sigue esta **prioridad exacta** (de mayor a menor):
+
+1. **`Custom`:** argumento `--data-dir <ruta>` (o `--data-dir=<ruta>`) o variable de entorno `NULLSCENT_DATA_DIR`.
+2. **`Portable`:** argumento `--portable` o presencia de `portable.txt` o `.portable` junto al ejecutable.
+3. **`Development`:** compilación `#if DEBUG` (salvo que `NULLSCENT_ENV=Production`) o variable `NULLSCENT_ENV=Development`.
+4. **`Production`:** valor por defecto en compilaciones Release sin marcador portable.
+
+| Modo | Instalación (solo lectura) | Datos persistentes | Caché | Logs |
+|---|---|---|---|---|
+| **Production** | `%LocalAppData%\Nullscent\current` | `%LocalAppData%\Nullscent.Data` | `Nullscent.Data\Cache` | `Nullscent.Data\Logs` |
+| **Development** | Carpeta de compilación | `%LocalAppData%\Nullscent.Dev` | `Nullscent.Dev\Cache` | `Nullscent.Dev\Logs` (`nullscent-tests.log` en salida para tests) |
+| **Portable** | Carpeta portable | Carpeta portable | `<Portable>\Cache` | Carpeta portable |
+| **Custom** | Carpeta de ejecución | `<ruta>` | `<ruta>\Cache` | `<ruta>\Logs` |
+
+- Las instalaciones externas de **osu!stable** vinculadas en Ajustes son estrictamente de **solo lectura**.
+- Los datos persistentes (`settings.json`, `scores.json`, `practice-collections.json`, `theme.json`, `Songs`, `Skins`, `Replays`, `Screenshots`) permanecen separados de los binarios de instalación para preservar la configuración y récords del usuario entre actualizaciones.
+
+---
+
+## 2. Migración y conservación de datos
+
+Al iniciar en `Production` o `Development`, `UserDataMigration` ejecuta una migración **idempotente, reanudable, verificada con SHA-256 y no destructiva** archivo por archivo desde rutas heredadas:
+- Nunca sobrescribe archivos ya existentes en el destino ni elimina el origen.
+- Si ocurre un error temporal en un archivo, el estado permite reintentar los archivos pendientes en el siguiente arranque.
+
+---
+
+## 3. Actualizador Velopack y canales en GitHub Releases
+
+| Canal en Ajustes | `ExplicitChannel` | Manifiesto | Tipo de release en GitHub | Patrón de tag |
+|---|---|---|---|---|
+| **Estable** (`Stable`) | `win-stable` | `releases.win-stable.json` | Release estándar | `vX.Y.Z` |
+| **Alpha** (`Alpha`, predeterminado) | `win-alpha` | `releases.win-alpha.json` | Prerelease pública | `vX.Y.Z-alpha*` |
+| **Tester** (`Tester`) | `win-tester` | `releases.win-tester.json` | Prerelease pública | `vX.Y.Z-tester.N` |
+
+### Comportamiento del actualizador (`UpdateService.cs`)
+- **Cuándo está deshabilitado:** las comprobaciones y descargas automáticas se desactivan en modo **`Portable`**, en modo **`Custom`** (`--data-dir` / `NULLSCENT_DATA_DIR`) y siempre que la aplicación no esté instalada mediante Velopack (`!IsInstalled` o `IsPortable`).
+- **Aislamiento durante gameplay:** el actualizador no realiza comprobaciones, descargas ni escrituras durante gameplay ni durante la preparación de mapas. Al entrar en gameplay se cancela cualquier comprobación o descarga en curso.
+- **Canales independientes:** el canal `Tester` separa el feed de actualizaciones tempranas mediante prereleases públicas en GitHub Releases; el nombre del canal no restringe el acceso ni equivale a un programa de pruebas privado. La ausencia de feed en `Tester` no migra automáticamente el canal a `Alpha`.
+- **Compatibilidad entre versiones y downgrades:** el actualizador bloquea downgrades hacia versiones incompatibles con el esquema actual de datos persistentes (`AppBuildInfo.CurrentDataSchemaVersion` / `MinDowngradeCompatibleVersion`).
+- **Integridad de paquetes:** el empaquetado genera `SHA256SUMS.txt` con los hashes de todos los artefactos; la verificación SHA-256 remota en scripts depende de que la API de GitHub exponga el campo `digest` para cada asset (cuando no está disponible, se valida la presencia y tamaño positivo del artefacto).
+
+---
+
+## 4. Empaquetado reproducible local
+
+El empaquetado local y de CI comparte una única fuente de verdad: `scripts/pack-release.ps1` (invocado también desde `.github/workflows/release.yml`).
+
+### Requisitos para empaquetar localmente
 - **.NET 8 SDK** (`8.0.x`)
-- **Velopack CLI (`vpk`) fijado a `1.2.0`** (emparejado con `Velopack 1.2.0` en `Nullscent/Nullscent.csproj`):
+- **Velopack CLI (`vpk`) `1.2.0`** (emparejado con `Velopack 1.2.0` en `Nullscent/Nullscent.csproj`):
   ```powershell
   dotnet tool install -g vpk --version 1.2.0
   ```
-- **GitHub CLI (`gh`)** (fuente oficial `winget`):
-  ```powershell
-  winget install --id GitHub.cli --exact --source winget
-  gh auth login
-  ```
 
----
+### Comandos reproducibles
+```powershell
+# Empaquetado completo (Velopack + Portable + SHA256SUMS.txt)
+.\scripts\pack-release.ps1 -Version 0.1.4-alpha -Channel Alpha
 
-## 2. Arquitectura de directorios y aislamiento de entornos
+# Empaquetado únicamente portable (sin requerir vpk)
+.\scripts\pack-release.ps1 -Version 0.1.4-alpha -Channel Alpha -SkipVelopack
 
-Todas las rutas persistentes se centralizan en `Nullscent/Core/NullscentPaths.cs`:
+# Pruebas automatizadas de la lógica de retención
+.\scripts\test-retention.ps1
+```
 
-| Modo | Activación explícita | Instalación (solo lectura) | Datos persistentes | Caché | Logs |
-|---|---|---|---|---|---|
-| **Production** | Release sin marcador portable | `%LocalAppData%\Nullscent\current` | `%LocalAppData%\Nullscent.Data` | `Nullscent.Data\Cache` | `Nullscent.Data\Logs` |
-| **Development** | `#if DEBUG` o `NULLSCENT_ENV=Development` | Salida de compilación | `%LocalAppData%\Nullscent.Dev` | `Nullscent.Dev\Cache` | `Nullscent.Dev\Logs` (`nullscent-tests.log` en salida) |
-| **Portable** | `portable.txt` / `.portable` o `--portable` | Carpeta portable | Carpeta portable | `<Portable>\Cache` | Carpeta portable |
-| **Custom** | `--data-dir <ruta>` o `NULLSCENT_DATA_DIR` | Carpeta de ejecución | `<ruta>` | `<ruta>\Cache` | `<ruta>\Logs` |
-
-- Las instalaciones externas de **osu!stable** son estrictamente de **solo lectura**.
-- El modo **Portable** desactiva por diseño las actualizaciones automáticas de Velopack.
-- Al iniciar en `Production`/`Development`, `UserDataMigration` ejecuta una migración **idempotente, reanudable, verificada con SHA-256 y no destructiva** archivo por archivo desde rutas heredadas sin sobrescribir archivos existentes ni tocar el origen.
-
----
-
-## 3. Canales independientes en GitHub Releases
-
-| Canal en Ajustes | `ExplicitChannel` | Manifiesto | Prerelease | Patrón de tag |
-|---|---|---|---|---|
-| **Estable** (`Stable`) | `win-stable` | `releases.win-stable.json` | No | `vX.Y.Z` |
-| **Alpha** (`Alpha`, default) | `win-alpha` | `releases.win-alpha.json` | Sí | `vX.Y.Z-alpha*` |
-| **Tester** (`Tester`) | `win-tester` | `releases.win-tester.json` | Sí | `vX.Y.Z-tester.N` |
-
-- Los tres canales coexisten en `https://github.com/ASC3NT/Nullscent` sin interferirse.
-- La ausencia de feed en `Tester` **no** migra automáticamente el canal a `Alpha`; cualquier retiro futuro del canal `Tester` será explícito y controlado.
-- Los downgrades están bloqueados si la versión destino no es compatible con `DataSchemaVersion`.
-- El actualizador no realiza comprobaciones, descargas ni escrituras durante gameplay ni durante la preparación de mapas; entrar en gameplay cancela de inmediato cualquier comprobación o descarga en curso.
-
----
-
-## 4. Procedimiento definitivo para publicar compilaciones Tester
-
-1. **Asegurar árbol limpio** (recomendado hacer commit primero; si necesitas una build con cambios sin commit, añade `-AllowDirty`, lo que marcará el binario como `<commit>-dirty`).
-2. **Simular primero con `-DryRun`** (compila, ejecuta `--skin-tests`, empaqueta Velopack + Portable, calcula `SHA256SUMS.txt` y muestra el plan de publicación y retención sin tocar GitHub):
-   ```powershell
-   .\scripts\publish-tester.ps1 -DryRun
-   ```
-3. **Publicar compilación Tester real** (numeración automática `v<base>-tester.<N>`, deltas sobre la última build Tester, publicación atómica en draft → manifiesto → publicar, verificación SHA-256/tamaño y retención de las últimas `5` builds Tester sin tocar `Alpha` ni `Stable`):
-   ```powershell
-   .\scripts\publish-tester.ps1
-   ```
-   Opciones útiles:
-   - `-KeepLast <N>`: cambia el número de builds Tester conservadas (por defecto `5`).
-   - `-BaseVersion 0.1.4`: fuerza el prefijo SemVer base.
-   - `-AllowDirty`: permite empaquetar cambios locales sin commit (etiquetados `<sha>-dirty`).
-
-4. **Ejecutar pruebas de la lógica de retención**:
-   ```powershell
-   .\scripts\test-retention.ps1
-   ```
-
----
-
-## 5. Empaquetado manual y GitHub Actions + SignPath
-
-- **Fuente única de empaquetado**: `scripts/pack-release.ps1` (usado tanto por `publish-tester.ps1` en local como por `.github/workflows/release.yml` en CI).
-  ```powershell
-  .\scripts\pack-release.ps1 -Version 0.1.4-alpha -Channel Alpha
-  ```
-- **Integración futura con SignPath Foundation**:
-  - `scripts/sign-signpath.ps1` actúa como etapa modular (`PrePack` sobre binarios y `PostPack` sobre `Setup.exe`).
-  - Cuando SignPath esté aprobado y GitHub Actions activo, basta con configurar los secretos de SignPath y activar la variable de repositorio `SIGNPATH_ENABLED=true` sin modificar la estructura del pipeline.
+### Notas sobre scripts auxiliares y firma de código
+- **`scripts/publish-tester.ps1 -DryRun`:** no realiza mutaciones remotas (no crea drafts, no sube paquetes ni elimina releases/tags), pero **no es completamente offline** — si `gh` está autenticado, consulta releases existentes, verifica permisos en el repositorio, consulta tags y puede descargar la última compilación Tester para calcular deltas locales.
+- **Firma de código (`scripts/sign-signpath.ps1`):** es actualmente una **integración preliminar (stub)** preparada para una futura integración con SignPath Foundation. Por defecto (`SIGNPATH_ENABLED != "true"`) se omite limpiamente; activar `SIGNPATH_ENABLED=true` lanza una excepción porque la invocación de firma aún no está implementada.

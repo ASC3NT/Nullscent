@@ -12,11 +12,25 @@
 **/Content/obj/
 x64/
 
-# Runtime files
-settings.json
-scores.json
-practice-collections.json
+# Runtime files & user data (anchored to avoid hiding source subdirectories)
+/settings.json
+/Nullscent/settings.json
+/scores.json
+/Nullscent/scores.json
+/practice-collections.json
+/Nullscent/practice-collections.json
+/theme.json
+/Nullscent/theme.json
 /Replays/
+/Nullscent/Replays/
+/Cache/
+/Nullscent/Cache/
+/Logs/
+/Nullscent/Logs/
+/portable.txt
+/.portable
+/Nullscent/portable.txt
+/Nullscent/.portable
 *.nsr
 *.osr
 beatmap-cache.json
@@ -31,8 +45,21 @@ nullscent_log.txt
 *.tmp
 *.temp
 
+# Packaging artifacts & local benchmark outputs (anchored)
+/*.nupkg
+/Nullscent/*.nupkg
+/Nullscent-*-Setup.exe
+/Nullscent-*-portable.zip
+/SHA256SUMS.txt
+/build-summary.json
+/releases.win-*.json
+/presentmon_*.csv
+/gpu_*.csv
+/Nullscent-DxgiDiag-*.zip
+
 # Beatmaps (local library)
-Songs/
+/Songs/
+/Nullscent/Songs/
 
 # Local skin libraries
 /Skin/
@@ -48,6 +75,7 @@ Songs/
 Thumbs.db
 Desktop.ini
 
-# Dev scratch / local notes
-scratch/
-ultimos_logs/
+# Dev scratch / local notes / private maintainer docs (anchored)
+/.internal/
+/scratch/
+/ultimos_logs/

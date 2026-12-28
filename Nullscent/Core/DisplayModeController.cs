@@ -21,6 +21,14 @@ internal sealed class DisplayModeController
     public const int DxgiErrorNotCurrentlyAvailable = unchecked((int)0x887A0022);
     public const int DxgiErrorModeChangeInProgress = unchecked((int)0x887A0025);
     public const int DxgiErrorInvalidCall = unchecked((int)0x887A0001);
+    public const int HResultInvalidArg = unchecked((int)0x80070057);
+    public const int DxgiStatusOccluded = 0x087A0001;
+
+    // Direct3D / DXGI device-lost HRESULTs (NOT recoverable by SwapChain fallback or mode switching)
+    public const int DxgiErrorDeviceRemoved = unchecked((int)0x887A0005);
+    public const int DxgiErrorDeviceHung = unchecked((int)0x887A0006);
+    public const int DxgiErrorDeviceReset = unchecked((int)0x887A0007);
+    public const int DxgiErrorDriverInternalError = unchecked((int)0x887A0020);
 
     public const double MinTransitionIntervalSeconds = 0.15;
     public const int MaxConsecutiveRecoveries = 2;
@@ -223,18 +231,75 @@ internal sealed class DisplayModeController
     }
 
     /// <summary>
+    /// Identifica errores de pérdida del dispositivo Direct3D (GPU reset/TDR/driver crash),
+    /// que NO son recuperables cambiando el modo de pantalla ni degradando el SwapChain.
+    /// </summary>
+    public static bool IsDeviceLostHResult(int hresult) =>
+        hresult == DxgiErrorDeviceRemoved ||
+        hresult == DxgiErrorDeviceHung ||
+        hresult == DxgiErrorDeviceReset ||
+        hresult == DxgiErrorDriverInternalError;
+
+    public static bool IsDeviceLostException(Exception? ex)
+    {
+        for (Exception? current = ex; current != null; current = current.InnerException)
+        {
+            if (IsDeviceLostHResult(current.HResult))
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Valida que el estado real reportado por el SwapChain DXGI coincida con el modo solicitado
+    /// antes de persistir la configuración gráfica en disco.
+    /// </summary>
+    public static bool ValidateActualDxgiState(
+        WindowDisplayMode requestedMode,
+        bool hasSwapChain,
+        bool actualIsWindowed,
+        int actualWidth,
+        int actualHeight,
+        out string? mismatchReason)
+    {
+        if (!hasSwapChain || actualWidth <= 0 || actualHeight <= 0)
+        {
+            mismatchReason = $"SwapChain inválido o sin dimensiones ({actualWidth}x{actualHeight}, hasSwapChain={hasSwapChain})";
+            return false;
+        }
+
+        if (requestedMode == WindowDisplayMode.ExclusiveFullscreen && actualIsWindowed)
+        {
+            mismatchReason = "Se solicitó ExclusiveFullscreen pero el SwapChain DXGI permanece en modo ventana (IsWindowed=true)";
+            return false;
+        }
+
+        if (requestedMode != WindowDisplayMode.ExclusiveFullscreen && !actualIsWindowed)
+        {
+            mismatchReason = $"Se solicitó {requestedMode} pero el SwapChain DXGI permanece en fullscreen exclusivo (IsWindowed=false)";
+            return false;
+        }
+
+        mismatchReason = null;
+        return true;
+    }
+
+    /// <summary>
     /// Identifies DXGI fullscreen/presentation transition failures that are recoverable by falling back
-    /// to Borderless or Windowed mode, without swallowing unrelated application exceptions.
+    /// to Borderless or Windowed mode, without swallowing device-lost or unrelated application exceptions.
     /// </summary>
     public static bool IsRecoverableDxgiTransitionException(Exception? ex)
     {
+        if (IsDeviceLostException(ex))
+            return false;
+
         for (Exception? current = ex; current != null; current = current.InnerException)
         {
             int hr = current.HResult;
             if (hr == DxgiErrorNotCurrentlyAvailable || hr == DxgiErrorModeChangeInProgress)
                 return true;
 
-            if (hr == DxgiErrorInvalidCall && IsGraphicsFullscreenStack(current))
+            if ((hr == DxgiErrorInvalidCall || hr == HResultInvalidArg) && IsGraphicsFullscreenStack(current))
                 return true;
         }
         return false;

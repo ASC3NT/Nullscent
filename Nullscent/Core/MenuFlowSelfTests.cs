@@ -110,6 +110,25 @@ namespace Nullscent.Core
                 Check(disabledFlip.IsDisabledForSession && !disabledFlip.TryAttach(null, false) && !disabledFlip.IsActive,
                     "DXGI FlipDiscard session disable cleanly forces MonoGame native fallback");
             }
+            Check(DxgiFlipPresentation.ClassifyPresentHResult(DisplayModeController.DxgiStatusOccluded) == DxgiPresentResult.Presented &&
+                  DxgiFlipPresentation.ClassifyPresentHResult(DisplayModeController.DxgiErrorDeviceRemoved) == DxgiPresentResult.DeviceLost &&
+                  DxgiFlipPresentation.ClassifyPresentHResult(DisplayModeController.DxgiErrorDeviceHung) == DxgiPresentResult.DeviceLost &&
+                  DxgiFlipPresentation.ClassifyPresentHResult(DisplayModeController.DxgiErrorDeviceReset) == DxgiPresentResult.DeviceLost &&
+                  DxgiFlipPresentation.ClassifyPresentHResult(DisplayModeController.DxgiErrorDriverInternalError) == DxgiPresentResult.DeviceLost &&
+                  DxgiFlipPresentation.ClassifyPresentHResult(DisplayModeController.DxgiErrorNotCurrentlyAvailable) == DxgiPresentResult.FallbackToMonoGame &&
+                  DxgiFlipPresentation.ClassifyPresentHResult(DisplayModeController.DxgiErrorInvalidCall) == DxgiPresentResult.FallbackToMonoGame,
+                "DXGI Present classification distinguishes occluded, device-lost, and recoverable swapchain errors");
+            Check(DisplayModeController.IsDeviceLostHResult(DisplayModeController.DxgiErrorDeviceRemoved) &&
+                  !DisplayModeController.IsRecoverableDxgiTransitionException(new SharpDX.SharpDXException(new SharpDX.Result(DisplayModeController.DxgiErrorDeviceRemoved))) &&
+                  DisplayModeController.IsRecoverableDxgiTransitionException(new SharpDX.SharpDXException(new SharpDX.Result(DisplayModeController.DxgiErrorNotCurrentlyAvailable))),
+                "DisplayModeController never treats D3D11 device-lost errors as recoverable fullscreen transitions");
+            Check(DisplayModeController.ValidateActualDxgiState(WindowDisplayMode.Borderless, true, actualIsWindowed: true, 1920, 1080, out _) &&
+                  DisplayModeController.ValidateActualDxgiState(WindowDisplayMode.Windowed, true, actualIsWindowed: true, 1280, 720, out _) &&
+                  DisplayModeController.ValidateActualDxgiState(WindowDisplayMode.ExclusiveFullscreen, true, actualIsWindowed: false, 1920, 1080, out _) &&
+                  !DisplayModeController.ValidateActualDxgiState(WindowDisplayMode.ExclusiveFullscreen, true, actualIsWindowed: true, 1920, 1080, out _) &&
+                  !DisplayModeController.ValidateActualDxgiState(WindowDisplayMode.Borderless, true, actualIsWindowed: false, 1920, 1080, out _) &&
+                  !DisplayModeController.ValidateActualDxgiState(WindowDisplayMode.Windowed, false, actualIsWindowed: true, 0, 0, out _),
+                "DisplayModeController validates real DXGI SwapChain state before persisting graphics settings");
             VerifyNullscentPathsIsolation();
             VerifyUserDataMigration();
             VerifyClientNotificationsProgress();

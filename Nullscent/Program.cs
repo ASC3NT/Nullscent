@@ -247,7 +247,11 @@ namespace Nullscent
                     Console.WriteLine($"[Migration] Status={migration.Status}, Copied={migration.CopiedFiles}, Skipped={migration.SkippedExistingFiles}, Failed={migration.FailedFiles}");
                 }
 
-                using var game = new Nullscent.Game1();
+                bool legacyDxgi = args.Any(a => a.Equals("--legacy-dxgi", StringComparison.OrdinalIgnoreCase));
+                if (legacyDxgi)
+                    Console.WriteLine("[Display] Startup flag --legacy-dxgi detected: DXGI FlipDiscard disabled for this session.");
+
+                using var game = new Nullscent.Game1(legacyDxgi);
                 activeGame = game;
                 game.Run();
             }

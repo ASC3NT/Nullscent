@@ -87,6 +87,9 @@ namespace Nullscent
         private NullscentUpdateService? _updateService;
         private readonly WindowsKeyBlocker _windowsKeyBlocker = new();
         private readonly DxgiFlipPresentation _dxgiFlip = new();
+        private bool _resetInProgress;
+        private bool _needsFullscreenFlagRecovery;
+        private bool _deviceLostNotified;
 
         // Último estado de pantalla válido aplicado con éxito
         private int _lastValidWidth;
@@ -385,8 +388,11 @@ namespace Nullscent
         internal NullscentUpdateService? UpdateService => _updateService;
         public void ToggleSettingsOverlay() => _settingsOverlay?.Toggle();
 
-        public Game1()
+        public Game1(bool legacyDxgi = false)
         {
+            if (legacyDxgi)
+                _dxgiFlip.DisableForSession();
+
             _graphics = new GraphicsDeviceManager(this);
             _graphics.GraphicsProfile = GraphicsAdapter.DefaultAdapter.IsProfileSupported(GraphicsProfile.HiDef)
                 ? GraphicsProfile.HiDef
@@ -956,8 +962,20 @@ namespace Nullscent
         protected override void EndDraw()
         {
             long presentStartTicks = Stopwatch.GetTimestamp();
-            if (!_dxgiFlip.TryPresent(GraphicsDevice, _graphics.SynchronizeWithVerticalRetrace))
+            var presentResult = _dxgiFlip.TryPresent(GraphicsDevice, _graphics.SynchronizeWithVerticalRetrace, out int presentHr);
+            if (presentResult == DxgiPresentResult.DeviceLost)
+            {
+                if (!_deviceLostNotified)
+                {
+                    _deviceLostNotified = true;
+                    Notify($"Se perdió el dispositivo gráfico Direct3D (0x{presentHr:X8}). Reinicia Nullscent si la imagen no responde.", NoticeKind.Error);
+                }
                 base.EndDraw();
+            }
+            else if (presentResult == DxgiPresentResult.FallbackToMonoGame)
+            {
+                base.EndDraw();
+            }
             double targetFps = _frameLimit > 0 ? _frameLimit : Math.Max(60, _monitorRefreshRate);
             _performanceMonitor.RecordPresentTicks(Stopwatch.GetTimestamp() - presentStartTicks, targetFps);
             MenuFrameSummary? menu = !IsActive || _menuLibrarySuspended || _transitionAlpha > 0 ? null :
@@ -1008,8 +1026,22 @@ namespace Nullscent
 
         internal bool HandleWinFormsThreadException(Exception ex)
         {
+            if (DisplayModeController.IsDeviceLostException(ex))
+            {
+                Console.WriteLine($"[Game1] CRITICAL: Direct3D device lost in WinForms thread (HRESULT 0x{ex.HResult:X8}): {ex.Message}");
+                _dxgiFlip.DisableForSession();
+                return false;
+            }
+
             if (!DisplayModeController.IsRecoverableDxgiTransitionException(ex))
                 return false;
+
+            _needsFullscreenFlagRecovery = true;
+            if (_resetInProgress)
+            {
+                _resetInProgress = false;
+                _dxgiFlip.TryRecoverAfterInterruptedReset(GraphicsDevice);
+            }
 
             bool isMinimized = IsWindowMinimized();
             Console.WriteLine(
@@ -1143,9 +1175,51 @@ namespace Nullscent
                 if (mode != WindowDisplayMode.Windowed)
                     Window.AllowUserResizing = false;
 
+                // Si un SetHardwareFullscreen anterior falló en MonoGame 3.8.4.1, WinFormsGameWindow._switchingFullScreen
+                // puede haber quedado en true porque EnterFullScreen no usa try/finally.
+                // Para limpiarlo usando solo la API pública de MonoGame, forzamos un cruce real de IsFullScreen
+                // cuando el modo destino tiene el mismo booleano IsFullScreen que el estado previo.
+                if (_needsFullscreenFlagRecovery)
+                {
+                    bool targetFullscreen = mode != WindowDisplayMode.Windowed;
+                    if (mode == WindowDisplayMode.Borderless)
+                    {
+                        SetDisplayParameters(Math.Max(640, Math.Min(width, 1280)), Math.Max(480, Math.Min(height, 720)), WindowDisplayMode.Windowed);
+                        ApplyGraphicsChanges();
+                    }
+                    else if (!targetFullscreen && !_lastValidFullscreen)
+                    {
+                        var dm = GraphicsAdapter.DefaultAdapter.CurrentDisplayMode;
+                        SetDisplayParameters(dm.Width, dm.Height, WindowDisplayMode.Borderless);
+                        ApplyGraphicsChanges();
+                    }
+                }
+
                 SetDisplayParameters(width, height, mode);
                 ApplyGraphicsChanges();
+                _needsFullscreenFlagRecovery = false;
                 Window.AllowUserResizing = mode == WindowDisplayMode.Windowed;
+
+                // Validar estado real del SwapChain DXGI antes de actualizar _lastValid* o persistir settings.json
+                if (DxgiFlipPresentation.TryReadActualSwapChainState(GraphicsDevice, out var actualState))
+                {
+                    if (!DisplayModeController.ValidateActualDxgiState(
+                            mode,
+                            actualState.HasSwapChain,
+                            actualState.IsWindowed,
+                            actualState.Width,
+                            actualState.Height,
+                            out string? mismatchReason))
+                    {
+                        Console.WriteLine($"[Game1] DXGI state validation mismatch after transition ({mode}): {mismatchReason}");
+                        if (_displayController.TryRequestRecovery(width, height, mode, out var fallbackMode))
+                        {
+                            string label = fallbackMode == WindowDisplayMode.Borderless ? "Borderless" : "Ventana";
+                            Notify($"DirectX no confirmó el modo {mode}; recuperando en modo {label}.", NoticeKind.Warning);
+                        }
+                        return false;
+                    }
+                }
 
                 _lastValidWidth = width;
                 _lastValidHeight = height;
@@ -1163,11 +1237,27 @@ namespace Nullscent
                     _settings.Save();
                 }
 
-                Console.WriteLine($"[Game1] Display applied: {WindowWidth}x{WindowHeight} (requested {width}x{height}, mode: {mode}, hardwareModeSwitch: {_graphics.HardwareModeSwitch}, recovery: {request.IsRecovery})");
+                Console.WriteLine(
+                    $"[Game1] Display applied & verified: {WindowWidth}x{WindowHeight} (requested {width}x{height}, mode: {mode}, " +
+                    $"hardwareModeSwitch: {_graphics.HardwareModeSwitch}, flipActive: {_dxgiFlip.IsActive}, recovery: {request.IsRecovery})");
                 return true;
             }
             catch (Exception ex)
             {
+                if (DisplayModeController.IsDeviceLostException(ex))
+                {
+                    Console.WriteLine($"[Game1] CRITICAL: Direct3D device lost during display transition (HRESULT 0x{ex.HResult:X8}): {ex.Message}");
+                    ClientNotifications.WriteDiagnostic(NoticeKind.Error, "Pérdida de dispositivo Direct3D", ex);
+                    _dxgiFlip.DisableForSession();
+                    if (!_deviceLostNotified)
+                    {
+                        _deviceLostNotified = true;
+                        Notify($"Se perdió el dispositivo gráfico Direct3D (0x{ex.HResult:X8}). Reinicia Nullscent.", NoticeKind.Error);
+                    }
+                    return false;
+                }
+
+                _needsFullscreenFlagRecovery = true;
                 Console.WriteLine($"[Game1] Display transition failed ({width}x{height} Mode={mode}, HRESULT 0x{ex.HResult:X8}): {ex.Message}");
                 Console.WriteLine(ex.StackTrace);
                 ClientNotifications.WriteDiagnostic(NoticeKind.Warning, $"Error al cambiar modo de pantalla ({mode})", ex);
@@ -1194,11 +1284,17 @@ namespace Nullscent
             ApplyDisplayMode(_settings.WindowWidth, _settings.WindowHeight, next);
         }
 
-        private void OnGraphicsDeviceResetting(object? sender, EventArgs e) =>
+        private void OnGraphicsDeviceResetting(object? sender, EventArgs e)
+        {
+            _resetInProgress = true;
             _dxgiFlip.DetachBeforeReset(GraphicsDevice);
+        }
 
-        private void OnGraphicsDeviceReset(object? sender, EventArgs e) =>
+        private void OnGraphicsDeviceReset(object? sender, EventArgs e)
+        {
+            _resetInProgress = false;
             _dxgiFlip.TryAttach(GraphicsDevice, _graphics.HardwareModeSwitch);
+        }
 
         private void ApplyGraphicsChanges()
         {
@@ -1206,7 +1302,17 @@ namespace Nullscent
             _fullscreenRenderTarget?.Dispose();
             _fullscreenRenderTarget = null;
             try { _graphics.ApplyChanges(); }
-            finally { _applyingDisplayMode = false; }
+            finally
+            {
+                _applyingDisplayMode = false;
+                if (_resetInProgress)
+                {
+                    // DeviceResetting se disparó pero Reset() lanzó durante PresentationChanged sin emitir DeviceReset.
+                    _resetInProgress = false;
+                    _needsFullscreenFlagRecovery = true;
+                    _dxgiFlip.TryRecoverAfterInterruptedReset(GraphicsDevice);
+                }
+            }
         }
 
         private void OnWindowSizeChanged(object? sender, EventArgs e)

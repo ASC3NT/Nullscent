@@ -34,8 +34,23 @@ namespace Nullscent.Config
 
     public enum PresentationBackend
     {
-        Default = 0,
-        ExperimentalExclusiveFlip = 1,
+        /// <summary>
+        /// Hybrid DXGI: FlipDiscard en Windowed y Borderless; Sequential nativo en ExclusiveFullscreen.
+        /// Conserva el valor serializado 0 para compatibilidad con configuraciones existentes.
+        /// </summary>
+        HybridDxgi = 0,
+
+        /// <summary>
+        /// Flip Model: FlipDiscard (3 buffers, MaxFrameLatency=2 sin VSync / 1 con VSync) en
+        /// Windowed, Borderless y ExclusiveFullscreen. Predeterminado para nuevas instalaciones.
+        /// Conserva el valor serializado 1 de la opción experimental previa.
+        /// </summary>
+        FlipModel = 1,
+
+        /// <summary>
+        /// Legacy DXGI: backend nativo de MonoGame WindowsDX (Sequential) para máxima compatibilidad.
+        /// Conserva el valor serializado 2.
+        /// </summary>
         LegacyDxgi = 2
     }
 
@@ -197,11 +212,11 @@ namespace Nullscent.Config
 
         /// <summary>
         /// Backend de presentación Direct3D 11 / DXGI.
-        /// Default = FlipDiscard en Ventana/Borderless y Sequential en ExclusiveFullscreen;
-        /// ExperimentalExclusiveFlip = FlipDiscard (3B, Lat=2 sin VSync) también en ExclusiveFullscreen;
+        /// FlipModel = FlipDiscard (3B, Lat=2 sin VSync / 1 con VSync) en Windowed, Borderless y ExclusiveFullscreen (predeterminado);
+        /// HybridDxgi = FlipDiscard en Ventana/Borderless y Sequential nativo en ExclusiveFullscreen;
         /// LegacyDxgi = backend nativo de MonoGame.
         /// </summary>
-        public PresentationBackend PresentationBackend { get; set; } = PresentationBackend.Default;
+        public PresentationBackend PresentationBackend { get; set; } = PresentationBackend.FlipModel;
 
         /// <summary>
         /// Indica si VSync está habilitado.
@@ -464,7 +479,7 @@ namespace Nullscent.Config
             if (!Enum.IsDefined(GameplayRuleset))
                 GameplayRuleset = ManiaGameplayRuleset.Stable;
             if (!Enum.IsDefined(PresentationBackend))
-                PresentationBackend = PresentationBackend.Default;
+                PresentationBackend = PresentationBackend.FlipModel;
             ScoreMeterScale = float.IsFinite(ScoreMeterScale) ? Math.Clamp(ScoreMeterScale, 0.5f, 3f) : 1f;
         }
 

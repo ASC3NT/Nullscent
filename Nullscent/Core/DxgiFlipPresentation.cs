@@ -2,6 +2,7 @@
 
 using System;
 using System.IO;
+using System.Linq.Expressions;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using Microsoft.Xna.Framework.Graphics;
@@ -29,9 +30,18 @@ namespace Nullscent.Core
 
         public static string FormatLabel(PresentationBackend backend) => backend switch
         {
-            PresentationBackend.ExperimentalExclusiveFlip => "Flip Model (experimental)",
+            PresentationBackend.FlipModel => "Flip Model",
+            PresentationBackend.HybridDxgi => "Hybrid DXGI",
             PresentationBackend.LegacyDxgi => "Legacy DXGI",
-            _ => "Predeterminado"
+            _ => "Flip Model"
+        };
+
+        public static string FormatDescription(PresentationBackend backend) => backend switch
+        {
+            PresentationBackend.FlipModel => "FlipDiscard en todos los modos (recomendado).",
+            PresentationBackend.HybridDxgi => "FlipDiscard en Ventana/Sin bordes; Sequential en Exclusivo.",
+            PresentationBackend.LegacyDxgi => "Aviso: puede reportar más FPS sin menor latencia ni mayor fluidez.",
+            _ => "FlipDiscard en todos los modos (recomendado)."
         };
 
         public static PresentationBackendResolution Resolve(
@@ -41,7 +51,7 @@ namespace Nullscent.Core
             bool previousStartupCrashed)
         {
             if (!Enum.IsDefined(persisted))
-                persisted = PresentationBackend.Default;
+                persisted = PresentationBackend.FlipModel;
 
             if (cliLegacyDxgi)
             {
@@ -60,31 +70,31 @@ namespace Nullscent.Core
                 {
                     return new PresentationBackendResolution(
                         PersistedBackend: persisted,
-                        RequestedBackend: PresentationBackend.ExperimentalExclusiveFlip,
-                        EffectiveBackend: PresentationBackend.Default,
+                        RequestedBackend: PresentationBackend.FlipModel,
+                        EffectiveBackend: PresentationBackend.HybridDxgi,
                         HasCliOverride: true,
                         StartupCrashGuardTriggered: true,
-                        Reason: "CLI --experimental-exclusive-flip degradado por fallo en arranque previo");
+                        Reason: "CLI --experimental-exclusive-flip degradado a Hybrid DXGI por fallo en arranque previo");
                 }
 
                 return new PresentationBackendResolution(
                     PersistedBackend: persisted,
-                    RequestedBackend: PresentationBackend.ExperimentalExclusiveFlip,
-                    EffectiveBackend: PresentationBackend.ExperimentalExclusiveFlip,
+                    RequestedBackend: PresentationBackend.FlipModel,
+                    EffectiveBackend: PresentationBackend.FlipModel,
                     HasCliOverride: true,
                     StartupCrashGuardTriggered: false,
                     Reason: "CLI --experimental-exclusive-flip");
             }
 
-            if (persisted == PresentationBackend.ExperimentalExclusiveFlip && previousStartupCrashed)
+            if (persisted == PresentationBackend.FlipModel && previousStartupCrashed)
             {
                 return new PresentationBackendResolution(
                     PersistedBackend: persisted,
                     RequestedBackend: persisted,
-                    EffectiveBackend: PresentationBackend.Default,
+                    EffectiveBackend: PresentationBackend.HybridDxgi,
                     HasCliOverride: false,
                     StartupCrashGuardTriggered: true,
-                    Reason: "Arranque previo con Flip Model (experimental) interrumpido antes del primer frame");
+                    Reason: "Arranque previo con Flip Model interrumpido antes del primer frame; degradado a Hybrid DXGI");
             }
 
             return new PresentationBackendResolution(
@@ -97,9 +107,9 @@ namespace Nullscent.Core
         }
 
         /// <summary>
-        /// Detecta si un arranque previo con ExperimentalExclusiveFlip falló antes de presentar
-        /// el primer frame; si no falló y el modo solicitado es experimental, escribe el marcador
-        /// temporal que se eliminará en cuanto se presente el primer frame con éxito.
+        /// Detecta si un arranque previo con FlipModel falló antes de presentar el primer frame;
+        /// si no falló y el modo solicitado es FlipModel, escribe el marcador temporal que se
+        /// eliminará en cuanto se presente el primer frame con éxito.
         /// </summary>
         public static bool BeginStartupGuard(string cacheDirectory, PresentationBackend requestedBeforeGuard)
         {
@@ -115,7 +125,7 @@ namespace Nullscent.Core
                     previousCrashed = true;
                     File.Delete(markerPath);
                 }
-                else if (requestedBeforeGuard == PresentationBackend.ExperimentalExclusiveFlip)
+                else if (requestedBeforeGuard == PresentationBackend.FlipModel)
                 {
                     Directory.CreateDirectory(cacheDirectory);
                     File.WriteAllText(markerPath, DateTime.UtcNow.ToString("O"));
@@ -197,6 +207,33 @@ namespace Nullscent.Core
             typeof(GraphicsDevice).GetField("_currentRenderTargets", BindingFlags.Instance | BindingFlags.NonPublic);
         private static readonly FieldInfo? FieldCurrentRenderTargetCount =
             typeof(GraphicsDevice).GetField("_currentRenderTargetCount", BindingFlags.Instance | BindingFlags.NonPublic);
+        private static readonly Func<GraphicsDevice, int>? GetterCurrentRenderTargetCount =
+            BuildCurrentRenderTargetCountGetter();
+
+        private static Func<GraphicsDevice, int>? BuildCurrentRenderTargetCountGetter()
+        {
+            if (FieldCurrentRenderTargetCount == null || FieldCurrentRenderTargetCount.FieldType != typeof(int))
+                return null;
+            try
+            {
+                var deviceParam = Expression.Parameter(typeof(GraphicsDevice), "device");
+                var fieldExpr = Expression.Field(deviceParam, FieldCurrentRenderTargetCount);
+                return Expression.Lambda<Func<GraphicsDevice, int>>(fieldExpr, deviceParam).Compile();
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        internal static bool HasCompiledRenderTargetCountGetter => GetterCurrentRenderTargetCount != null;
+
+        private static bool HasActiveCustomRenderTarget(GraphicsDevice graphicsDevice)
+        {
+            if (GetterCurrentRenderTargetCount != null)
+                return GetterCurrentRenderTargetCount(graphicsDevice) != 0;
+            return FieldCurrentRenderTargetCount?.GetValue(graphicsDevice) is int activeRtCount && activeRtCount != 0;
+        }
 
         private D3D11.DeviceContext? _context;
         private D3D11.Device? _d3dDevice;
@@ -230,7 +267,7 @@ namespace Nullscent.Core
             {
                 DisableForSession();
             }
-            else if (effectiveBackend == PresentationBackend.ExperimentalExclusiveFlip)
+            else if (effectiveBackend == PresentationBackend.FlipModel)
             {
                 _disabledForSession = false;
                 _experimentalExclusiveEnabled = true;
@@ -803,7 +840,7 @@ namespace Nullscent.Core
             if (!_active || _disabledForSession || _deviceLostDetected || _swapChain == null || _context == null || graphicsDevice == null)
                 return DxgiPresentResult.FallbackToMonoGame;
 
-            if (FieldCurrentRenderTargetCount?.GetValue(graphicsDevice) is int activeRtCount && activeRtCount != 0)
+            if (HasActiveCustomRenderTarget(graphicsDevice))
                 return DxgiPresentResult.FallbackToMonoGame;
 
             try

@@ -796,6 +796,20 @@ namespace Nullscent.Screens
                     _fontRenderer.DrawBoxBorder(itemRect, Palette.Accent * progress, 1);
                 }
 
+                // Fila informativa de solo lectura (sin control interactivo)
+                if (!item.IsSlider && !item.IsToggle && !item.IsSelector)
+                {
+                    string infoText = item.GetValue();
+                    bool isWarning = infoText.StartsWith("Aviso:", StringComparison.OrdinalIgnoreCase);
+                    ui.Use(UiType.Micro);
+                    _fontRenderer.DrawText(
+                        FitSelectorText(infoText, lw - 20),
+                        new Vector2(lx + 10, yPos + 3),
+                        isWarning ? Palette.Warning : Palette.Secondary,
+                        1.0f);
+                    continue;
+                }
+
                 // Nombre
                 int selW = Math.Min(200, Math.Max(140, lw - 180));
                 ui.Use(UiType.Body);

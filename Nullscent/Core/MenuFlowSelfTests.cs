@@ -1705,34 +1705,48 @@ namespace Nullscent.Core
         {
             // 1. Valor predeterminado en instalaciones nuevas y JSON legado sin campo PresentationBackend
             var fresh = new GameSettings();
-            Check(fresh.PresentationBackend == PresentationBackend.Default,
-                "fresh GameSettings defaults PresentationBackend to Default");
+            Check(fresh.PresentationBackend == PresentationBackend.FlipModel,
+                "fresh GameSettings defaults PresentationBackend to FlipModel");
             var legacyLoaded = System.Text.Json.JsonSerializer.Deserialize<GameSettings>("{\"WindowWidth\":1280,\"WindowHeight\":720}")!;
             legacyLoaded.Validate();
-            Check(legacyLoaded.PresentationBackend == PresentationBackend.Default,
-                "legacy settings.json without PresentationBackend defaults cleanly to Default");
+            Check(legacyLoaded.PresentationBackend == PresentationBackend.FlipModel,
+                "legacy settings.json without PresentationBackend defaults cleanly to FlipModel");
+
+            // 1b. Migración sin romper valores serializados previos (0=HybridDxgi, 1=FlipModel, 2=LegacyDxgi)
+            var prevDefaultLoaded = System.Text.Json.JsonSerializer.Deserialize<GameSettings>("{\"PresentationBackend\":0}")!;
+            prevDefaultLoaded.Validate();
+            Check(prevDefaultLoaded.PresentationBackend == PresentationBackend.HybridDxgi,
+                "serialized PresentationBackend=0 preserves HybridDxgi without overwriting");
+            var prevExpLoaded = System.Text.Json.JsonSerializer.Deserialize<GameSettings>("{\"PresentationBackend\":1}")!;
+            prevExpLoaded.Validate();
+            Check(prevExpLoaded.PresentationBackend == PresentationBackend.FlipModel,
+                "serialized PresentationBackend=1 maps cleanly to FlipModel");
+            var prevLegacyLoaded = System.Text.Json.JsonSerializer.Deserialize<GameSettings>("{\"PresentationBackend\":2}")!;
+            prevLegacyLoaded.Validate();
+            Check(prevLegacyLoaded.PresentationBackend == PresentationBackend.LegacyDxgi,
+                "serialized PresentationBackend=2 preserves LegacyDxgi");
 
             // 2. Roundtrip JSON y validación de valores fuera de rango
-            var expSettings = new GameSettings { PresentationBackend = PresentationBackend.ExperimentalExclusiveFlip };
-            string roundtripJson = System.Text.Json.JsonSerializer.Serialize(expSettings);
+            var hybridSettings = new GameSettings { PresentationBackend = PresentationBackend.HybridDxgi };
+            string roundtripJson = System.Text.Json.JsonSerializer.Serialize(hybridSettings);
             var roundtripLoaded = System.Text.Json.JsonSerializer.Deserialize<GameSettings>(roundtripJson)!;
             roundtripLoaded.Validate();
-            Check(roundtripLoaded.PresentationBackend == PresentationBackend.ExperimentalExclusiveFlip,
+            Check(roundtripLoaded.PresentationBackend == PresentationBackend.HybridDxgi,
                 "PresentationBackend survives JSON roundtrip");
 
             var invalidSettings = new GameSettings { PresentationBackend = (PresentationBackend)99 };
             invalidSettings.Validate();
-            Check(invalidSettings.PresentationBackend == PresentationBackend.Default,
-                "out-of-range PresentationBackend clamps back to Default in Validate()");
+            Check(invalidSettings.PresentationBackend == PresentationBackend.FlipModel,
+                "out-of-range PresentationBackend clamps back to FlipModel in Validate()");
 
-            expSettings.ResetToDefaults();
-            Check(expSettings.PresentationBackend == PresentationBackend.Default,
-                "ResetToDefaults restores PresentationBackend to Default");
+            hybridSettings.ResetToDefaults();
+            Check(hybridSettings.PresentationBackend == PresentationBackend.FlipModel,
+                "ResetToDefaults restores PresentationBackend to FlipModel");
 
             // 3. Prioridad CLI: --legacy-dxgi > --experimental-exclusive-flip > persistido (sin mutar persistido)
             var rLegacyOverridesAll = PresentationBackendPolicy.Resolve(
-                PresentationBackend.ExperimentalExclusiveFlip, cliLegacyDxgi: true, cliExperimentalExclusive: true, previousStartupCrashed: false);
-            Check(rLegacyOverridesAll.PersistedBackend == PresentationBackend.ExperimentalExclusiveFlip &&
+                PresentationBackend.FlipModel, cliLegacyDxgi: true, cliExperimentalExclusive: true, previousStartupCrashed: false);
+            Check(rLegacyOverridesAll.PersistedBackend == PresentationBackend.FlipModel &&
                   rLegacyOverridesAll.RequestedBackend == PresentationBackend.LegacyDxgi &&
                   rLegacyOverridesAll.EffectiveBackend == PresentationBackend.LegacyDxgi &&
                   rLegacyOverridesAll.HasCliOverride &&
@@ -1742,37 +1756,37 @@ namespace Nullscent.Core
             var rExpCliOverridesLegacyPersisted = PresentationBackendPolicy.Resolve(
                 PresentationBackend.LegacyDxgi, cliLegacyDxgi: false, cliExperimentalExclusive: true, previousStartupCrashed: false);
             Check(rExpCliOverridesLegacyPersisted.PersistedBackend == PresentationBackend.LegacyDxgi &&
-                  rExpCliOverridesLegacyPersisted.EffectiveBackend == PresentationBackend.ExperimentalExclusiveFlip &&
+                  rExpCliOverridesLegacyPersisted.EffectiveBackend == PresentationBackend.FlipModel &&
                   rExpCliOverridesLegacyPersisted.HasCliOverride,
                 "--experimental-exclusive-flip overrides persisted LegacyDxgi for session only");
 
             var rPersistedNormal = PresentationBackendPolicy.Resolve(
-                PresentationBackend.LegacyDxgi, cliLegacyDxgi: false, cliExperimentalExclusive: false, previousStartupCrashed: false);
-            Check(rPersistedNormal.EffectiveBackend == PresentationBackend.LegacyDxgi && !rPersistedNormal.HasCliOverride,
+                PresentationBackend.HybridDxgi, cliLegacyDxgi: false, cliExperimentalExclusive: false, previousStartupCrashed: false);
+            Check(rPersistedNormal.EffectiveBackend == PresentationBackend.HybridDxgi && !rPersistedNormal.HasCliOverride,
                 "persisted PresentationBackend applies when no CLI override is present");
 
-            // 4. Guardia anti crash-loop en arranque con ExperimentalExclusiveFlip
+            // 4. Guardia anti crash-loop en arranque con FlipModel -> degradación controlada a HybridDxgi
             string tempCache = Path.Combine(Path.GetTempPath(), $"ns-bootguard-{Guid.NewGuid():N}");
             try
             {
-                bool firstCrashed = PresentationBackendPolicy.BeginStartupGuard(tempCache, PresentationBackend.ExperimentalExclusiveFlip);
+                bool firstCrashed = PresentationBackendPolicy.BeginStartupGuard(tempCache, PresentationBackend.FlipModel);
                 Check(!firstCrashed && File.Exists(Path.Combine(tempCache, PresentationBackendPolicy.PendingBootMarkerFileName)),
-                    "first startup with ExperimentalExclusiveFlip writes pending boot marker");
+                    "first startup with FlipModel writes pending boot marker");
 
                 // Simular crash antes del primer frame: el marcador sigue en disco al siguiente arranque
-                bool secondCrashed = PresentationBackendPolicy.BeginStartupGuard(tempCache, PresentationBackend.ExperimentalExclusiveFlip);
+                bool secondCrashed = PresentationBackendPolicy.BeginStartupGuard(tempCache, PresentationBackend.FlipModel);
                 Check(secondCrashed && !File.Exists(Path.Combine(tempCache, PresentationBackendPolicy.PendingBootMarkerFileName)),
                     "second startup after crash detects pending boot marker and cleans it up");
 
                 var degraded = PresentationBackendPolicy.Resolve(
-                    PresentationBackend.ExperimentalExclusiveFlip, cliLegacyDxgi: false, cliExperimentalExclusive: false, previousStartupCrashed: secondCrashed);
-                Check(degraded.RequestedBackend == PresentationBackend.ExperimentalExclusiveFlip &&
-                      degraded.EffectiveBackend == PresentationBackend.Default &&
+                    PresentationBackend.FlipModel, cliLegacyDxgi: false, cliExperimentalExclusive: false, previousStartupCrashed: secondCrashed);
+                Check(degraded.RequestedBackend == PresentationBackend.FlipModel &&
+                      degraded.EffectiveBackend == PresentationBackend.HybridDxgi &&
                       degraded.StartupCrashGuardTriggered,
-                    "startup crash guard degrades ExperimentalExclusiveFlip to Default to prevent boot loops");
+                    "startup crash guard degrades FlipModel to HybridDxgi to prevent boot loops");
 
                 // Arranque exitoso: MarkFirstFramePresented limpia el marcador y el siguiente arranque no se degrada
-                bool thirdCrashed = PresentationBackendPolicy.BeginStartupGuard(tempCache, PresentationBackend.ExperimentalExclusiveFlip);
+                bool thirdCrashed = PresentationBackendPolicy.BeginStartupGuard(tempCache, PresentationBackend.FlipModel);
                 Check(!thirdCrashed, "subsequent startup after cleanup starts normally");
                 PresentationBackendPolicy.MarkFirstFramePresented(tempCache);
                 Check(!File.Exists(Path.Combine(tempCache, PresentationBackendPolicy.PendingBootMarkerFileName)),
@@ -1783,21 +1797,29 @@ namespace Nullscent.Core
                 try { if (Directory.Exists(tempCache)) Directory.Delete(tempCache, recursive: true); } catch { }
             }
 
-            // 5. ConfigureForSession y etiquetas en español
+            // 5. ConfigureForSession, getter compilado sin boxing y etiquetas/descripciones en español
             using (var flip = new DxgiFlipPresentation())
             {
                 flip.ConfigureForSession(PresentationBackend.LegacyDxgi);
                 Check(flip.IsDisabledForSession && !flip.IsExperimentalExclusiveEnabled, "ConfigureForSession(LegacyDxgi)");
-                flip.ConfigureForSession(PresentationBackend.Default);
-                Check(!flip.IsDisabledForSession && !flip.IsExperimentalExclusiveEnabled, "ConfigureForSession(Default)");
-                flip.ConfigureForSession(PresentationBackend.ExperimentalExclusiveFlip);
-                Check(!flip.IsDisabledForSession && flip.IsExperimentalExclusiveEnabled, "ConfigureForSession(ExperimentalExclusiveFlip)");
+                flip.ConfigureForSession(PresentationBackend.HybridDxgi);
+                Check(!flip.IsDisabledForSession && !flip.IsExperimentalExclusiveEnabled, "ConfigureForSession(HybridDxgi)");
+                flip.ConfigureForSession(PresentationBackend.FlipModel);
+                Check(!flip.IsDisabledForSession && flip.IsExperimentalExclusiveEnabled, "ConfigureForSession(FlipModel)");
             }
 
-            Check(PresentationBackendPolicy.FormatLabel(PresentationBackend.Default) == "Predeterminado" &&
-                  PresentationBackendPolicy.FormatLabel(PresentationBackend.ExperimentalExclusiveFlip) == "Flip Model (experimental)" &&
+            Check(DxgiFlipPresentation.HasCompiledRenderTargetCountGetter,
+                "DxgiFlipPresentation compiles zero-allocation getter for _currentRenderTargetCount");
+
+            Check(PresentationBackendPolicy.FormatLabel(PresentationBackend.FlipModel) == "Flip Model" &&
+                  PresentationBackendPolicy.FormatLabel(PresentationBackend.HybridDxgi) == "Hybrid DXGI" &&
                   PresentationBackendPolicy.FormatLabel(PresentationBackend.LegacyDxgi) == "Legacy DXGI",
                 "PresentationBackend Spanish labels match design specification");
+
+            string legacyDesc = PresentationBackendPolicy.FormatDescription(PresentationBackend.LegacyDxgi);
+            Check(legacyDesc.Contains("FPS", StringComparison.Ordinal) &&
+                  legacyDesc.Contains("latencia", StringComparison.OrdinalIgnoreCase),
+                "Legacy DXGI description includes latency/FPS caveat");
         }
 
         private static void Check(bool condition, string scenario)

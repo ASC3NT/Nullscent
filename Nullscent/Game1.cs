@@ -412,7 +412,7 @@ namespace Nullscent
             // con guardia anti crash-loop para instalaciones con hardware/driver incompatible.
             var preGuardRequested = legacyDxgi
                 ? PresentationBackend.LegacyDxgi
-                : (experimentalExclusiveFlip ? PresentationBackend.ExperimentalExclusiveFlip : _settings.PresentationBackend);
+                : (experimentalExclusiveFlip ? PresentationBackend.FlipModel : _settings.PresentationBackend);
             bool previousBootCrashed = !legacyDxgi &&
                 PresentationBackendPolicy.BeginStartupGuard(NullscentPaths.Current.CacheDirectory, preGuardRequested);
             _presentationResolution = PresentationBackendPolicy.Resolve(
@@ -582,7 +582,7 @@ namespace Nullscent
             _dxgiFlip.TryAttach(GraphicsDevice, _graphics.HardwareModeSwitch, _graphics.SynchronizeWithVerticalRetrace);
             if (_presentationResolution.StartupCrashGuardTriggered)
             {
-                Notify("El arranque anterior con Flip Model (experimental) falló; se usó el modo Predeterminado en esta sesión.", NoticeKind.Warning);
+                Notify("El arranque anterior con Flip Model falló; se usó Hybrid DXGI en esta sesión.", NoticeKind.Warning);
             }
 
             Console.WriteLine("[Game1] Initialization complete");
@@ -1091,21 +1091,26 @@ namespace Nullscent
                 $"[Game1] Presentation backend preference saved: {backend} (active={_presentationResolution.EffectiveBackend}, " +
                 $"cliOverride={_presentationResolution.HasCliOverride}, restartRequired={PresentationBackendRestartRequired})");
 
+            string legacyNote = backend == PresentationBackend.LegacyDxgi
+                ? " Aviso: Legacy DXGI puede reportar más FPS sin traducirse necesariamente en menor latencia de presentación o mayor fluidez visible."
+                : string.Empty;
+
             if (_presentationResolution.HasCliOverride)
             {
-                Notify($"Preferencia guardada: {label}. Esta sesión usa un argumento CLI temporal; se aplicará al iniciar normalmente.");
+                Notify($"Preferencia guardada: {label}. Esta sesión usa un argumento CLI temporal; se aplicará al iniciar normalmente.{legacyNote}");
             }
             else if (PresentationBackendRestartRequired)
             {
                 _notifications.Post(
-                    $"Backend de presentación: {label}. Requiere reiniciar Nullscent para aplicarse.",
-                    NoticeKind.Info,
+                    $"Backend de presentación: {label}. Requiere reiniciar Nullscent para aplicarse.{legacyNote}",
+                    backend == PresentationBackend.LegacyDxgi ? NoticeKind.Warning : NoticeKind.Info,
                     actionLabel: "Reiniciar ahora",
                     action: RequestControlledRestart);
             }
             else
             {
-                Notify($"Backend de presentación configurado en {label} (ya activo en esta sesión).");
+                Notify($"Backend de presentación configurado en {label} (ya activo en esta sesión).{legacyNote}",
+                    backend == PresentationBackend.LegacyDxgi ? NoticeKind.Warning : NoticeKind.Info);
             }
 
             return true;

@@ -581,16 +581,16 @@ namespace Nullscent.Screens
 
             var presentationBackends = new[]
             {
-                PresentationBackend.Default,
-                PresentationBackend.ExperimentalExclusiveFlip,
+                PresentationBackend.FlipModel,
+                PresentationBackend.HybridDxgi,
                 PresentationBackend.LegacyDxgi
             };
             _settingItems.Add(OverlaySettingItem.CreateSelector(
                 "Backend de presentación",
                 new[]
                 {
-                    "Predeterminado",
-                    "Flip Model (experimental)",
+                    "Flip Model (recomendado)",
+                    "Hybrid DXGI",
                     "Legacy DXGI"
                 },
                 () => Array.IndexOf(presentationBackends, _settings.PresentationBackend) is int bIdx and >= 0 ? bIdx : 0,
@@ -616,6 +616,12 @@ namespace Nullscent.Screens
                         return $"CLI: {PresentationBackendPolicy.FormatLabel(_game.ActivePresentationBackend)}";
                     return $"Activo: {PresentationBackendPolicy.FormatLabel(_game.ActivePresentationBackend)}";
                 }));
+
+            _settingItems.Add(new OverlaySettingItem(
+                "Detalle del backend",
+                () => PresentationBackendPolicy.FormatDescription(_settings.PresentationBackend),
+                isSlider: false, min: 0, max: 0, getSlider: () => 0, onSliderChanged: _ => { },
+                isToggle: false, onToggle: () => { }, isHeader: false));
 
         }
 

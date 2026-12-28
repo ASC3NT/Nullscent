@@ -47,7 +47,8 @@ namespace Nullscent.Core
     internal sealed class DxgiFlipPresentation : IDisposable
     {
         internal const int FlipBufferCount = 3;
-        internal const int MaxFrameLatency = 1;
+        internal const int DefaultMaxFrameLatency = 1;
+        internal const int UncappedFlipMaxFrameLatency = 2;
 
         private static readonly FieldInfo? FieldD3dDevice =
             typeof(GraphicsDevice).GetField("_d3dDevice", BindingFlags.Instance | BindingFlags.NonPublic);
@@ -74,11 +75,22 @@ namespace Nullscent.Core
         private bool _disabledForSession;
         private bool _deviceLostDetected;
         private bool _disposed;
+        private int _appliedMaxFrameLatency = DefaultMaxFrameLatency;
 
         public bool IsActive => _active && !_disabledForSession && !_deviceLostDetected && _swapChain != null && _renderTargetView != null;
         public bool AllowTearing => _allowTearing;
         public bool IsDisabledForSession => _disabledForSession;
         public bool DeviceLostDetected => _deviceLostDetected;
+        public int AppliedMaxFrameLatency => _appliedMaxFrameLatency;
+
+        /// <summary>
+        /// Regla pura para IDXGIDevice1.MaximumFrameLatency:
+        /// - 2 cuando FlipDiscard está activo con VSync desactivado (evita el stall lock-step CPU-GPU en Present).
+        /// - 1 cuando VSync está activo, en ExclusiveFullscreen, o en modo legacy/fallback Sequential.
+        /// Nunca utiliza 3 por defecto.
+        /// </summary>
+        internal static int ComputeMaxFrameLatency(bool flipActive, bool vsync) =>
+            (flipActive && !vsync) ? UncappedFlipMaxFrameLatency : DefaultMaxFrameLatency;
 
         /// <summary>
         /// Regla pura para decidir si debe aplicarse FlipDiscard en el modo de pantalla actual.
@@ -160,10 +172,53 @@ namespace Nullscent.Core
         public void DisableForSession(GraphicsDevice? graphicsDevice = null)
         {
             _disabledForSession = true;
-            if (graphicsDevice != null && _active)
-                DetachBeforeReset(graphicsDevice);
+            if (graphicsDevice != null)
+            {
+                if (_active)
+                    DetachBeforeReset(graphicsDevice);
+                else
+                    ClearCachedHandles();
+                ApplyMaxFrameLatency(graphicsDevice, DefaultMaxFrameLatency);
+            }
             else
+            {
                 ClearCachedHandles();
+                _appliedMaxFrameLatency = DefaultMaxFrameLatency;
+            }
+        }
+
+        /// <summary>
+        /// Actualiza IDXGIDevice1.MaximumFrameLatency al cambiar el estado de VSync
+        /// (2 si FlipDiscard está activo y VSync está desactivado; 1 en caso contrario).
+        /// </summary>
+        public void UpdateVSync(GraphicsDevice? graphicsDevice, bool vsync)
+        {
+            if (_disposed || _deviceLostDetected || graphicsDevice == null)
+                return;
+
+            int desired = ComputeMaxFrameLatency(IsActive, vsync);
+            if (desired != _appliedMaxFrameLatency)
+                ApplyMaxFrameLatency(graphicsDevice, desired);
+        }
+
+        private void ApplyMaxFrameLatency(GraphicsDevice? graphicsDevice, int latency)
+        {
+            if (graphicsDevice == null || FieldD3dDevice == null)
+                return;
+
+            try
+            {
+                if (FieldD3dDevice.GetValue(graphicsDevice) is not D3D11.Device d3dDevice)
+                    return;
+
+                using var dxgiDevice = d3dDevice.QueryInterface<SharpDX.DXGI.Device1>();
+                dxgiDevice.MaximumFrameLatency = latency;
+                _appliedMaxFrameLatency = latency;
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[Display] Warning updating DXGI MaximumFrameLatency={latency}: {ex.Message}");
+            }
         }
 
         /// <summary>
@@ -215,6 +270,9 @@ namespace Nullscent.Core
                     // Obligatorio en D3D11 al destruir un SwapChain Flip antes de crear otro sobre el mismo HWND.
                     d3dContext.Flush();
                 }
+
+                // Restaurar latencia nativa (1) antes de que MonoGame recree o cambie de modo.
+                ApplyMaxFrameLatency(graphicsDevice, DefaultMaxFrameLatency);
             }
             catch (Exception ex)
             {
@@ -227,7 +285,7 @@ namespace Nullscent.Core
         /// se disparó pero DeviceReset nunca llegó a emitirse (p. ej. excepción en PresentationChanged /
         /// SetHardwareFullscreen). Si el SwapChain resultante está en modo ventana, vuelve a adjuntar FlipDiscard.
         /// </summary>
-        public bool TryRecoverAfterInterruptedReset(GraphicsDevice? graphicsDevice)
+        public bool TryRecoverAfterInterruptedReset(GraphicsDevice? graphicsDevice, bool vsync = false)
         {
             if (_disposed || _disabledForSession || _deviceLostDetected || graphicsDevice == null)
                 return false;
@@ -236,25 +294,31 @@ namespace Nullscent.Core
                 return false;
 
             if (!actual.IsWindowed)
+            {
+                ApplyMaxFrameLatency(graphicsDevice, DefaultMaxFrameLatency);
                 return false;
+            }
 
             Console.WriteLine(
                 $"[Display] Recovering DXGI presentation after interrupted Reset (DeviceResetting without DeviceReset; " +
                 $"actual={actual.Width}x{actual.Height}, effect={actual.SwapEffect}).");
-            return TryAttach(graphicsDevice, isHardwareModeSwitch: false);
+            return TryAttach(graphicsDevice, isHardwareModeSwitch: false, vsync: vsync);
         }
 
         /// <summary>
         /// Intenta actualizar el SwapChain actual de MonoGame a FlipDiscard + AllowTearing.
-        /// Si no aplica o falla por cualquier motivo, deja el GraphicsDevice con un SwapChain Sequential
-        /// completamente funcional y retorna false.
+        /// Si no aplica (p. ej. ExclusiveFullscreen o --legacy-dxgi) o falla por cualquier motivo,
+        /// restaura MaximumFrameLatency = 1 y deja un SwapChain Sequential funcional.
         /// </summary>
-        public bool TryAttach(GraphicsDevice? graphicsDevice, bool isHardwareModeSwitch)
+        public bool TryAttach(GraphicsDevice? graphicsDevice, bool isHardwareModeSwitch, bool vsync = false)
         {
             ClearCachedHandles();
-            if (_disposed || _disabledForSession || _deviceLostDetected || graphicsDevice == null ||
-                !OperatingSystem.IsWindows() || isHardwareModeSwitch)
+            if (_disposed || _deviceLostDetected || graphicsDevice == null || !OperatingSystem.IsWindows())
+                return false;
+
+            if (_disabledForSession || isHardwareModeSwitch)
             {
+                ApplyMaxFrameLatency(graphicsDevice, DefaultMaxFrameLatency);
                 return false;
             }
 
@@ -284,10 +348,11 @@ namespace Nullscent.Core
                 if (!oldDesc.IsWindowed || oldDesc.OutputHandle == IntPtr.Zero)
                     return false;
 
-                // Si ya es FlipDiscard con AllowTearing, solo recacheamos las referencias
+                // Si ya es FlipDiscard con AllowTearing, solo recacheamos las referencias y sincronizamos latencia
                 if (oldDesc.SwapEffect == SwapEffect.FlipDiscard &&
                     (oldDesc.Flags & SwapChainFlags.AllowTearing) != 0)
                 {
+                    int targetLat = ComputeMaxFrameLatency(flipActive: true, vsync);
                     _d3dDevice = d3dDevice;
                     _context = d3dContext;
                     _swapChain = oldSwapChain;
@@ -295,6 +360,7 @@ namespace Nullscent.Core
                     _depthStencilView = FieldDepthStencilView?.GetValue(graphicsDevice) as D3D11.DepthStencilView;
                     _allowTearing = true;
                     _active = true;
+                    ApplyMaxFrameLatency(graphicsDevice, targetLat);
                     return true;
                 }
 
@@ -309,9 +375,13 @@ namespace Nullscent.Core
                 bool tearingSupported = CheckTearingSupport(factory);
                 if (!ShouldUseFlipModel(isHardwareModeSwitch, OperatingSystem.IsWindows(), tearingSupported))
                 {
+                    dxgiDevice.MaximumFrameLatency = DefaultMaxFrameLatency;
+                    _appliedMaxFrameLatency = DefaultMaxFrameLatency;
                     Console.WriteLine("[Display] DXGI AllowTearing not supported; keeping MonoGame Sequential SwapChain.");
                     return false;
                 }
+
+                int desiredLatency = ComputeMaxFrameLatency(flipActive: true, vsync);
 
                 var newDesc = new SwapChainDescription
                 {
@@ -342,7 +412,8 @@ namespace Nullscent.Core
                     try
                     {
                         newSwapChain = new SwapChain(factory, dxgiDevice, newDesc);
-                        dxgiDevice.MaximumFrameLatency = MaxFrameLatency;
+                        dxgiDevice.MaximumFrameLatency = desiredLatency;
+                        _appliedMaxFrameLatency = desiredLatency;
                         try { factory.MakeWindowAssociation(oldDesc.OutputHandle, WindowAssociationFlags.IgnoreAll); } catch { }
                         using var backBuffer = newSwapChain.GetBackBuffer<D3D11.Texture2D>(0);
                         newRtv = new D3D11.RenderTargetView(d3dDevice, backBuffer);
@@ -359,6 +430,7 @@ namespace Nullscent.Core
                         }
                         Console.WriteLine($"[Display] DXGI FlipDiscard creation failed; restoring MonoGame Sequential SwapChain: {createEx.Message}");
                         RestoreSequentialSwapChain(graphicsDevice, d3dDevice, d3dContext, dxgiDevice, factory, oldDesc);
+                        _appliedMaxFrameLatency = DefaultMaxFrameLatency;
                         return false;
                     }
                 }
@@ -373,7 +445,7 @@ namespace Nullscent.Core
 
                 Console.WriteLine(
                     $"[Display] DXGI FlipDiscard active: {newDesc.ModeDescription.Width}x{newDesc.ModeDescription.Height}, " +
-                    $"BufferCount={newDesc.BufferCount}, AllowTearing={_allowTearing}, MaxFrameLatency={MaxFrameLatency}");
+                    $"BufferCount={newDesc.BufferCount}, AllowTearing={_allowTearing}, VSync={vsync}, MaxFrameLatency={_appliedMaxFrameLatency}");
                 return true;
             }
             catch (Exception ex)
@@ -415,7 +487,7 @@ namespace Nullscent.Core
             };
 
             var fallbackSwapChain = new SwapChain(factory, dxgiDevice, fallbackDesc);
-            dxgiDevice.MaximumFrameLatency = MaxFrameLatency;
+            dxgiDevice.MaximumFrameLatency = DefaultMaxFrameLatency;
             try { factory.MakeWindowAssociation(originalDesc.OutputHandle, WindowAssociationFlags.IgnoreAll); } catch { }
             using var fallbackBuf = fallbackSwapChain.GetBackBuffer<D3D11.Texture2D>(0);
             var fallbackRtv = new D3D11.RenderTargetView(d3dDevice, fallbackBuf);
@@ -469,6 +541,10 @@ namespace Nullscent.Core
 
             try
             {
+                int desiredLatency = ComputeMaxFrameLatency(flipActive: true, vsync);
+                if (desiredLatency != _appliedMaxFrameLatency)
+                    ApplyMaxFrameLatency(graphicsDevice, desiredLatency);
+
                 graphicsDevice.Metrics = default;
                 var (syncInterval, flags) = ComputePresentArgs(vsync, _allowTearing);
                 lock (_context)

@@ -104,6 +104,11 @@ namespace Nullscent.Core
                   DxgiFlipPresentation.ComputePresentArgs(vsync: false, allowTearing: false) == (0, SharpDX.DXGI.PresentFlags.None) &&
                   DxgiFlipPresentation.ComputePresentArgs(vsync: true, allowTearing: true) == (1, SharpDX.DXGI.PresentFlags.None),
                 "DXGI FlipDiscard presentation policy requires Windows + non-exclusive + AllowTearing support");
+            Check(DxgiFlipPresentation.ComputeMaxFrameLatency(flipActive: true, vsync: false) == 2 &&
+                  DxgiFlipPresentation.ComputeMaxFrameLatency(flipActive: true, vsync: true) == 1 &&
+                  DxgiFlipPresentation.ComputeMaxFrameLatency(flipActive: false, vsync: false) == 1 &&
+                  DxgiFlipPresentation.ComputeMaxFrameLatency(flipActive: false, vsync: true) == 1,
+                "DXGI MaximumFrameLatency uses 2 only for uncapped FlipDiscard and restores 1 for VSync/native/fallback");
             using (var disabledFlip = new DxgiFlipPresentation())
             {
                 disabledFlip.DisableForSession();

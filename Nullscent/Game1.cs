@@ -555,7 +555,7 @@ namespace Nullscent
             // Actualizar SwapChain a DXGI FlipDiscard + AllowTearing en modos Ventana/Borderless
             GraphicsDevice.DeviceResetting += OnGraphicsDeviceResetting;
             GraphicsDevice.DeviceReset += OnGraphicsDeviceReset;
-            _dxgiFlip.TryAttach(GraphicsDevice, _graphics.HardwareModeSwitch);
+            _dxgiFlip.TryAttach(GraphicsDevice, _graphics.HardwareModeSwitch, _graphics.SynchronizeWithVerticalRetrace);
 
             Console.WriteLine("[Game1] Initialization complete");
         }
@@ -855,6 +855,7 @@ namespace Nullscent
                 _graphics.SynchronizeWithVerticalRetrace = vsync;
                 ApplyGraphicsChanges();
             }
+            _dxgiFlip.UpdateVSync(GraphicsDevice, vsync);
             _settings.FrameLimiter = mode;
             _settings.VSync = vsync;
             _settings.FPSLimit = 0;
@@ -1040,7 +1041,7 @@ namespace Nullscent
             if (_resetInProgress)
             {
                 _resetInProgress = false;
-                _dxgiFlip.TryRecoverAfterInterruptedReset(GraphicsDevice);
+                _dxgiFlip.TryRecoverAfterInterruptedReset(GraphicsDevice, _graphics.SynchronizeWithVerticalRetrace);
             }
 
             bool isMinimized = IsWindowMinimized();
@@ -1293,7 +1294,7 @@ namespace Nullscent
         private void OnGraphicsDeviceReset(object? sender, EventArgs e)
         {
             _resetInProgress = false;
-            _dxgiFlip.TryAttach(GraphicsDevice, _graphics.HardwareModeSwitch);
+            _dxgiFlip.TryAttach(GraphicsDevice, _graphics.HardwareModeSwitch, _graphics.SynchronizeWithVerticalRetrace);
         }
 
         private void ApplyGraphicsChanges()
@@ -1310,7 +1311,7 @@ namespace Nullscent
                     // DeviceResetting se disparó pero Reset() lanzó durante PresentationChanged sin emitir DeviceReset.
                     _resetInProgress = false;
                     _needsFullscreenFlagRecovery = true;
-                    _dxgiFlip.TryRecoverAfterInterruptedReset(GraphicsDevice);
+                    _dxgiFlip.TryRecoverAfterInterruptedReset(GraphicsDevice, _graphics.SynchronizeWithVerticalRetrace);
                 }
             }
         }

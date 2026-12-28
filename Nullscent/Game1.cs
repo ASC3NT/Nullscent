@@ -547,8 +547,8 @@ namespace Nullscent
             base.Initialize();
 
             // Actualizar SwapChain a DXGI FlipDiscard + AllowTearing en modos Ventana/Borderless
-            GraphicsDevice.DeviceResetting += (_, _) => _dxgiFlip.NotifyBeforeReset();
-            GraphicsDevice.DeviceReset += (_, _) => _dxgiFlip.TryAttach(GraphicsDevice, _graphics.HardwareModeSwitch);
+            GraphicsDevice.DeviceResetting += OnGraphicsDeviceResetting;
+            GraphicsDevice.DeviceReset += OnGraphicsDeviceReset;
             _dxgiFlip.TryAttach(GraphicsDevice, _graphics.HardwareModeSwitch);
 
             Console.WriteLine("[Game1] Initialization complete");
@@ -956,7 +956,7 @@ namespace Nullscent
         protected override void EndDraw()
         {
             long presentStartTicks = Stopwatch.GetTimestamp();
-            if (!_dxgiFlip.TryPresent(_graphics.SynchronizeWithVerticalRetrace))
+            if (!_dxgiFlip.TryPresent(GraphicsDevice, _graphics.SynchronizeWithVerticalRetrace))
                 base.EndDraw();
             double targetFps = _frameLimit > 0 ? _frameLimit : Math.Max(60, _monitorRefreshRate);
             _performanceMonitor.RecordPresentTicks(Stopwatch.GetTimestamp() - presentStartTicks, targetFps);
@@ -1194,18 +1194,19 @@ namespace Nullscent
             ApplyDisplayMode(_settings.WindowWidth, _settings.WindowHeight, next);
         }
 
+        private void OnGraphicsDeviceResetting(object? sender, EventArgs e) =>
+            _dxgiFlip.DetachBeforeReset(GraphicsDevice);
+
+        private void OnGraphicsDeviceReset(object? sender, EventArgs e) =>
+            _dxgiFlip.TryAttach(GraphicsDevice, _graphics.HardwareModeSwitch);
+
         private void ApplyGraphicsChanges()
         {
             _applyingDisplayMode = true;
-            _dxgiFlip.NotifyBeforeReset();
             _fullscreenRenderTarget?.Dispose();
             _fullscreenRenderTarget = null;
             try { _graphics.ApplyChanges(); }
-            finally
-            {
-                _applyingDisplayMode = false;
-                _dxgiFlip.TryAttach(GraphicsDevice, _graphics.HardwareModeSwitch);
-            }
+            finally { _applyingDisplayMode = false; }
         }
 
         private void OnWindowSizeChanged(object? sender, EventArgs e)
@@ -1257,6 +1258,11 @@ namespace Nullscent
                 {
                     _saveDisplayDelay = 0;
                     _settings.Save();
+                }
+                if (GraphicsDevice != null)
+                {
+                    GraphicsDevice.DeviceResetting -= OnGraphicsDeviceResetting;
+                    GraphicsDevice.DeviceReset -= OnGraphicsDeviceReset;
                 }
                 _dxgiFlip.Dispose();
                 _windowsKeyBlocker.Dispose();

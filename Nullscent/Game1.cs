@@ -388,10 +388,12 @@ namespace Nullscent
         internal NullscentUpdateService? UpdateService => _updateService;
         public void ToggleSettingsOverlay() => _settingsOverlay?.Toggle();
 
-        public Game1(bool legacyDxgi = false)
+        public Game1(bool legacyDxgi = false, bool experimentalExclusiveFlip = false)
         {
             if (legacyDxgi)
                 _dxgiFlip.DisableForSession();
+            else if (experimentalExclusiveFlip)
+                _dxgiFlip.EnableExperimentalExclusiveFlip();
 
             _graphics = new GraphicsDeviceManager(this);
             _graphics.GraphicsProfile = GraphicsAdapter.DefaultAdapter.IsProfileSupported(GraphicsProfile.HiDef)
@@ -1194,6 +1196,17 @@ namespace Nullscent
                         SetDisplayParameters(dm.Width, dm.Height, WindowDisplayMode.Borderless);
                         ApplyGraphicsChanges();
                     }
+                }
+                else if (_dxgiFlip.IsExperimentalExclusiveEnabled &&
+                         _lastValidDisplayMode == WindowDisplayMode.ExclusiveFullscreen &&
+                         mode == WindowDisplayMode.ExclusiveFullscreen)
+                {
+                    // En MonoGame 3.8.4.1, salir de fullscreen exclusivo dentro de DeviceResetting dispara
+                    // WM_SIZE mientras _switchingFullScreen == false, sobrescribiendo PreferredBackBufferWidth/Height.
+                    // Pasar brevemente por Windowed ejecuta WinFormsGameWindow.ExitFullScreen() bajo su guarda
+                    // _switchingFullScreen y garantiza un cambio limpio de resolución en caliente.
+                    SetDisplayParameters(Math.Max(640, Math.Min(width, 1280)), Math.Max(480, Math.Min(height, 720)), WindowDisplayMode.Windowed);
+                    ApplyGraphicsChanges();
                 }
 
                 SetDisplayParameters(width, height, mode);

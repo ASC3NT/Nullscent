@@ -98,12 +98,15 @@ namespace Nullscent.Core
                 "ExclusiveFullscreen snaps taskbar-clamped windowed resolutions (e.g. 1360x705 -> 1360x768) to supported adapter modes");
             Check(DxgiFlipPresentation.ShouldUseFlipModel(isHardwareModeSwitch: false, isWindows: true, tearingSupported: true) &&
                   !DxgiFlipPresentation.ShouldUseFlipModel(isHardwareModeSwitch: false, isWindows: true, tearingSupported: false) &&
-                  !DxgiFlipPresentation.ShouldUseFlipModel(isHardwareModeSwitch: true, isWindows: true, tearingSupported: true) &&
+                  !DxgiFlipPresentation.ShouldUseFlipModel(isHardwareModeSwitch: true, isWindows: true, tearingSupported: true, allowExperimentalExclusive: false) &&
+                  DxgiFlipPresentation.ShouldUseFlipModel(isHardwareModeSwitch: true, isWindows: true, tearingSupported: false, allowExperimentalExclusive: true) &&
                   !DxgiFlipPresentation.ShouldUseFlipModel(isHardwareModeSwitch: false, isWindows: false, tearingSupported: true) &&
-                  DxgiFlipPresentation.ComputePresentArgs(vsync: false, allowTearing: true) == (0, SharpDX.DXGI.PresentFlags.AllowTearing) &&
-                  DxgiFlipPresentation.ComputePresentArgs(vsync: false, allowTearing: false) == (0, SharpDX.DXGI.PresentFlags.None) &&
-                  DxgiFlipPresentation.ComputePresentArgs(vsync: true, allowTearing: true) == (1, SharpDX.DXGI.PresentFlags.None),
-                "DXGI FlipDiscard presentation policy requires Windows + non-exclusive + AllowTearing support");
+                  DxgiFlipPresentation.ComputePresentArgs(vsync: false, allowTearing: true, isExclusive: false) == (0, SharpDX.DXGI.PresentFlags.AllowTearing) &&
+                  DxgiFlipPresentation.ComputePresentArgs(vsync: false, allowTearing: true, isExclusive: true) == (0, SharpDX.DXGI.PresentFlags.None) &&
+                  DxgiFlipPresentation.ComputePresentArgs(vsync: false, allowTearing: false, isExclusive: false) == (0, SharpDX.DXGI.PresentFlags.None) &&
+                  DxgiFlipPresentation.ComputePresentArgs(vsync: true, allowTearing: true, isExclusive: false) == (1, SharpDX.DXGI.PresentFlags.None) &&
+                  DxgiFlipPresentation.ComputePresentArgs(vsync: true, allowTearing: false, isExclusive: true) == (1, SharpDX.DXGI.PresentFlags.None),
+                "DXGI FlipDiscard policy enforces AllowTearing for Windowed/Borderless and AllowModeSwitch (never AllowTearing) for experimental ExclusiveFullscreen");
             Check(DxgiFlipPresentation.ComputeMaxFrameLatency(flipActive: true, vsync: false) == 2 &&
                   DxgiFlipPresentation.ComputeMaxFrameLatency(flipActive: true, vsync: true) == 1 &&
                   DxgiFlipPresentation.ComputeMaxFrameLatency(flipActive: false, vsync: false) == 1 &&

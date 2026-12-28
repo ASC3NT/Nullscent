@@ -248,10 +248,14 @@ namespace Nullscent
                 }
 
                 bool legacyDxgi = args.Any(a => a.Equals("--legacy-dxgi", StringComparison.OrdinalIgnoreCase));
+                bool experimentalExclusiveFlip = !legacyDxgi &&
+                    args.Any(a => a.Equals("--experimental-exclusive-flip", StringComparison.OrdinalIgnoreCase));
                 if (legacyDxgi)
                     Console.WriteLine("[Display] Startup flag --legacy-dxgi detected: DXGI FlipDiscard disabled for this session.");
+                else if (experimentalExclusiveFlip)
+                    Console.WriteLine("[Display] Startup flag --experimental-exclusive-flip detected: DXGI FlipDiscard enabled for ExclusiveFullscreen.");
 
-                using var game = new Nullscent.Game1(legacyDxgi);
+                using var game = new Nullscent.Game1(legacyDxgi, experimentalExclusiveFlip);
                 activeGame = game;
                 game.Run();
             }

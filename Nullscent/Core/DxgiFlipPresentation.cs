@@ -1,14 +1,152 @@
 #nullable enable
 
 using System;
+using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using Microsoft.Xna.Framework.Graphics;
+using Nullscent.Config;
 using SharpDX.DXGI;
 using D3D11 = SharpDX.Direct3D11;
 
 namespace Nullscent.Core
 {
+    internal readonly record struct PresentationBackendResolution(
+        PresentationBackend PersistedBackend,
+        PresentationBackend RequestedBackend,
+        PresentationBackend EffectiveBackend,
+        bool HasCliOverride,
+        bool StartupCrashGuardTriggered,
+        string Reason);
+
+    /// <summary>
+    /// Resuelve de forma determinista el backend de presentación efectivo para la sesión actual
+    /// y protege contra bucles de crashes al arrancar con un backend experimental incompatible.
+    /// </summary>
+    internal static class PresentationBackendPolicy
+    {
+        internal const string PendingBootMarkerFileName = "presentation_exclusive_flip_boot.pending";
+
+        public static string FormatLabel(PresentationBackend backend) => backend switch
+        {
+            PresentationBackend.ExperimentalExclusiveFlip => "Flip Model (experimental)",
+            PresentationBackend.LegacyDxgi => "Legacy DXGI",
+            _ => "Predeterminado"
+        };
+
+        public static PresentationBackendResolution Resolve(
+            PresentationBackend persisted,
+            bool cliLegacyDxgi,
+            bool cliExperimentalExclusive,
+            bool previousStartupCrashed)
+        {
+            if (!Enum.IsDefined(persisted))
+                persisted = PresentationBackend.Default;
+
+            if (cliLegacyDxgi)
+            {
+                return new PresentationBackendResolution(
+                    PersistedBackend: persisted,
+                    RequestedBackend: PresentationBackend.LegacyDxgi,
+                    EffectiveBackend: PresentationBackend.LegacyDxgi,
+                    HasCliOverride: true,
+                    StartupCrashGuardTriggered: false,
+                    Reason: "CLI --legacy-dxgi");
+            }
+
+            if (cliExperimentalExclusive)
+            {
+                if (previousStartupCrashed)
+                {
+                    return new PresentationBackendResolution(
+                        PersistedBackend: persisted,
+                        RequestedBackend: PresentationBackend.ExperimentalExclusiveFlip,
+                        EffectiveBackend: PresentationBackend.Default,
+                        HasCliOverride: true,
+                        StartupCrashGuardTriggered: true,
+                        Reason: "CLI --experimental-exclusive-flip degradado por fallo en arranque previo");
+                }
+
+                return new PresentationBackendResolution(
+                    PersistedBackend: persisted,
+                    RequestedBackend: PresentationBackend.ExperimentalExclusiveFlip,
+                    EffectiveBackend: PresentationBackend.ExperimentalExclusiveFlip,
+                    HasCliOverride: true,
+                    StartupCrashGuardTriggered: false,
+                    Reason: "CLI --experimental-exclusive-flip");
+            }
+
+            if (persisted == PresentationBackend.ExperimentalExclusiveFlip && previousStartupCrashed)
+            {
+                return new PresentationBackendResolution(
+                    PersistedBackend: persisted,
+                    RequestedBackend: persisted,
+                    EffectiveBackend: PresentationBackend.Default,
+                    HasCliOverride: false,
+                    StartupCrashGuardTriggered: true,
+                    Reason: "Arranque previo con Flip Model (experimental) interrumpido antes del primer frame");
+            }
+
+            return new PresentationBackendResolution(
+                PersistedBackend: persisted,
+                RequestedBackend: persisted,
+                EffectiveBackend: persisted,
+                HasCliOverride: false,
+                StartupCrashGuardTriggered: false,
+                Reason: "Preferencia persistida en settings.json");
+        }
+
+        /// <summary>
+        /// Detecta si un arranque previo con ExperimentalExclusiveFlip falló antes de presentar
+        /// el primer frame; si no falló y el modo solicitado es experimental, escribe el marcador
+        /// temporal que se eliminará en cuanto se presente el primer frame con éxito.
+        /// </summary>
+        public static bool BeginStartupGuard(string cacheDirectory, PresentationBackend requestedBeforeGuard)
+        {
+            if (string.IsNullOrWhiteSpace(cacheDirectory))
+                return false;
+
+            string markerPath = Path.Combine(cacheDirectory, PendingBootMarkerFileName);
+            bool previousCrashed = false;
+            try
+            {
+                if (File.Exists(markerPath))
+                {
+                    previousCrashed = true;
+                    File.Delete(markerPath);
+                }
+                else if (requestedBeforeGuard == PresentationBackend.ExperimentalExclusiveFlip)
+                {
+                    Directory.CreateDirectory(cacheDirectory);
+                    File.WriteAllText(markerPath, DateTime.UtcNow.ToString("O"));
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[Display] Startup guard warning: {ex.Message}");
+            }
+
+            return previousCrashed;
+        }
+
+        public static void MarkFirstFramePresented(string cacheDirectory)
+        {
+            if (string.IsNullOrWhiteSpace(cacheDirectory))
+                return;
+
+            string markerPath = Path.Combine(cacheDirectory, PendingBootMarkerFileName);
+            try
+            {
+                if (File.Exists(markerPath))
+                    File.Delete(markerPath);
+            }
+            catch
+            {
+                // Best-effort cleanup; never interrupt rendering.
+            }
+        }
+    }
+
     internal readonly record struct DxgiSwapChainState(
         bool HasSwapChain,
         bool IsWindowed,
@@ -72,7 +210,10 @@ namespace Nullscent.Core
         private bool _experimentalExclusiveEnabled;
         private bool _deviceLostDetected;
         private bool _disposed;
+        private bool _fallbackNoticeSent;
         private int _appliedMaxFrameLatency = DefaultMaxFrameLatency;
+
+        public Action<string, NoticeKind>? OnFallbackNotice { get; set; }
 
         public bool IsActive => _active && !_disabledForSession && !_deviceLostDetected && _swapChain != null && _renderTargetView != null;
         public bool AllowTearing => _allowTearing;
@@ -81,6 +222,33 @@ namespace Nullscent.Core
         public bool IsExperimentalExclusiveEnabled => _experimentalExclusiveEnabled;
         public bool DeviceLostDetected => _deviceLostDetected;
         public int AppliedMaxFrameLatency => _appliedMaxFrameLatency;
+
+        public void ConfigureForSession(PresentationBackend effectiveBackend)
+        {
+            _fallbackNoticeSent = false;
+            if (effectiveBackend == PresentationBackend.LegacyDxgi)
+            {
+                DisableForSession();
+            }
+            else if (effectiveBackend == PresentationBackend.ExperimentalExclusiveFlip)
+            {
+                _disabledForSession = false;
+                _experimentalExclusiveEnabled = true;
+            }
+            else
+            {
+                _disabledForSession = false;
+                _experimentalExclusiveEnabled = false;
+            }
+        }
+
+        private void NotifyFallbackOnce(string message, NoticeKind kind = NoticeKind.Warning)
+        {
+            if (_fallbackNoticeSent)
+                return;
+            _fallbackNoticeSent = true;
+            OnFallbackNotice?.Invoke(message, kind);
+        }
 
         public void EnableExperimentalExclusiveFlip()
         {
@@ -500,10 +668,15 @@ namespace Nullscent.Core
                         }
 
                         Console.WriteLine(
-                            $"[Display] DXGI FlipDiscard creation/transition failed (exclusive={isHardwareModeSwitch}, 0x{createEx.HResult:X8}); " +
+                            $"[Display] DXGI FlipDiscard creation/transition failed (exclusive={isHardwareModeSwitch}, " +
+                            $"size={modeDesc.Width}x{modeDesc.Height}, vsync={vsync}, flags={swapFlags}, HRESULT=0x{createEx.HResult:X8}); " +
                             $"restoring MonoGame Sequential SwapChain: {createEx.Message}");
                         RestoreSequentialSwapChain(graphicsDevice, d3dDevice, d3dContext, dxgiDevice, factory, oldDesc, restoreExclusive: isHardwareModeSwitch, exclusiveTargetOutput);
                         _appliedMaxFrameLatency = DefaultMaxFrameLatency;
+                        NotifyFallbackOnce(
+                            isHardwareModeSwitch
+                                ? "Flip Model (experimental) no estuvo disponible en pantalla completa exclusiva; se usó el modo nativo de MonoGame."
+                                : "DXGI FlipDiscard no estuvo disponible; se usó la presentación nativa de MonoGame.");
                         return false;
                     }
                 }
@@ -519,8 +692,8 @@ namespace Nullscent.Core
 
                 Console.WriteLine(
                     $"[Display] DXGI FlipDiscard active: {modeDesc.Width}x{modeDesc.Height}, " +
-                    $"Exclusive={_isExclusiveMode}, BufferCount={newDesc.BufferCount}, AllowTearing={_allowTearing}, " +
-                    $"VSync={vsync}, MaxFrameLatency={_appliedMaxFrameLatency}");
+                    $"Exclusive={_isExclusiveMode}, SwapEffect={newDesc.SwapEffect}, BufferCount={newDesc.BufferCount}, " +
+                    $"Flags={swapFlags}, AllowTearing={_allowTearing}, VSync={vsync}, MaxFrameLatency={_appliedMaxFrameLatency}");
                 return true;
             }
             catch (Exception ex)

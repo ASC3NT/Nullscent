@@ -87,9 +87,16 @@ namespace Nullscent
         private NullscentUpdateService? _updateService;
         private readonly WindowsKeyBlocker _windowsKeyBlocker = new();
         private readonly DxgiFlipPresentation _dxgiFlip = new();
+        private PresentationBackendResolution _presentationResolution;
+        private bool _firstFramePresented;
         private bool _resetInProgress;
         private bool _needsFullscreenFlagRecovery;
         private bool _deviceLostNotified;
+
+        public PresentationBackend ActivePresentationBackend => _presentationResolution.EffectiveBackend;
+        public bool HasPresentationBackendCliOverride => _presentationResolution.HasCliOverride;
+        public bool PresentationBackendRestartRequired =>
+            !_presentationResolution.HasCliOverride && _settings.PresentationBackend != _presentationResolution.EffectiveBackend;
 
         // Último estado de pantalla válido aplicado con éxito
         private int _lastValidWidth;
@@ -390,11 +397,6 @@ namespace Nullscent
 
         public Game1(bool legacyDxgi = false, bool experimentalExclusiveFlip = false)
         {
-            if (legacyDxgi)
-                _dxgiFlip.DisableForSession();
-            else if (experimentalExclusiveFlip)
-                _dxgiFlip.EnableExperimentalExclusiveFlip();
-
             _graphics = new GraphicsDeviceManager(this);
             _graphics.GraphicsProfile = GraphicsAdapter.DefaultAdapter.IsProfileSupported(GraphicsProfile.HiDef)
                 ? GraphicsProfile.HiDef
@@ -405,6 +407,26 @@ namespace Nullscent
             // Configure the first device before WindowsDX creates its default 800x600 window.
             _settings = GameSettings.Load();
             _settings.Validate();
+
+            // Resolver backend de presentación (prioridad CLI: --legacy-dxgi > --experimental-exclusive-flip > settings.json)
+            // con guardia anti crash-loop para instalaciones con hardware/driver incompatible.
+            var preGuardRequested = legacyDxgi
+                ? PresentationBackend.LegacyDxgi
+                : (experimentalExclusiveFlip ? PresentationBackend.ExperimentalExclusiveFlip : _settings.PresentationBackend);
+            bool previousBootCrashed = !legacyDxgi &&
+                PresentationBackendPolicy.BeginStartupGuard(NullscentPaths.Current.CacheDirectory, preGuardRequested);
+            _presentationResolution = PresentationBackendPolicy.Resolve(
+                _settings.PresentationBackend,
+                legacyDxgi,
+                experimentalExclusiveFlip,
+                previousBootCrashed);
+            _dxgiFlip.ConfigureForSession(_presentationResolution.EffectiveBackend);
+            _dxgiFlip.OnFallbackNotice = (message, kind) => Notify(message, kind);
+            Console.WriteLine(
+                $"[Display] Presentation backend: persisted={_presentationResolution.PersistedBackend}, " +
+                $"requested={_presentationResolution.RequestedBackend}, active={_presentationResolution.EffectiveBackend}, " +
+                $"cliOverride={_presentationResolution.HasCliOverride}, crashGuard={_presentationResolution.StartupCrashGuardTriggered} " +
+                $"({_presentationResolution.Reason})");
             if (System.Windows.Forms.Control.FromHandle(Window.Handle) is System.Windows.Forms.Form form)
             {
                 _windowChrome = form.Size - form.ClientSize;
@@ -558,6 +580,10 @@ namespace Nullscent
             GraphicsDevice.DeviceResetting += OnGraphicsDeviceResetting;
             GraphicsDevice.DeviceReset += OnGraphicsDeviceReset;
             _dxgiFlip.TryAttach(GraphicsDevice, _graphics.HardwareModeSwitch, _graphics.SynchronizeWithVerticalRetrace);
+            if (_presentationResolution.StartupCrashGuardTriggered)
+            {
+                Notify("El arranque anterior con Flip Model (experimental) falló; se usó el modo Predeterminado en esta sesión.", NoticeKind.Warning);
+            }
 
             Console.WriteLine("[Game1] Initialization complete");
         }
@@ -906,7 +932,12 @@ namespace Nullscent
                 // Dibujar telemetría de rendimiento (FPS/frametime compacto + panel F11)
                 if (_settings.ShowFPS && _fontRenderer != null && _spriteBatch != null && _performanceOverlay != null)
                 {
-                    double targetFps = _frameLimit > 0 ? _frameLimit : Math.Max(60, _monitorRefreshRate);
+                    if (!_firstFramePresented)
+            {
+                _firstFramePresented = true;
+                PresentationBackendPolicy.MarkFirstFramePresented(NullscentPaths.Current.CacheDirectory);
+            }
+            double targetFps = _frameLimit > 0 ? _frameLimit : Math.Max(60, _monitorRefreshRate);
                     bool allowHover = _stateManager?.CurrentScreen is not ManiaGameplayScreen gameplayScreen
                         || gameplayScreen.ShowsMenuCursor || SettingsOwnInput;
                     _performanceOverlay.Draw(_spriteBatch, _fontRenderer, _performanceMonitor, targetFps,
@@ -979,6 +1010,11 @@ namespace Nullscent
             {
                 base.EndDraw();
             }
+            if (!_firstFramePresented)
+            {
+                _firstFramePresented = true;
+                PresentationBackendPolicy.MarkFirstFramePresented(NullscentPaths.Current.CacheDirectory);
+            }
             double targetFps = _frameLimit > 0 ? _frameLimit : Math.Max(60, _monitorRefreshRate);
             _performanceMonitor.RecordPresentTicks(Stopwatch.GetTimestamp() - presentStartTicks, targetFps);
             MenuFrameSummary? menu = !IsActive || _menuLibrarySuspended || _transitionAlpha > 0 ? null :
@@ -1025,6 +1061,90 @@ namespace Nullscent
         {
             _pendingWindowSize = null;
             _displayController.Request(width, height, mode);
+        }
+
+        public bool SetPresentationBackend(PresentationBackend backend)
+        {
+            if (!Enum.IsDefined(backend))
+                return false;
+
+            if (_stateManager?.CurrentScreen is ManiaGameplayScreen || _menuLibrarySuspended)
+            {
+                Notify("No se puede cambiar el backend de presentación durante gameplay o preparación de mapas.", NoticeKind.Warning);
+                return false;
+            }
+
+            if (_settings.PresentationBackend == backend)
+                return true;
+
+            var previous = _settings.PresentationBackend;
+            _settings.PresentationBackend = backend;
+            if (!_settings.TrySave())
+            {
+                _settings.PresentationBackend = previous;
+                Notify("No se pudo guardar el backend de presentación.", NoticeKind.Error);
+                return false;
+            }
+
+            string label = PresentationBackendPolicy.FormatLabel(backend);
+            Console.WriteLine(
+                $"[Game1] Presentation backend preference saved: {backend} (active={_presentationResolution.EffectiveBackend}, " +
+                $"cliOverride={_presentationResolution.HasCliOverride}, restartRequired={PresentationBackendRestartRequired})");
+
+            if (_presentationResolution.HasCliOverride)
+            {
+                Notify($"Preferencia guardada: {label}. Esta sesión usa un argumento CLI temporal; se aplicará al iniciar normalmente.");
+            }
+            else if (PresentationBackendRestartRequired)
+            {
+                _notifications.Post(
+                    $"Backend de presentación: {label}. Requiere reiniciar Nullscent para aplicarse.",
+                    NoticeKind.Info,
+                    actionLabel: "Reiniciar ahora",
+                    action: RequestControlledRestart);
+            }
+            else
+            {
+                Notify($"Backend de presentación configurado en {label} (ya activo en esta sesión).");
+            }
+
+            return true;
+        }
+
+        public void RequestControlledRestart()
+        {
+            if (_stateManager?.CurrentScreen is ManiaGameplayScreen || _menuLibrarySuspended)
+            {
+                Notify("Termina o sal del mapa actual antes de reiniciar Nullscent.", NoticeKind.Warning);
+                return;
+            }
+
+            try
+            {
+                string? exePath = Environment.ProcessPath;
+                if (string.IsNullOrWhiteSpace(exePath) || !File.Exists(exePath))
+                {
+                    Notify("Cierra y vuelve a abrir Nullscent manualmente para aplicar el cambio.", NoticeKind.Warning);
+                    return;
+                }
+
+                var psi = new ProcessStartInfo(exePath)
+                {
+                    WorkingDirectory = Path.GetDirectoryName(exePath) ?? AppContext.BaseDirectory,
+                    UseShellExecute = true
+                };
+                if (NullscentPaths.Current.Mode == NullscentRuntimeMode.Portable)
+                    psi.ArgumentList.Add("--portable");
+
+                _settings.Save();
+                Process.Start(psi);
+                Exit();
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[Game1] Controlled restart failed: {ex.Message}");
+                Notify("No se pudo reiniciar automáticamente; cierra y abre Nullscent manualmente.", NoticeKind.Warning, ex);
+            }
         }
 
         internal bool HandleWinFormsThreadException(Exception ex)

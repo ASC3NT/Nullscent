@@ -579,6 +579,44 @@ namespace Nullscent.Screens
                 index => _game.SetFrameLimiter((FrameLimiterMode)index));
             _settingItems.Add(limiter);
 
+            var presentationBackends = new[]
+            {
+                PresentationBackend.Default,
+                PresentationBackend.ExperimentalExclusiveFlip,
+                PresentationBackend.LegacyDxgi
+            };
+            _settingItems.Add(OverlaySettingItem.CreateSelector(
+                "Backend de presentación",
+                new[]
+                {
+                    "Predeterminado",
+                    "Flip Model (experimental)",
+                    "Legacy DXGI"
+                },
+                () => Array.IndexOf(presentationBackends, _settings.PresentationBackend) is int bIdx and >= 0 ? bIdx : 0,
+                index =>
+                {
+                    if (index >= 0 && index < presentationBackends.Length)
+                        _game.SetPresentationBackend(presentationBackends[index]);
+                }));
+
+            _settingItems.Add(OverlaySettingItem.CreateToggle(
+                "Estado del backend (requiere reinicio)",
+                () => _game.PresentationBackendRestartRequired,
+                () =>
+                {
+                    if (_game.PresentationBackendRestartRequired)
+                        _game.RequestControlledRestart();
+                },
+                () =>
+                {
+                    if (_game.PresentationBackendRestartRequired)
+                        return "Reiniciar para aplicar";
+                    if (_game.HasPresentationBackendCliOverride)
+                        return $"CLI: {PresentationBackendPolicy.FormatLabel(_game.ActivePresentationBackend)}";
+                    return $"Activo: {PresentationBackendPolicy.FormatLabel(_game.ActivePresentationBackend)}";
+                }));
+
         }
 
     }

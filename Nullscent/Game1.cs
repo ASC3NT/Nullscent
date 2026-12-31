@@ -578,6 +578,7 @@ namespace Nullscent
             base.Initialize();
 
             // Actualizar SwapChain a DXGI FlipDiscard + AllowTearing en modos Ventana/Borderless
+            _dxgiFlip.AttachWindow(Window);
             GraphicsDevice.DeviceResetting += OnGraphicsDeviceResetting;
             GraphicsDevice.DeviceReset += OnGraphicsDeviceReset;
             _dxgiFlip.TryAttach(GraphicsDevice, _graphics.HardwareModeSwitch, _graphics.SynchronizeWithVerticalRetrace);

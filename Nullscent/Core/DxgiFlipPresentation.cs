@@ -240,10 +240,12 @@ namespace Nullscent.Core
         private SwapChain? _swapChain;
         private D3D11.RenderTargetView? _renderTargetView;
         private D3D11.DepthStencilView? _depthStencilView;
+        private Microsoft.Xna.Framework.GameWindow? _gameWindow;
+        private FieldInfo? _fieldSwitchingFullScreen;
         private bool _allowTearing;
         private bool _isExclusiveMode;
         private bool _active;
-        private bool _isDetaching;
+        private bool _isTransitioningSwapChain;
         private bool _disabledForSession;
         private bool _experimentalExclusiveEnabled;
         private bool _deviceLostDetected;
@@ -260,6 +262,45 @@ namespace Nullscent.Core
         public bool IsExperimentalExclusiveEnabled => _experimentalExclusiveEnabled;
         public bool DeviceLostDetected => _deviceLostDetected;
         public int AppliedMaxFrameLatency => _appliedMaxFrameLatency;
+
+        public void AttachWindow(Microsoft.Xna.Framework.GameWindow? window)
+        {
+            _gameWindow = window;
+            _fieldSwitchingFullScreen = window?.GetType().GetField(
+                "_switchingFullScreen",
+                BindingFlags.Instance | BindingFlags.NonPublic);
+        }
+
+        private bool BeginSuppressWinFormsResize()
+        {
+            if (_gameWindow == null || _fieldSwitchingFullScreen == null)
+                return false;
+            try
+            {
+                bool prev = _fieldSwitchingFullScreen.GetValue(_gameWindow) is bool b && b;
+                if (!prev)
+                    _fieldSwitchingFullScreen.SetValue(_gameWindow, true);
+                return prev;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private void EndSuppressWinFormsResize(bool previousValue)
+        {
+            if (_gameWindow == null || _fieldSwitchingFullScreen == null)
+                return;
+            try
+            {
+                _fieldSwitchingFullScreen.SetValue(_gameWindow, previousValue);
+            }
+            catch
+            {
+                // Best-effort restore
+            }
+        }
 
         public void ConfigureForSession(PresentationBackend effectiveBackend)
         {
@@ -455,6 +496,9 @@ namespace Nullscent.Core
         /// </summary>
         public void DetachBeforeReset(GraphicsDevice? graphicsDevice)
         {
+            if (_isTransitioningSwapChain)
+                return;
+
             bool wasActive = _active;
             var ownedSwapChain = _swapChain;
             var ownedRtv = _renderTargetView;
@@ -463,7 +507,8 @@ namespace Nullscent.Core
             if (!wasActive || graphicsDevice == null || FieldD3dContext == null || FieldSwapChain == null || FieldRenderTargetView == null)
                 return;
 
-            _isDetaching = true;
+            _isTransitioningSwapChain = true;
+            bool prevSwitching = BeginSuppressWinFormsResize();
             try
             {
                 if (FieldD3dContext.GetValue(graphicsDevice) is not D3D11.DeviceContext d3dContext)
@@ -520,7 +565,8 @@ namespace Nullscent.Core
             }
             finally
             {
-                _isDetaching = false;
+                EndSuppressWinFormsResize(prevSwitching);
+                _isTransitioningSwapChain = false;
             }
         }
 
@@ -560,7 +606,7 @@ namespace Nullscent.Core
         /// </summary>
         public bool TryAttach(GraphicsDevice? graphicsDevice, bool isHardwareModeSwitch, bool vsync = false)
         {
-            if (_isDetaching)
+            if (_isTransitioningSwapChain)
                 return false;
             ClearCachedHandles();
             if (_disposed || _deviceLostDetected || graphicsDevice == null || !OperatingSystem.IsWindows())
@@ -576,6 +622,8 @@ namespace Nullscent.Core
                 return false;
 
             Output? exclusiveTargetOutput = null;
+            _isTransitioningSwapChain = true;
+            bool prevSwitching = BeginSuppressWinFormsResize();
             try
             {
                 if (FieldD3dDevice.GetValue(graphicsDevice) is not D3D11.Device d3dDevice ||
@@ -779,6 +827,8 @@ namespace Nullscent.Core
             finally
             {
                 exclusiveTargetOutput?.Dispose();
+                EndSuppressWinFormsResize(prevSwitching);
+                _isTransitioningSwapChain = false;
             }
         }
 

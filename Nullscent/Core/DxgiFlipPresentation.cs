@@ -500,6 +500,7 @@ namespace Nullscent.Core
                 return;
 
             bool wasActive = _active;
+            bool wasExclusive = _isExclusiveMode;
             var ownedSwapChain = _swapChain;
             var ownedRtv = _renderTargetView;
             ClearCachedHandles();
@@ -536,17 +537,30 @@ namespace Nullscent.Core
                         FieldSwapChain.SetValue(graphicsDevice, null);
                     }
 
-                    if (ownedSwapChain != null)
+                    if (ownedSwapChain != null && !ownedSwapChain.IsDisposed)
                     {
                         try
                         {
-                            // DXGI exige salir de fullscreen exclusivo antes de liberar un SwapChain.
-                            ownedSwapChain.SetFullscreenState(false, null);
+                            // Solo salir de fullscreen si el SwapChain está realmente en modo exclusivo
+                            // (evita llamadas SetFullscreenState(false) innecesarias en drivers antiguos).
+                            bool isCurrentlyFs = false;
+                            try
+                            {
+                                ownedSwapChain.GetFullscreenState(out var fsRaw, out var fsOut);
+                                fsOut?.Dispose();
+                                isCurrentlyFs = fsRaw;
+                            }
+                            catch
+                            {
+                                isCurrentlyFs = wasExclusive;
+                            }
+                            if (isCurrentlyFs)
+                                ownedSwapChain.SetFullscreenState(false, null);
                         }
                         catch { }
                         finally
                         {
-                            try { ownedSwapChain.Dispose(); } catch { }
+                            try { if (!ownedSwapChain.IsDisposed) ownedSwapChain.Dispose(); } catch { }
                         }
                     }
 
@@ -776,19 +790,20 @@ namespace Nullscent.Core
                             return false;
                         }
 
-                        bool isAccessDenied = createEx.HResult == unchecked((int)0x80070005);
                         Console.WriteLine(
                             $"[Display] DXGI FlipDiscard creation/transition failed (exclusive={isHardwareModeSwitch}, " +
                             $"size={modeDesc.Width}x{modeDesc.Height}, vsync={vsync}, flags={swapFlags}, HRESULT=0x{createEx.HResult:X8}); " +
-                            $"restoring MonoGame Sequential SwapChain: {createEx.Message}");
+                            $"restoring MonoGame Sequential SwapChain (windowed): {createEx.Message}");
+                        // Si DXGI rechazó la transición exclusiva (0x887A0022 / 0x80070005 / etc.),
+                        // restaurar siempre Sequential en modo ventana seguro sin volver a forzar SetFullscreenState(true).
                         RestoreSequentialSwapChain(
                             graphicsDevice, d3dDevice, d3dContext, dxgiDevice, factory, oldDesc,
-                            restoreExclusive: isHardwareModeSwitch && !isAccessDenied,
+                            restoreExclusive: false,
                             exclusiveTargetOutput);
                         _appliedMaxFrameLatency = DefaultMaxFrameLatency;
                         NotifyFallbackOnce(
                             isHardwareModeSwitch
-                                ? "Flip Model no estuvo disponible en pantalla completa exclusiva; se usó el modo nativo de MonoGame."
+                                ? "Flip Model no estuvo disponible en pantalla completa exclusiva; recuperando en modo seguro."
                                 : "DXGI FlipDiscard no estuvo disponible; se usó la presentación nativa de MonoGame.");
                         return false;
                     }

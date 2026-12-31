@@ -88,10 +88,18 @@ namespace Nullscent
         private readonly WindowsKeyBlocker _windowsKeyBlocker = new();
         private readonly DxgiFlipPresentation _dxgiFlip = new();
         private PresentationBackendResolution _presentationResolution;
+        private enum DisplayFadePhase { None, FadeOut, FadeIn }
+        private const double DisplayFadeOutSeconds = 0.11;
+        private const double DisplayFadeInSeconds = 0.18;
+
         private bool _firstFramePresented;
         private bool _resetInProgress;
         private bool _pendingFlipAttach;
         private bool _needsFullscreenFlagRecovery;
+        private DisplayFadePhase _displayFadePhase;
+        private double _displayFadeProgress;
+        private DisplayTransitionRequest? _stagedDisplayRequest;
+        private string _displayTransitionLabel = string.Empty;
         private bool _deviceLostNotified;
 
         public PresentationBackend ActivePresentationBackend => _presentationResolution.EffectiveBackend;
@@ -731,7 +739,7 @@ namespace Nullscent
             long updateStartTicks = Stopwatch.GetTimestamp();
             try
             {
-                ProcessPendingDisplayTransition();
+                ProcessPendingDisplayTransition(gameTime.ElapsedGameTime.TotalSeconds);
                 ApplyPendingWindowSize(gameTime.ElapsedGameTime.TotalSeconds);
                 RefreshFrameLimit();
                 UpdateLibrary();
@@ -956,6 +964,8 @@ namespace Nullscent
 
                 if (_spriteBatch != null && _fontRenderer != null)
                     _notifications.Draw(_spriteBatch, _fontRenderer, WindowWidth, WindowHeight);
+
+                DrawDisplayTransitionOverlay();
 
                 _menuCursor?.Draw(this, gameTime, SettingsOwnInput ||
                     _stateManager?.CurrentScreen is not ManiaGameplayScreen gameplay || gameplay.ShowsMenuCursor);
@@ -1221,8 +1231,88 @@ namespace Nullscent
             return list;
         }
 
-        private void ProcessPendingDisplayTransition()
+        private static string FormatDisplayModeShort(WindowDisplayMode mode) => mode switch
         {
+            WindowDisplayMode.ExclusiveFullscreen => "Pantalla completa",
+            WindowDisplayMode.Borderless => "Sin bordes",
+            _ => "Ventana"
+        };
+
+        private void DrawDisplayTransitionOverlay()
+        {
+            if (_displayFadePhase == DisplayFadePhase.None || _spriteBatch == null || _fadeTexture == null)
+                return;
+
+            double t = Math.Clamp(_displayFadeProgress, 0.0, 1.0);
+            float alpha = _displayFadePhase == DisplayFadePhase.FadeOut
+                ? (float)(t * t * (3.0 - 2.0 * t))
+                : (float)(1.0 - (1.0 - Math.Pow(1.0 - t, 3.0)));
+            if (alpha <= 0.005f)
+                return;
+
+            var ui = Ui;
+            var palette = ui.Theme.Colors;
+            _spriteBatch.Begin(SpriteSortMode.Deferred, BlendState.AlphaBlend);
+            _spriteBatch.Draw(_fadeTexture, new Rectangle(0, 0, WindowWidth, WindowHeight), palette.Canvas * (alpha * 0.96f));
+
+            if (_fontRenderer != null && !string.IsNullOrEmpty(_displayTransitionLabel) && alpha > 0.30f)
+            {
+                float badgeAlpha = Math.Clamp((alpha - 0.30f) / 0.70f, 0f, 1f);
+                ui.Use(UiType.Label);
+                var textSize = _fontRenderer.MeasureText(_displayTransitionLabel);
+                int padX = 22, padY = 12;
+                int boxW = (int)MathF.Ceiling(textSize.X) + padX * 2;
+                int boxH = (int)MathF.Ceiling(textSize.Y) + padY * 2;
+                var box = new Rectangle((WindowWidth - boxW) / 2, (WindowHeight - boxH) / 2, boxW, boxH);
+                _fontRenderer.DrawBox(box, palette.Panel * badgeAlpha);
+                _fontRenderer.DrawBoxBorder(box, palette.Accent * (badgeAlpha * 0.85f), 1);
+                _fontRenderer.DrawTextCentered(_displayTransitionLabel, box.Center.X, box.Center.Y, palette.Text * badgeAlpha);
+            }
+            _spriteBatch.End();
+        }
+
+        private void ProcessPendingDisplayTransition(double elapsedSeconds)
+        {
+            double dt = double.IsFinite(elapsedSeconds) && elapsedSeconds > 0 ? Math.Min(elapsedSeconds, 0.05) : 0.016;
+
+            if (_displayFadePhase == DisplayFadePhase.FadeIn)
+            {
+                _displayFadeProgress += dt / DisplayFadeInSeconds;
+                if (_displayFadeProgress >= 1.0)
+                {
+                    _displayFadePhase = DisplayFadePhase.None;
+                    _displayFadeProgress = 0.0;
+                    _displayTransitionLabel = string.Empty;
+                }
+                else
+                {
+                    return;
+                }
+            }
+
+            if (_displayFadePhase == DisplayFadePhase.FadeOut && _stagedDisplayRequest.HasValue)
+            {
+                _displayFadeProgress += dt / DisplayFadeOutSeconds;
+                if (_displayFadeProgress < 1.0)
+                    return;
+
+                var staged = _stagedDisplayRequest.Value;
+                _stagedDisplayRequest = null;
+                bool succeeded = false;
+                try
+                {
+                    succeeded = ExecuteDisplayTransition(staged);
+                }
+                finally
+                {
+                    double endSeconds = Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
+                    _displayController.EndTransition(endSeconds, succeeded, staged.IsRecovery);
+                    _displayFadePhase = DisplayFadePhase.FadeIn;
+                    _displayFadeProgress = 0.0;
+                }
+                return;
+            }
+
             double nowSeconds = Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
             if (!_displayController.TryBeginNextTransition(
                     IsActive,
@@ -1236,16 +1326,29 @@ namespace Nullscent
                 return;
             }
 
-            bool succeeded = false;
-            try
+            _displayTransitionLabel = $"{request.Width}×{request.Height} · {FormatDisplayModeShort(request.Mode)}";
+
+            // Recuperaciones de emergencia se ejecutan sin demora y luego hacen FadeIn suave.
+            if (request.IsRecovery)
             {
-                succeeded = ExecuteDisplayTransition(request);
+                bool succeeded = false;
+                try
+                {
+                    succeeded = ExecuteDisplayTransition(request);
+                }
+                finally
+                {
+                    double endSeconds = Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
+                    _displayController.EndTransition(endSeconds, succeeded, request.IsRecovery);
+                    _displayFadePhase = DisplayFadePhase.FadeIn;
+                    _displayFadeProgress = 0.0;
+                }
+                return;
             }
-            finally
-            {
-                double endSeconds = Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
-                _displayController.EndTransition(endSeconds, succeeded, request.IsRecovery);
-            }
+
+            _stagedDisplayRequest = request;
+            _displayFadePhase = DisplayFadePhase.FadeOut;
+            _displayFadeProgress = 0.0;
         }
 
         private void SetDisplayParameters(int width, int height, WindowDisplayMode mode)
@@ -1354,6 +1457,7 @@ namespace Nullscent
                             out string? mismatchReason))
                     {
                         Console.WriteLine($"[Game1] DXGI state validation mismatch after transition ({mode}): {mismatchReason}");
+                        _needsFullscreenFlagRecovery = true;
                         if (_displayController.TryRequestRecovery(width, height, mode, out var fallbackMode))
                         {
                             string label = fallbackMode == WindowDisplayMode.Borderless ? "Borderless" : "Ventana";
@@ -1443,7 +1547,14 @@ namespace Nullscent
                 _pendingFlipAttach = true;
                 return;
             }
-            _dxgiFlip.TryAttach(GraphicsDevice, _graphics.HardwareModeSwitch, _graphics.SynchronizeWithVerticalRetrace);
+
+            // En resets espontáneos (OnResize / Alt+Tab / Win+D), consultar el estado real del SwapChain DXGI
+            // en lugar de confiar ciegamente en _graphics.HardwareModeSwitch (que puede quedar desincronizado
+            // tras un fallo 0x887A0022 y provocar reintentos exclusivos en cascada).
+            bool actualExclusive = DxgiFlipPresentation.TryReadActualSwapChainState(GraphicsDevice, out var actual) && actual.HasSwapChain
+                ? !actual.IsWindowed
+                : _graphics.HardwareModeSwitch;
+            _dxgiFlip.TryAttach(GraphicsDevice, actualExclusive, _graphics.SynchronizeWithVerticalRetrace);
         }
 
         private void ApplyGraphicsChanges(bool attachFlip = true)

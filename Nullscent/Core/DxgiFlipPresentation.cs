@@ -243,6 +243,7 @@ namespace Nullscent.Core
         private bool _allowTearing;
         private bool _isExclusiveMode;
         private bool _active;
+        private bool _isDetaching;
         private bool _disabledForSession;
         private bool _experimentalExclusiveEnabled;
         private bool _deviceLostDetected;
@@ -462,6 +463,7 @@ namespace Nullscent.Core
             if (!wasActive || graphicsDevice == null || FieldD3dContext == null || FieldSwapChain == null || FieldRenderTargetView == null)
                 return;
 
+            _isDetaching = true;
             try
             {
                 if (FieldD3dContext.GetValue(graphicsDevice) is not D3D11.DeviceContext d3dContext)
@@ -474,23 +476,37 @@ namespace Nullscent.Core
                     if (FieldCurrentRenderTargets?.GetValue(graphicsDevice) is D3D11.RenderTargetView?[] currentTargets)
                         Array.Clear(currentTargets, 0, currentTargets.Length);
 
+                    // Desvincular referencias en GraphicsDevice ANTES de SetFullscreenState(false, null),
+                    // porque SetFullscreenState envía WM_SIZE síncronamente y puede re-entrar en OnResize/Reset.
                     if (FieldRenderTargetView.GetValue(graphicsDevice) is D3D11.RenderTargetView currentRtv &&
                         ReferenceEquals(currentRtv, ownedRtv))
                     {
-                        currentRtv.Dispose();
                         FieldRenderTargetView.SetValue(graphicsDevice, null);
                     }
+                    try { ownedRtv?.Dispose(); } catch { }
 
                     if (FieldSwapChain.GetValue(graphicsDevice) is SwapChain currentSc &&
                         ReferenceEquals(currentSc, ownedSwapChain))
                     {
-                        // DXGI exige salir de fullscreen exclusivo antes de liberar un SwapChain.
-                        try { currentSc.SetFullscreenState(false, null); } catch { }
-                        currentSc.Dispose();
                         FieldSwapChain.SetValue(graphicsDevice, null);
                     }
 
+                    if (ownedSwapChain != null)
+                    {
+                        try
+                        {
+                            // DXGI exige salir de fullscreen exclusivo antes de liberar un SwapChain.
+                            ownedSwapChain.SetFullscreenState(false, null);
+                        }
+                        catch { }
+                        finally
+                        {
+                            try { ownedSwapChain.Dispose(); } catch { }
+                        }
+                    }
+
                     // Obligatorio en D3D11 al destruir un SwapChain Flip antes de crear otro sobre el mismo HWND.
+                    d3dContext.ClearState();
                     d3dContext.Flush();
                 }
 
@@ -500,6 +516,10 @@ namespace Nullscent.Core
             catch (Exception ex)
             {
                 Console.WriteLine($"[Display] DXGI FlipDiscard DetachBeforeReset warning: {ex.Message}");
+            }
+            finally
+            {
+                _isDetaching = false;
             }
         }
 
@@ -539,6 +559,8 @@ namespace Nullscent.Core
         /// </summary>
         public bool TryAttach(GraphicsDevice? graphicsDevice, bool isHardwareModeSwitch, bool vsync = false)
         {
+            if (_isDetaching)
+                return false;
             ClearCachedHandles();
             if (_disposed || _deviceLostDetected || graphicsDevice == null || !OperatingSystem.IsWindows())
                 return false;
@@ -647,7 +669,7 @@ namespace Nullscent.Core
                 D3D11.RenderTargetView newRtv;
                 lock (d3dContext)
                 {
-                    // Desvincular, salir de fullscreen si aplica, liberar y hacer Flush() antes de crear el nuevo SwapChain
+                    // Desvincular, salir de fullscreen si aplica, liberar y hacer ClearState+Flush antes de crear el nuevo SwapChain
                     d3dContext.OutputMerger.SetTargets((D3D11.DepthStencilView?)null, (D3D11.RenderTargetView?)null);
                     if (FieldCurrentRenderTargets?.GetValue(graphicsDevice) is D3D11.RenderTargetView?[] currentTargets)
                         Array.Clear(currentTargets, 0, currentTargets.Length);
@@ -659,6 +681,7 @@ namespace Nullscent.Core
                     }
                     oldSwapChain.Dispose();
                     FieldSwapChain.SetValue(graphicsDevice, null);
+                    d3dContext.ClearState();
                     d3dContext.Flush();
 
                     try
@@ -704,15 +727,19 @@ namespace Nullscent.Core
                             return false;
                         }
 
+                        bool isAccessDenied = createEx.HResult == unchecked((int)0x80070005);
                         Console.WriteLine(
                             $"[Display] DXGI FlipDiscard creation/transition failed (exclusive={isHardwareModeSwitch}, " +
                             $"size={modeDesc.Width}x{modeDesc.Height}, vsync={vsync}, flags={swapFlags}, HRESULT=0x{createEx.HResult:X8}); " +
                             $"restoring MonoGame Sequential SwapChain: {createEx.Message}");
-                        RestoreSequentialSwapChain(graphicsDevice, d3dDevice, d3dContext, dxgiDevice, factory, oldDesc, restoreExclusive: isHardwareModeSwitch, exclusiveTargetOutput);
+                        RestoreSequentialSwapChain(
+                            graphicsDevice, d3dDevice, d3dContext, dxgiDevice, factory, oldDesc,
+                            restoreExclusive: isHardwareModeSwitch && !isAccessDenied,
+                            exclusiveTargetOutput);
                         _appliedMaxFrameLatency = DefaultMaxFrameLatency;
                         NotifyFallbackOnce(
                             isHardwareModeSwitch
-                                ? "Flip Model (experimental) no estuvo disponible en pantalla completa exclusiva; se usó el modo nativo de MonoGame."
+                                ? "Flip Model no estuvo disponible en pantalla completa exclusiva; se usó el modo nativo de MonoGame."
                                 : "DXGI FlipDiscard no estuvo disponible; se usó la presentación nativa de MonoGame.");
                         return false;
                     }

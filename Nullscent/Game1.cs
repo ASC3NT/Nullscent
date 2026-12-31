@@ -90,6 +90,7 @@ namespace Nullscent
         private PresentationBackendResolution _presentationResolution;
         private bool _firstFramePresented;
         private bool _resetInProgress;
+        private bool _pendingFlipAttach;
         private bool _needsFullscreenFlagRecovery;
         private bool _deviceLostNotified;
 
@@ -1313,25 +1314,26 @@ namespace Nullscent
                     if (mode == WindowDisplayMode.Borderless)
                     {
                         SetDisplayParameters(Math.Max(640, Math.Min(width, 1280)), Math.Max(480, Math.Min(height, 720)), WindowDisplayMode.Windowed);
-                        ApplyGraphicsChanges();
+                        ApplyGraphicsChanges(attachFlip: false);
                     }
                     else if (!targetFullscreen && !_lastValidFullscreen)
                     {
                         var dm = GraphicsAdapter.DefaultAdapter.CurrentDisplayMode;
                         SetDisplayParameters(dm.Width, dm.Height, WindowDisplayMode.Borderless);
-                        ApplyGraphicsChanges();
+                        ApplyGraphicsChanges(attachFlip: false);
                     }
                 }
-                else if (_dxgiFlip.IsExperimentalExclusiveEnabled &&
-                         _lastValidDisplayMode == WindowDisplayMode.ExclusiveFullscreen &&
-                         mode == WindowDisplayMode.ExclusiveFullscreen)
+                else if ((_lastValidDisplayMode == WindowDisplayMode.ExclusiveFullscreen &&
+                          (mode == WindowDisplayMode.ExclusiveFullscreen || mode == WindowDisplayMode.Borderless)) ||
+                         (_lastValidDisplayMode == WindowDisplayMode.Borderless &&
+                          mode == WindowDisplayMode.ExclusiveFullscreen))
                 {
-                    // En MonoGame 3.8.4.1, salir de fullscreen exclusivo dentro de DeviceResetting dispara
-                    // WM_SIZE mientras _switchingFullScreen == false, sobrescribiendo PreferredBackBufferWidth/Height.
-                    // Pasar brevemente por Windowed ejecuta WinFormsGameWindow.ExitFullScreen() bajo su guarda
-                    // _switchingFullScreen y garantiza un cambio limpio de resolución en caliente.
+                    // En MonoGame 3.8.4.1, cambiar entre modos con IsFullScreen == true (Exclusive <-> Exclusive,
+                    // Exclusive <-> Borderless) puede omitir el cruce limpio de Enter/ExitFullScreen o disparar
+                    // WM_SIZE con el tamaño previo. Pasar brevemente por Windowed sin adjuntar FlipDiscard
+                    // garantiza una transición limpia y evita dobles SwapChains exclusivos.
                     SetDisplayParameters(Math.Max(640, Math.Min(width, 1280)), Math.Max(480, Math.Min(height, 720)), WindowDisplayMode.Windowed);
-                    ApplyGraphicsChanges();
+                    ApplyGraphicsChanges(attachFlip: false);
                 }
 
                 SetDisplayParameters(width, height, mode);
@@ -1432,12 +1434,21 @@ namespace Nullscent
         private void OnGraphicsDeviceReset(object? sender, EventArgs e)
         {
             _resetInProgress = false;
+            if (_applyingDisplayMode)
+            {
+                // Diferir TryAttach hasta el final de ApplyGraphicsChanges() para evitar adjuntar
+                // un SwapChain FlipDiscard intermedio durante los OnResize/Reset internos de MonoGame
+                // (p. ej. 1280x720 -> 1360x768 en 11 ms, que provoca E_ACCESSDENIED 0x80070005 en DXGI).
+                _pendingFlipAttach = true;
+                return;
+            }
             _dxgiFlip.TryAttach(GraphicsDevice, _graphics.HardwareModeSwitch, _graphics.SynchronizeWithVerticalRetrace);
         }
 
-        private void ApplyGraphicsChanges()
+        private void ApplyGraphicsChanges(bool attachFlip = true)
         {
             _applyingDisplayMode = true;
+            _pendingFlipAttach = false;
             _fullscreenRenderTarget?.Dispose();
             _fullscreenRenderTarget = null;
             try { _graphics.ApplyChanges(); }
@@ -1448,8 +1459,16 @@ namespace Nullscent
                 {
                     // DeviceResetting se disparó pero Reset() lanzó durante PresentationChanged sin emitir DeviceReset.
                     _resetInProgress = false;
+                    _pendingFlipAttach = false;
                     _needsFullscreenFlagRecovery = true;
-                    _dxgiFlip.TryRecoverAfterInterruptedReset(GraphicsDevice, _graphics.SynchronizeWithVerticalRetrace);
+                    if (attachFlip)
+                        _dxgiFlip.TryRecoverAfterInterruptedReset(GraphicsDevice, _graphics.SynchronizeWithVerticalRetrace);
+                }
+                else if (_pendingFlipAttach)
+                {
+                    _pendingFlipAttach = false;
+                    if (attachFlip)
+                        _dxgiFlip.TryAttach(GraphicsDevice, _graphics.HardwareModeSwitch, _graphics.SynchronizeWithVerticalRetrace);
                 }
             }
         }

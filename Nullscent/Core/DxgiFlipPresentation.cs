@@ -506,7 +506,8 @@ namespace Nullscent.Core
                     }
 
                     // Obligatorio en D3D11 al destruir un SwapChain Flip antes de crear otro sobre el mismo HWND.
-                    d3dContext.ClearState();
+                    // IMPORTANTE: NO llamar ClearState() porque borra el Viewport y estados cacheados por MonoGame
+                    // (provocando pantalla negra al quedar RSSetViewports en 0x0).
                     d3dContext.Flush();
                 }
 
@@ -669,7 +670,8 @@ namespace Nullscent.Core
                 D3D11.RenderTargetView newRtv;
                 lock (d3dContext)
                 {
-                    // Desvincular, salir de fullscreen si aplica, liberar y hacer ClearState+Flush antes de crear el nuevo SwapChain
+                    // Desvincular, salir de fullscreen si aplica, liberar y hacer Flush antes de crear el nuevo SwapChain
+                    // (sin ClearState(), que borraría el Viewport/RasterizerState cacheados por MonoGame).
                     d3dContext.OutputMerger.SetTargets((D3D11.DepthStencilView?)null, (D3D11.RenderTargetView?)null);
                     if (FieldCurrentRenderTargets?.GetValue(graphicsDevice) is D3D11.RenderTargetView?[] currentTargets)
                         Array.Clear(currentTargets, 0, currentTargets.Length);
@@ -681,7 +683,6 @@ namespace Nullscent.Core
                     }
                     oldSwapChain.Dispose();
                     FieldSwapChain.SetValue(graphicsDevice, null);
-                    d3dContext.ClearState();
                     d3dContext.Flush();
 
                     try

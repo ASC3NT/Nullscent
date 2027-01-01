@@ -75,6 +75,24 @@ namespace Nullscent.Screens
                 },
                 () => _game.UpdateService?.StatusSummary ?? "Inactivo"));
 
+            _settingItems.Add(OverlaySettingItem.CreateToggle(
+                "Carpeta de logs",
+                () => false,
+                () =>
+                {
+                    try
+                    {
+                        string logsDir = NullscentPaths.Current.LogsDirectory;
+                        Directory.CreateDirectory(logsDir);
+                        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(logsDir) { UseShellExecute = true });
+                    }
+                    catch (Exception ex)
+                    {
+                        _game.Notify("No se pudo abrir la carpeta de logs.", NoticeKind.Warning, ex);
+                    }
+                },
+                () => "Abrir…"));
+
             // --- CATEGORÍA: GAMEPLAY ---
         }
 
@@ -288,6 +306,18 @@ namespace Nullscent.Screens
             ));
 
 
+
+            _settingItems.Add(OverlaySettingItem.CreateSlider(
+                "Tamaño del cursor",
+                0.1f, 2.0f,
+                () => _settings.CursorSize,
+                val =>
+                {
+                    float snapped = Math.Clamp(MathF.Round(val * 20f) / 20f, 0.1f, 2.0f);
+                    _settings.CursorSize = snapped;
+                },
+                () => $"{_settings.CursorSize:F2}x"
+            ));
 
             _settingItems.Add(OverlaySettingItem.CreateSlider(
                 "Altura de las notas",

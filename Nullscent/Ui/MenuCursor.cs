@@ -61,7 +61,7 @@ namespace Nullscent.UI
             {
                 var last = _trail[(_head + Capacity - 1) % Capacity];
                 float distance = Vector2.Distance(last.Position, pointer);
-                float spacing = (game.Settings.MyPcSucks ? 12 : 5) * layoutScale;
+                float spacing = Math.Max(1.5f, (game.Settings.MyPcSucks ? 12 : 5) * layoutScale);
                 int steps = Math.Min(48, (int)(distance / spacing));
                 for (int i = 1; i <= steps; i++)
                     Add(Vector2.Lerp(last.Position, pointer, i / (float)steps), now);

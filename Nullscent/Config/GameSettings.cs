@@ -471,7 +471,7 @@ namespace Nullscent.Config
             BackgroundDim = Math.Clamp(BackgroundDim, 0f, 1f);
             NoteSpeedMultiplier = Math.Clamp(NoteSpeedMultiplier, 0.5f, 2.0f);
             MouseSensitivity = Math.Clamp(MouseSensitivity, 0.1f, 3.0f);
-            CursorSize = Math.Clamp(CursorSize, 0.5f, 2.0f);
+            CursorSize = float.IsFinite(CursorSize) ? Math.Clamp(CursorSize, 0.1f, 2.0f) : 1.0f;
             if (!Enum.IsDefined(LegacySkinCompatibilityMode))
                 LegacySkinCompatibilityMode = Nullscent.Skin.LegacySkinCompatibilityMode.Stable;
             if (!Enum.IsDefined(HitErrorBarStyle))

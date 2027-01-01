@@ -7,6 +7,7 @@
 - Centralización y aislamiento de rutas (`NullscentPaths`): separación entre binarios de instalación (`%LocalAppData%\Nullscent\current`), datos de producción (`%LocalAppData%\Nullscent.Data`), desarrollo (`%LocalAppData%\Nullscent.Dev`), modo `Portable` y modo `Custom` (`--data-dir`), con migración segura, reanudable y verificada por archivo (`UserDataMigration`).
 - Presentación moderna DXGI `FlipDiscard` (`3` buffers, `AllowTearing` en Ventana/Sin bordes, `AllowModeSwitch` en Exclusivo, `MaximumFrameLatency = 2` sin VSync / `1` con VSync) y selector **Backend de presentación** en Ajustes (`Flip Model`, `Hybrid DXGI`, `Legacy DXGI`) con reinicio controlado, overrides CLI (`--legacy-dxgi`, `--experimental-exclusive-flip`), diagnóstico bajo demanda (`--dxgi-diag`, desactivado por defecto) y guardia anti crash-loop.
 - Opción en Ajustes para bloquear las teclas Windows izquierda y derecha exclusivamente durante gameplay activo (`WindowsKeyBlocker`).
+- Opción en Ajustes (**Skin y efectos → Tamaño del cursor**, `0,10×–2,00×`) para escalar en vivo el cursor actual cargado (skin o interno) y su estela, y acceso directo **Biblioteca → Carpeta de logs** para abrir los registros de diagnóstico.
 - Insignia de versión y canal activo en el menú principal.
 - Integración del ícono oficial de Nullscent (`Icon.ico`) en el ejecutable, ventana e instalador Velopack.
 

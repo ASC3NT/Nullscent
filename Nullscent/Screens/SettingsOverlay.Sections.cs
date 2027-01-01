@@ -527,43 +527,37 @@ namespace Nullscent.Screens
                 }
             ));
 
-            // Resoluciones 16:9 y 4:3 estándar
-            var predefined = new (int Width, int Height, string Label)[]
+            // Resoluciones según modo activo (Windowed / Borderless / ExclusiveFullscreen) y monitor actual (cacheado)
+            var currentResolutions = _game.GetAvailableResolutions(_settings.EffectiveDisplayMode);
+            string[] BuildResolutionNames(IReadOnlyList<(int Width, int Height, string Label)> list)
             {
-                (1920, 1080, "1920x1080 (16:9)"),
-                (1600, 900, "1600x900 (16:9)"),
-                (1366, 768, "1366x768 (16:9)"),
-                (1360, 768, "1360x768 (16:9)"),
-                (1280, 720, "1280x720 (16:9)"),
-                (1440, 1080, "1440x1080 (4:3)"),
-                (1280, 960, "1280x960 (4:3)"),
-                (1024, 768, "1024x768 (4:3)"),
-                (800, 600, "800x600 (4:3)")
-            };
-            string[] resNames = new string[predefined.Length + 1];
-            resNames[^1] = "Personalizada";
-            for (int i = 0; i < predefined.Length; i++)
-            {
-                resNames[i] = predefined[i].Label;
+                var names = new string[list.Count + 1];
+                for (int i = 0; i < list.Count; i++) names[i] = list[i].Label;
+                names[^1] = "Personalizada";
+                return names;
             }
 
             _settingItems.Add(_resolutionSelector = OverlaySettingItem.CreateSelector(
                 "Resolución",
-                resNames,
+                BuildResolutionNames(currentResolutions),
                 () => {
-                    for (int i = 0; i < predefined.Length; i++)
+                    var fresh = _game.GetAvailableResolutions(_settings.EffectiveDisplayMode);
+                    if (!ReferenceEquals(fresh, currentResolutions))
                     {
-                        if (predefined[i].Width == _settings.WindowWidth && predefined[i].Height == _settings.WindowHeight)
-                        {
-                            return i;
-                        }
+                        currentResolutions = fresh;
+                        _resolutionSelector!.SelectorOptions = BuildResolutionNames(currentResolutions);
                     }
-                    return predefined.Length;
+                    for (int i = 0; i < currentResolutions.Count; i++)
+                    {
+                        if (currentResolutions[i].Width == _settings.WindowWidth && currentResolutions[i].Height == _settings.WindowHeight)
+                            return i;
+                    }
+                    return currentResolutions.Count;
                 },
                 (index) => {
-                    if (index >= 0 && index < predefined.Length)
+                    if (index >= 0 && index < currentResolutions.Count)
                     {
-                        var res = predefined[index];
+                        var res = currentResolutions[index];
                         _game.ApplyDisplayMode(res.Width, res.Height, _settings.EffectiveDisplayMode);
                     }
                 }
@@ -613,8 +607,8 @@ namespace Nullscent.Screens
                     if (_game.PresentationBackendRestartRequired)
                         return "Reiniciar para aplicar";
                     if (_game.HasPresentationBackendCliOverride)
-                        return $"CLI: {PresentationBackendPolicy.FormatLabel(_game.ActivePresentationBackend)}";
-                    return $"Activo: {PresentationBackendPolicy.FormatLabel(_game.ActivePresentationBackend)}";
+                        return $"CLI: {_game.ActivePresentationBackendLabel}";
+                    return $"Activo: {_game.ActivePresentationBackendLabel}";
                 }));
 
             _settingItems.Add(new OverlaySettingItem(

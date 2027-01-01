@@ -5,7 +5,7 @@
 ### Añadido
 - Infraestructura de distribución y actualizaciones automáticas con Velopack y GitHub Releases, con canales independientes (`Stable`, `Alpha`, `Tester`), notificaciones de progreso en `ClientNotifications`, bloqueo total del actualizador durante gameplay/preparación de mapas y validación de compatibilidad ante downgrades.
 - Centralización y aislamiento de rutas (`NullscentPaths`): separación entre binarios de instalación (`%LocalAppData%\Nullscent\current`), datos de producción (`%LocalAppData%\Nullscent.Data`), desarrollo (`%LocalAppData%\Nullscent.Dev`), modo `Portable` y modo `Custom` (`--data-dir`), con migración segura, reanudable y verificada por archivo (`UserDataMigration`).
-- Presentación moderna DXGI `FlipDiscard` (`3` buffers, `AllowTearing` en Ventana/Sin bordes, `AllowModeSwitch` en Exclusivo, `MaximumFrameLatency = 2` sin VSync / `1` con VSync) y selector **Backend de presentación** en Ajustes (`Flip Model`, `Hybrid DXGI`, `Legacy DXGI`) con reinicio controlado, overrides CLI (`--legacy-dxgi`, `--experimental-exclusive-flip`) y guardia anti crash-loop.
+- Presentación moderna DXGI `FlipDiscard` (`3` buffers, `AllowTearing` en Ventana/Sin bordes, `AllowModeSwitch` en Exclusivo, `MaximumFrameLatency = 2` sin VSync / `1` con VSync) y selector **Backend de presentación** en Ajustes (`Flip Model`, `Hybrid DXGI`, `Legacy DXGI`) con reinicio controlado, overrides CLI (`--legacy-dxgi`, `--experimental-exclusive-flip`), diagnóstico bajo demanda (`--dxgi-diag`, desactivado por defecto) y guardia anti crash-loop.
 - Opción en Ajustes para bloquear las teclas Windows izquierda y derecha exclusivamente durante gameplay activo (`WindowsKeyBlocker`).
 - Insignia de versión y canal activo en el menú principal.
 - Integración del ícono oficial de Nullscent (`Icon.ico`) en el ejecutable, ventana e instalador Velopack.
@@ -17,6 +17,7 @@
 ### Corregido
 - Ajuste automático de resoluciones recortadas por la barra de tareas al pasar a `ExclusiveFullscreen` y endurecimiento de la comprobación de ventana activa en `WindowsKeyBlocker`.
 - Recuperación robusta ante errores DXGI (`DXGI_ERROR_NOT_CURRENTLY_AVAILABLE`, `E_ACCESSDENIED`), `_switchingFullScreen` de WinForms y pérdida de dispositivo D3D11.
+- Endurecimiento diagnóstico del sistema de presentación DXGI: rechazo de persistencia cuando falla la consulta del SwapChain, reemplazo atómico `FlipDiscard -> Sequential` ante errores recuperables de `TryPresent()`, bloqueo de `base.EndDraw()` en `DeviceLost`, revalidación de foco/minimización al finalizar el fundido (`FadeOut`), preservación de solicitudes más recientes del usuario, consistencia de `DxgiLifecycleState` y enumeración de resoluciones diferenciada por modo de pantalla (pendiente de validación en hardware externo del tester afectado).
 
 ## [0.1.3-Alpha]
 

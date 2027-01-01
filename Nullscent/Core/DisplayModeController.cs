@@ -22,6 +22,7 @@ internal sealed class DisplayModeController
     public const int DxgiErrorModeChangeInProgress = unchecked((int)0x887A0025);
     public const int DxgiErrorInvalidCall = unchecked((int)0x887A0001);
     public const int HResultInvalidArg = unchecked((int)0x80070057);
+    public const int HResultAccessDenied = unchecked((int)0x80070005);
     public const int DxgiStatusOccluded = 0x087A0001;
 
     // Direct3D / DXGI device-lost HRESULTs (NOT recoverable by SwapChain fallback or mode switching)
@@ -63,6 +64,13 @@ internal sealed class DisplayModeController
 
     public bool TryRequestRecovery(int width, int height, WindowDisplayMode failedMode, out WindowDisplayMode fallbackMode)
     {
+        // Do not clobber a newer user-initiated request that arrived while the failed transition was in flight.
+        if (_pending.HasValue && !_pending.Value.IsRecovery)
+        {
+            fallbackMode = _pending.Value.Mode;
+            return false;
+        }
+
         if (_consecutiveRecoveries >= MaxConsecutiveRecoveries)
         {
             fallbackMode = WindowDisplayMode.Windowed;
@@ -82,6 +90,17 @@ internal sealed class DisplayModeController
         int safeHeight = fallbackMode == WindowDisplayMode.Windowed && height <= 0 ? 720 : Math.Max(480, height);
         _pending = new DisplayTransitionRequest(safeWidth, safeHeight, fallbackMode, IsRecovery: true);
         return true;
+    }
+
+    /// <summary>
+    /// Cancels an in-flight staged transition (e.g. window lost focus or was minimized during FadeOut)
+    /// and re-queues it unless a newer user request has already superseded it.
+    /// </summary>
+    public void DeferInFlightTransition(DisplayTransitionRequest request)
+    {
+        _isTransitioning = false;
+        if (!_pending.HasValue || _pending.Value.IsRecovery)
+            _pending = request;
     }
 
     public bool TryBeginNextTransition(
@@ -260,6 +279,29 @@ internal sealed class DisplayModeController
         bool actualIsWindowed,
         int actualWidth,
         int actualHeight,
+        out string? mismatchReason) =>
+        ValidateActualDxgiState(
+            requestedMode,
+            hasSwapChain,
+            actualIsWindowed,
+            actualWidth,
+            actualHeight,
+            expectedWidth: 0,
+            expectedHeight: 0,
+            actualIsFullScreenFlag: requestedMode != WindowDisplayMode.Windowed,
+            isBorderlessWindow: requestedMode == WindowDisplayMode.Borderless,
+            out mismatchReason);
+
+    public static bool ValidateActualDxgiState(
+        WindowDisplayMode requestedMode,
+        bool hasSwapChain,
+        bool actualIsWindowed,
+        int actualWidth,
+        int actualHeight,
+        int expectedWidth,
+        int expectedHeight,
+        bool actualIsFullScreenFlag,
+        bool isBorderlessWindow,
         out string? mismatchReason)
     {
         if (!hasSwapChain || actualWidth <= 0 || actualHeight <= 0)
@@ -268,16 +310,38 @@ internal sealed class DisplayModeController
             return false;
         }
 
-        if (requestedMode == WindowDisplayMode.ExclusiveFullscreen && actualIsWindowed)
+        if (requestedMode == WindowDisplayMode.ExclusiveFullscreen)
         {
-            mismatchReason = "Se solicitó ExclusiveFullscreen pero el SwapChain DXGI permanece en modo ventana (IsWindowed=true)";
-            return false;
+            if (actualIsWindowed)
+            {
+                mismatchReason = "Se solicitó ExclusiveFullscreen pero el SwapChain DXGI permanece en modo ventana (IsWindowed=true)";
+                return false;
+            }
+            if (expectedWidth > 0 && expectedHeight > 0 && (actualWidth != expectedWidth || actualHeight != expectedHeight))
+            {
+                mismatchReason = $"Resolución ExclusiveFullscreen no coincide (esperada {expectedWidth}x{expectedHeight}, real {actualWidth}x{actualHeight})";
+                return false;
+            }
         }
-
-        if (requestedMode != WindowDisplayMode.ExclusiveFullscreen && !actualIsWindowed)
+        else
         {
-            mismatchReason = $"Se solicitó {requestedMode} pero el SwapChain DXGI permanece en fullscreen exclusivo (IsWindowed=false)";
-            return false;
+            if (!actualIsWindowed)
+            {
+                mismatchReason = $"Se solicitó {requestedMode} pero el SwapChain DXGI permanece en fullscreen exclusivo (IsWindowed=false)";
+                return false;
+            }
+
+            if (requestedMode == WindowDisplayMode.Borderless && (!actualIsFullScreenFlag || !isBorderlessWindow))
+            {
+                mismatchReason = $"Se solicitó Borderless pero la ventana no está en modo sin bordes (IsFullScreen={actualIsFullScreenFlag}, Borderless={isBorderlessWindow})";
+                return false;
+            }
+
+            if (requestedMode == WindowDisplayMode.Windowed && actualIsFullScreenFlag)
+            {
+                mismatchReason = "Se solicitó Windowed pero GraphicsDeviceManager permanece en IsFullScreen=true";
+                return false;
+            }
         }
 
         mismatchReason = null;
@@ -299,7 +363,8 @@ internal sealed class DisplayModeController
             if (hr == DxgiErrorNotCurrentlyAvailable || hr == DxgiErrorModeChangeInProgress)
                 return true;
 
-            if ((hr == DxgiErrorInvalidCall || hr == HResultInvalidArg) && IsGraphicsFullscreenStack(current))
+            if ((hr == DxgiErrorInvalidCall || hr == HResultInvalidArg || hr == HResultAccessDenied) &&
+                (IsGraphicsFullscreenStack(current) || current.GetType().Name.Contains("SharpDX", StringComparison.Ordinal)))
                 return true;
         }
         return false;

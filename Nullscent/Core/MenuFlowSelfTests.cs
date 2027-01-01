@@ -1191,6 +1191,84 @@ namespace Nullscent.Core
                 "classifies DXGI_ERROR_NOT_CURRENTLY_AVAILABLE (0x887A0022) as recoverable");
             Check(!DisplayModeController.IsRecoverableDxgiTransitionException(new InvalidOperationException("unrelated")),
                 "does not classify unrelated exceptions as recoverable DXGI errors");
+
+            // 8. E_ACCESSDENIED (0x80070005) from SharpDX is recoverable, but unrelated file UnauthorizedAccessException is NOT
+            var sharpAccessDenied = new SharpDX.SharpDXException(new SharpDX.Result(DisplayModeController.HResultAccessDenied));
+            Check(DisplayModeController.IsRecoverableDxgiTransitionException(sharpAccessDenied),
+                "classifies SharpDX E_ACCESSDENIED (0x80070005) as recoverable");
+            Check(!DisplayModeController.IsRecoverableDxgiTransitionException(new UnauthorizedAccessException("disk file denied")),
+                "does not misclassify unrelated file UnauthorizedAccessException as recoverable DXGI transition");
+
+            // 9. ValidateActualDxgiState distinguishes Windowed vs Borderless vs ExclusiveFullscreen and validates dimensions
+            Check(!DisplayModeController.ValidateActualDxgiState(
+                    WindowDisplayMode.Windowed, hasSwapChain: false, actualIsWindowed: true, 1280, 720, out _),
+                "ValidateActualDxgiState rejects missing SwapChain");
+            Check(!DisplayModeController.ValidateActualDxgiState(
+                    WindowDisplayMode.Borderless, hasSwapChain: true, actualIsWindowed: true, 1920, 1080,
+                    expectedWidth: 0, expectedHeight: 0, actualIsFullScreenFlag: false, isBorderlessWindow: false, out _),
+                "ValidateActualDxgiState rejects Borderless when window is still framed/not fullscreen");
+            Check(DisplayModeController.ValidateActualDxgiState(
+                    WindowDisplayMode.Borderless, hasSwapChain: true, actualIsWindowed: true, 1920, 1080,
+                    expectedWidth: 0, expectedHeight: 0, actualIsFullScreenFlag: true, isBorderlessWindow: true, out _),
+                "ValidateActualDxgiState accepts valid Borderless state");
+            Check(!DisplayModeController.ValidateActualDxgiState(
+                    WindowDisplayMode.Windowed, hasSwapChain: true, actualIsWindowed: true, 1280, 720,
+                    expectedWidth: 0, expectedHeight: 0, actualIsFullScreenFlag: true, isBorderlessWindow: true, out _),
+                "ValidateActualDxgiState rejects Windowed when GraphicsDeviceManager is still IsFullScreen=true");
+            Check(!DisplayModeController.ValidateActualDxgiState(
+                    WindowDisplayMode.ExclusiveFullscreen, hasSwapChain: true, actualIsWindowed: false, 1920, 1080,
+                    expectedWidth: 1280, expectedHeight: 720, actualIsFullScreenFlag: true, isBorderlessWindow: true, out _),
+                "ValidateActualDxgiState rejects ExclusiveFullscreen dimension mismatch");
+            Check(DisplayModeController.ValidateActualDxgiState(
+                    WindowDisplayMode.ExclusiveFullscreen, hasSwapChain: true, actualIsWindowed: false, 1280, 720,
+                    expectedWidth: 1280, expectedHeight: 720, actualIsFullScreenFlag: true, isBorderlessWindow: true, out _),
+                "ValidateActualDxgiState accepts matching ExclusiveFullscreen state");
+
+            // 10. Focus-loss/minimization during FadeOut defers in-flight transition cleanly without clobbering newer user intent
+            var deferCtrl = new DisplayModeController();
+            deferCtrl.Request(1280, 720, WindowDisplayMode.ExclusiveFullscreen);
+            Check(deferCtrl.TryBeginNextTransition(true, false, 1280, 720, WindowDisplayMode.Windowed, 10.0, out var stagedExcl),
+                "begins staged ExclusiveFullscreen transition");
+            deferCtrl.DeferInFlightTransition(stagedExcl);
+            Check(!deferCtrl.IsTransitioning && deferCtrl.HasPending,
+                "DeferInFlightTransition releases active lock and re-queues staged request");
+            Check(!deferCtrl.TryBeginNextTransition(windowActive: false, isMinimized: false, 1280, 720, WindowDisplayMode.Windowed, 10.2, out _),
+                "re-queued ExclusiveFullscreen waits while unfocused");
+            Check(deferCtrl.TryBeginNextTransition(windowActive: true, isMinimized: false, 1280, 720, WindowDisplayMode.Windowed, 10.2, out var resumedExcl) &&
+                  resumedExcl.Mode == WindowDisplayMode.ExclusiveFullscreen,
+                "re-queued ExclusiveFullscreen resumes once focus returns");
+
+            // If a newer user request arrives during FadeOut, DeferInFlightTransition AND TryRequestRecovery preserve the newer user request
+            deferCtrl.Request(1360, 768, WindowDisplayMode.Windowed);
+            deferCtrl.DeferInFlightTransition(resumedExcl);
+            Check(deferCtrl.TryBeginNextTransition(true, false, 1280, 720, WindowDisplayMode.Borderless, 10.5, out var newerReq) &&
+                  newerReq.Width == 1360 && newerReq.Mode == WindowDisplayMode.Windowed,
+                "DeferInFlightTransition preserves newer user request instead of overwriting it");
+            deferCtrl.Request(1600, 900, WindowDisplayMode.Borderless);
+            Check(!deferCtrl.TryRequestRecovery(1280, 720, WindowDisplayMode.ExclusiveFullscreen, out _),
+                "TryRequestRecovery does not overwrite a newer pending user request");
+            deferCtrl.EndTransition(10.6, succeeded: false, wasRecovery: false);
+            Check(deferCtrl.TryBeginNextTransition(true, false, 1280, 720, WindowDisplayMode.Windowed, 11.0, out var preservedUser) &&
+                  preservedUser.Width == 1600 && preservedUser.Mode == WindowDisplayMode.Borderless,
+                "preserved newer user request executes cleanly after failed prior transition");
+
+            // 11. DxgiFlipPresentation classification and session configuration sanity
+            Check(DxgiFlipPresentation.ClassifyPresentHResult(DisplayModeController.DxgiStatusOccluded) == DxgiPresentResult.Presented,
+                "DXGI_STATUS_OCCLUDED classified as benign Presented");
+            Check(DxgiFlipPresentation.ClassifyPresentHResult(DisplayModeController.DxgiErrorDeviceRemoved) == DxgiPresentResult.DeviceLost &&
+                  DxgiFlipPresentation.ClassifyPresentHResult(DisplayModeController.DxgiErrorDeviceReset) == DxgiPresentResult.DeviceLost,
+                "DeviceRemoved/DeviceReset classified as DeviceLost");
+            Check(DxgiFlipPresentation.ClassifyPresentHResult(DisplayModeController.DxgiErrorInvalidCall) == DxgiPresentResult.FallbackToMonoGame,
+                "DXGI_ERROR_INVALID_CALL classified as recoverable FallbackToMonoGame");
+            using (var flip = new DxgiFlipPresentation())
+            {
+                flip.ConfigureForSession(PresentationBackend.FlipModel);
+                Check(flip.IsExperimentalExclusiveEnabled && !flip.IsDisabledForSession && !flip.IsDeclinedByHardware,
+                    "ConfigureForSession(FlipModel) enables exclusive flip and clears decline flags");
+                flip.ConfigureForSession(PresentationBackend.LegacyDxgi);
+                Check(flip.IsDisabledForSession && !flip.IsExperimentalExclusiveEnabled,
+                    "ConfigureForSession(LegacyDxgi) disables flip for session");
+            }
         }
 
         private static void TestScoreStorage()

@@ -173,6 +173,17 @@ namespace Nullscent.Core
         DeviceLost
     }
 
+    internal enum DxgiLifecycleState
+    {
+        Uninitialized,
+        MonoGameNative,
+        Detaching,
+        Attaching,
+        FlipWindowed,
+        FlipExclusive,
+        DeviceLost
+    }
+
     /// <summary>
     /// Gestiona la presentación moderna DXGI Flip (SwapEffect.FlipDiscard, BufferCount = 3)
     /// sobre el GraphicsDevice de MonoGame WindowsDX 3.8.4.1.
@@ -246,19 +257,35 @@ namespace Nullscent.Core
         private bool _isExclusiveMode;
         private bool _active;
         private bool _isTransitioningSwapChain;
+        private int _reentrancyDepth;
+        private long _swapChainGeneration;
+        private DxgiLifecycleState _lifecycleState = DxgiLifecycleState.Uninitialized;
         private bool _disabledForSession;
+        private bool _exclusiveFlipDisabledForSession;
+        private bool _declinedByHardware;
         private bool _experimentalExclusiveEnabled;
         private bool _deviceLostDetected;
         private bool _disposed;
         private bool _fallbackNoticeSent;
         private int _appliedMaxFrameLatency = DefaultMaxFrameLatency;
 
+        public bool DiagnosticsEnabled { get; set; }
+        public long SwapChainGeneration => _swapChainGeneration;
+        public DxgiLifecycleState LifecycleState => _lifecycleState;
         public Action<string, NoticeKind>? OnFallbackNotice { get; set; }
+
+        private void LogDiag(string message)
+        {
+            if (DiagnosticsEnabled)
+                Console.WriteLine($"[DisplayDiag][T={Environment.CurrentManagedThreadId}][Gen={_swapChainGeneration}][Depth={_reentrancyDepth}][State={_lifecycleState}] {message}");
+        }
 
         public bool IsActive => _active && !_disabledForSession && !_deviceLostDetected && _swapChain != null && _renderTargetView != null;
         public bool AllowTearing => _allowTearing;
         public bool IsExclusiveMode => _isExclusiveMode;
         public bool IsDisabledForSession => _disabledForSession;
+        public bool IsExclusiveFlipDisabledForSession => _exclusiveFlipDisabledForSession;
+        public bool IsDeclinedByHardware => _declinedByHardware;
         public bool IsExperimentalExclusiveEnabled => _experimentalExclusiveEnabled;
         public bool DeviceLostDetected => _deviceLostDetected;
         public int AppliedMaxFrameLatency => _appliedMaxFrameLatency;
@@ -305,6 +332,8 @@ namespace Nullscent.Core
         public void ConfigureForSession(PresentationBackend effectiveBackend)
         {
             _fallbackNoticeSent = false;
+            _exclusiveFlipDisabledForSession = false;
+            _declinedByHardware = false;
             if (effectiveBackend == PresentationBackend.LegacyDxgi)
             {
                 DisableForSession();
@@ -494,93 +523,137 @@ namespace Nullscent.Core
         /// limpiamente de fullscreen si aplica, lo desvincula, lo libera junto con su RTV,
         /// asigna _swapChain = null en GraphicsDevice y ejecuta Flush().
         /// </summary>
-        public void DetachBeforeReset(GraphicsDevice? graphicsDevice)
+        public void DetachBeforeReset(GraphicsDevice? graphicsDevice, long transitionId = 0, string origin = "DeviceResetting")
         {
-            if (_isTransitioningSwapChain)
-                return;
-
-            bool wasActive = _active;
-            bool wasExclusive = _isExclusiveMode;
-            var ownedSwapChain = _swapChain;
-            var ownedRtv = _renderTargetView;
-            ClearCachedHandles();
-
-            if (!wasActive || graphicsDevice == null || FieldD3dContext == null || FieldSwapChain == null || FieldRenderTargetView == null)
-                return;
-
-            _isTransitioningSwapChain = true;
-            bool prevSwitching = BeginSuppressWinFormsResize();
+            int depth = System.Threading.Interlocked.Increment(ref _reentrancyDepth);
             try
             {
-                if (FieldD3dContext.GetValue(graphicsDevice) is not D3D11.DeviceContext d3dContext)
-                    return;
-
-                lock (d3dContext)
+                if (_isTransitioningSwapChain)
                 {
-                    d3dContext.OutputMerger.SetTargets((D3D11.DepthStencilView?)null, (D3D11.RenderTargetView?)null);
-
-                    if (FieldCurrentRenderTargets?.GetValue(graphicsDevice) is D3D11.RenderTargetView?[] currentTargets)
-                        Array.Clear(currentTargets, 0, currentTargets.Length);
-
-                    // Desvincular referencias en GraphicsDevice ANTES de SetFullscreenState(false, null),
-                    // porque SetFullscreenState envía WM_SIZE síncronamente y puede re-entrar en OnResize/Reset.
-                    if (FieldRenderTargetView.GetValue(graphicsDevice) is D3D11.RenderTargetView currentRtv &&
-                        ReferenceEquals(currentRtv, ownedRtv))
-                    {
-                        FieldRenderTargetView.SetValue(graphicsDevice, null);
-                    }
-                    try { ownedRtv?.Dispose(); } catch { }
-
-                    if (FieldSwapChain.GetValue(graphicsDevice) is SwapChain currentSc &&
-                        ReferenceEquals(currentSc, ownedSwapChain))
-                    {
-                        FieldSwapChain.SetValue(graphicsDevice, null);
-                    }
-
-                    if (ownedSwapChain != null && !ownedSwapChain.IsDisposed)
-                    {
-                        try
-                        {
-                            // Solo salir de fullscreen si el SwapChain está realmente en modo exclusivo
-                            // (evita llamadas SetFullscreenState(false) innecesarias en drivers antiguos).
-                            bool isCurrentlyFs = false;
-                            try
-                            {
-                                ownedSwapChain.GetFullscreenState(out var fsRaw, out var fsOut);
-                                fsOut?.Dispose();
-                                isCurrentlyFs = fsRaw;
-                            }
-                            catch
-                            {
-                                isCurrentlyFs = wasExclusive;
-                            }
-                            if (isCurrentlyFs)
-                                ownedSwapChain.SetFullscreenState(false, null);
-                        }
-                        catch { }
-                        finally
-                        {
-                            try { if (!ownedSwapChain.IsDisposed) ownedSwapChain.Dispose(); } catch { }
-                        }
-                    }
-
-                    // Obligatorio en D3D11 al destruir un SwapChain Flip antes de crear otro sobre el mismo HWND.
-                    // IMPORTANTE: NO llamar ClearState() porque borra el Viewport y estados cacheados por MonoGame
-                    // (provocando pantalla negra al quedar RSSetViewports en 0x0).
-                    d3dContext.Flush();
+                    LogDiag($"DetachBeforeReset skipped (re-entrant, tx={transitionId}, origin={origin})");
+                    return;
                 }
 
-                // Restaurar latencia nativa (1) antes de que MonoGame recree o cambie de modo.
-                ApplyMaxFrameLatency(graphicsDevice, DefaultMaxFrameLatency);
-            }
-            catch (Exception ex)
-            {
-                Console.WriteLine($"[Display] DXGI FlipDiscard DetachBeforeReset warning: {ex.Message}");
+                bool wasActive = _active;
+                bool wasExclusive = _isExclusiveMode;
+                var prevState = _lifecycleState;
+                var ownedSwapChain = _swapChain;
+                var ownedRtv = _renderTargetView;
+                ClearCachedHandles();
+
+                if (!wasActive || graphicsDevice == null || FieldD3dContext == null || FieldSwapChain == null || FieldRenderTargetView == null)
+                {
+                    _lifecycleState = _deviceLostDetected ? DxgiLifecycleState.DeviceLost : DxgiLifecycleState.MonoGameNative;
+                    LogDiag($"DetachBeforeReset no-op (wasActive={wasActive}, tx={transitionId}, origin={origin}, {prevState}->{_lifecycleState})");
+                    return;
+                }
+
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                _isTransitioningSwapChain = true;
+                _lifecycleState = DxgiLifecycleState.Detaching;
+                bool prevSwitching = BeginSuppressWinFormsResize();
+                try
+                {
+                    if (FieldD3dContext.GetValue(graphicsDevice) is not D3D11.DeviceContext d3dContext)
+                    {
+                        _lifecycleState = _deviceLostDetected ? DxgiLifecycleState.DeviceLost : DxgiLifecycleState.MonoGameNative;
+                        return;
+                    }
+
+                    lock (d3dContext)
+                    {
+                        d3dContext.OutputMerger.SetTargets((D3D11.DepthStencilView?)null, (D3D11.RenderTargetView?)null);
+
+                        if (FieldCurrentRenderTargets?.GetValue(graphicsDevice) is D3D11.RenderTargetView?[] currentTargets)
+                            Array.Clear(currentTargets, 0, currentTargets.Length);
+
+                        // Desvincular referencias en GraphicsDevice ANTES de SetFullscreenState(false, null),
+                        // porque SetFullscreenState envía WM_SIZE síncronamente y puede re-entrar en OnResize/Reset.
+                        if (FieldRenderTargetView.GetValue(graphicsDevice) is D3D11.RenderTargetView currentRtv &&
+                            ReferenceEquals(currentRtv, ownedRtv))
+                        {
+                            FieldRenderTargetView.SetValue(graphicsDevice, null);
+                        }
+                        if (ownedRtv != null && !ownedRtv.IsDisposed)
+                        {
+                            try { ownedRtv.Dispose(); }
+                            catch (Exception rtvEx)
+                            {
+                                Console.WriteLine($"[Display] RTV dispose error in DetachBeforeReset (Gen={_swapChainGeneration}, HRESULT=0x{rtvEx.HResult:X8}): {rtvEx.GetType().Name}: {rtvEx.Message}");
+                            }
+                        }
+
+                        if (FieldSwapChain.GetValue(graphicsDevice) is SwapChain currentSc &&
+                            ReferenceEquals(currentSc, ownedSwapChain))
+                        {
+                            FieldSwapChain.SetValue(graphicsDevice, null);
+                        }
+
+                        if (ownedSwapChain != null && !ownedSwapChain.IsDisposed)
+                        {
+                            try
+                            {
+                                // Solo salir de fullscreen si el SwapChain está realmente en modo exclusivo
+                                // (evita llamadas SetFullscreenState(false) innecesarias en drivers antiguos).
+                                bool isCurrentlyFs = false;
+                                try
+                                {
+                                    ownedSwapChain.GetFullscreenState(out var fsRaw, out var fsOut);
+                                    fsOut?.Dispose();
+                                    isCurrentlyFs = fsRaw;
+                                }
+                                catch
+                                {
+                                    isCurrentlyFs = wasExclusive;
+                                }
+                                if (isCurrentlyFs)
+                                    ownedSwapChain.SetFullscreenState(false, null);
+                            }
+                            catch (Exception fsEx)
+                            {
+                                Console.WriteLine($"[Display] SetFullscreenState(false) error in DetachBeforeReset (Gen={_swapChainGeneration}, HRESULT=0x{fsEx.HResult:X8}): {fsEx.GetType().Name}: {fsEx.Message}");
+                            }
+                            finally
+                            {
+                                try { if (!ownedSwapChain.IsDisposed) ownedSwapChain.Dispose(); }
+                                catch (Exception scEx)
+                                {
+                                    Console.WriteLine($"[Display] SwapChain.Dispose error in DetachBeforeReset (Gen={_swapChainGeneration}, HRESULT=0x{scEx.HResult:X8}): {scEx.GetType().Name}: {scEx.Message}\n{scEx.StackTrace}");
+                                    _disabledForSession = true;
+                                }
+                            }
+                        }
+
+                        // Obligatorio en D3D11 al destruir un SwapChain Flip antes de crear otro sobre el mismo HWND.
+                        // IMPORTANTE: NO llamar ClearState() porque borra el Viewport y estados cacheados por MonoGame
+                        // (provocando pantalla negra al quedar RSSetViewports en 0x0).
+                        d3dContext.Flush();
+                    }
+
+                    // Restaurar latencia nativa (1) antes de que MonoGame recree o cambie de modo.
+                    ApplyMaxFrameLatency(graphicsDevice, DefaultMaxFrameLatency);
+                    _lifecycleState = _deviceLostDetected ? DxgiLifecycleState.DeviceLost : DxgiLifecycleState.MonoGameNative;
+                    LogDiag($"DetachBeforeReset completed in {sw.Elapsed.TotalMilliseconds:F2}ms (tx={transitionId}, origin={origin}, {prevState}->{_lifecycleState})");
+                }
+                catch (Exception ex)
+                {
+                    // No ocultar excepciones nativas (p. ej. SEHException): registrar diagnóstico completo y degradar sesión a Sequential.
+                    Console.WriteLine(
+                        $"[Display] CRITICAL DetachBeforeReset native/COM error (tx={transitionId}, origin={origin}, Gen={_swapChainGeneration}, " +
+                        $"HRESULT=0x{ex.HResult:X8}): {ex.GetType().Name}: {ex.Message}\n{ex.StackTrace}");
+                    ClientNotifications.WriteDiagnostic(NoticeKind.Warning, $"Error DXGI en DetachBeforeReset (0x{ex.HResult:X8}); degradando a presentación nativa.", ex);
+                    _disabledForSession = true;
+                    _lifecycleState = DxgiLifecycleState.MonoGameNative;
+                }
+                finally
+                {
+                    EndSuppressWinFormsResize(prevSwitching);
+                    _isTransitioningSwapChain = false;
+                }
             }
             finally
             {
-                EndSuppressWinFormsResize(prevSwitching);
-                _isTransitioningSwapChain = false;
+                System.Threading.Interlocked.Decrement(ref _reentrancyDepth);
             }
         }
 
@@ -618,33 +691,45 @@ namespace Nullscent.Core
         /// usa AllowModeSwitch sin AllowTearing siguiendo la secuencia oficial ResizeTarget -> SetFullscreenState -> ResizeBuffers.
         /// Si no aplica o falla, restaura siempre un SwapChain Sequential válido + MaximumFrameLatency = 1.
         /// </summary>
-        public bool TryAttach(GraphicsDevice? graphicsDevice, bool isHardwareModeSwitch, bool vsync = false)
+        public bool TryAttach(GraphicsDevice? graphicsDevice, bool isHardwareModeSwitch, bool vsync = false, long transitionId = 0, string origin = "Apply")
         {
-            if (_isTransitioningSwapChain)
-                return false;
-            ClearCachedHandles();
-            if (_disposed || _deviceLostDetected || graphicsDevice == null || !OperatingSystem.IsWindows())
-                return false;
-
-            if (_disabledForSession || (isHardwareModeSwitch && !_experimentalExclusiveEnabled))
-            {
-                ApplyMaxFrameLatency(graphicsDevice, DefaultMaxFrameLatency);
-                return false;
-            }
-
-            if (FieldD3dDevice == null || FieldD3dContext == null || FieldSwapChain == null || FieldRenderTargetView == null)
-                return false;
-
-            Output? exclusiveTargetOutput = null;
-            _isTransitioningSwapChain = true;
-            bool prevSwitching = BeginSuppressWinFormsResize();
+            int depth = System.Threading.Interlocked.Increment(ref _reentrancyDepth);
             try
+            {
+                if (_isTransitioningSwapChain)
+                {
+                    LogDiag($"TryAttach skipped (re-entrant, tx={transitionId}, origin={origin}, exclusive={isHardwareModeSwitch})");
+                    return false;
+                }
+                ClearCachedHandles();
+                if (_disposed || _deviceLostDetected || graphicsDevice == null || !OperatingSystem.IsWindows())
+                    return false;
+
+                if (_disabledForSession || (isHardwareModeSwitch && (!_experimentalExclusiveEnabled || _exclusiveFlipDisabledForSession)))
+                {
+                    ApplyMaxFrameLatency(graphicsDevice, DefaultMaxFrameLatency);
+                    _lifecycleState = DxgiLifecycleState.MonoGameNative;
+                    LogDiag($"TryAttach skipped by policy (tx={transitionId}, origin={origin}, disabled={_disabledForSession}, exclDisabled={_exclusiveFlipDisabledForSession})");
+                    return false;
+                }
+
+                if (FieldD3dDevice == null || FieldD3dContext == null || FieldSwapChain == null || FieldRenderTargetView == null)
+                    return false;
+
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                var prevState = _lifecycleState;
+                Output? exclusiveTargetOutput = null;
+                _isTransitioningSwapChain = true;
+                _lifecycleState = DxgiLifecycleState.Attaching;
+                bool prevSwitching = BeginSuppressWinFormsResize();
+                try
             {
                 if (FieldD3dDevice.GetValue(graphicsDevice) is not D3D11.Device d3dDevice ||
                     FieldD3dContext.GetValue(graphicsDevice) is not D3D11.DeviceContext d3dContext ||
                     FieldSwapChain.GetValue(graphicsDevice) is not SwapChain oldSwapChain ||
                     FieldRenderTargetView.GetValue(graphicsDevice) is not D3D11.RenderTargetView oldRtv)
                 {
+                    _lifecycleState = _deviceLostDetected ? DxgiLifecycleState.DeviceLost : DxgiLifecycleState.MonoGameNative;
                     return false;
                 }
 
@@ -652,13 +737,17 @@ namespace Nullscent.Core
                 {
                     _deviceLostDetected = true;
                     _disabledForSession = true;
+                    _lifecycleState = DxgiLifecycleState.DeviceLost;
                     Console.WriteLine($"[Display] CRITICAL: D3D11 device already lost (reason=0x{d3dDevice.DeviceRemovedReason.Code:X8}); skipping FlipDiscard.");
                     return false;
                 }
 
                 var oldDesc = oldSwapChain.Description;
                 if (oldDesc.OutputHandle == IntPtr.Zero || oldDesc.SampleDescription.Count > 1)
+                {
+                    _lifecycleState = DxgiLifecycleState.MonoGameNative;
                     return false;
+                }
 
                 bool currentlyExclusive = false;
                 try
@@ -678,11 +767,13 @@ namespace Nullscent.Core
                 // Si DXGI rechaza SetFullscreenState(true) (p. ej. falta de foco), el rollback atómico
                 // restaura un SwapChain Sequential válido y ValidateActualDxgiState degrada a Borderless.
 
-                // Si ya tenemos el SwapChain FlipDiscard esperado, solo recacheamos referencias y latencia
+                // Si ya tenemos el SwapChain FlipDiscard esperado (incluyendo coincidencia real de modo exclusivo),
+                // solo recacheamos referencias, latencia y estado de ciclo de vida.
                 bool expectedTearFlag = !isHardwareModeSwitch;
                 if (oldDesc.SwapEffect == SwapEffect.FlipDiscard &&
                     oldDesc.BufferCount == FlipBufferCount &&
-                    ((oldDesc.Flags & SwapChainFlags.AllowTearing) != 0) == expectedTearFlag)
+                    ((oldDesc.Flags & SwapChainFlags.AllowTearing) != 0) == expectedTearFlag &&
+                    currentlyExclusive == isHardwareModeSwitch)
                 {
                     int targetLat = ComputeMaxFrameLatency(flipActive: true, vsync);
                     _d3dDevice = d3dDevice;
@@ -693,7 +784,9 @@ namespace Nullscent.Core
                     _allowTearing = expectedTearFlag;
                     _isExclusiveMode = isHardwareModeSwitch;
                     _active = true;
+                    _lifecycleState = _isExclusiveMode ? DxgiLifecycleState.FlipExclusive : DxgiLifecycleState.FlipWindowed;
                     ApplyMaxFrameLatency(graphicsDevice, targetLat);
+                    LogDiag($"TryAttach reused existing FlipDiscard SwapChain (tx={transitionId}, origin={origin}, state={_lifecycleState})");
                     return true;
                 }
 
@@ -701,12 +794,16 @@ namespace Nullscent.Core
                 using var adapter = dxgiDevice.Adapter;
                 using var factory = adapter.GetParent<Factory1>();
 
-                bool tearingSupported = !isHardwareModeSwitch && CheckTearingSupport(factory);
-                if (!ShouldUseFlipModel(isHardwareModeSwitch, OperatingSystem.IsWindows(), tearingSupported, _experimentalExclusiveEnabled))
+                // En hardware/SO antiguo (WDDM < 2.0 / sin DXGI 1.4), FlipDiscard no está soportado.
+                bool flipModelSupported = CheckFlipDiscardSupport(factory);
+                bool tearingSupported = flipModelSupported && !isHardwareModeSwitch && CheckTearingSupport(factory);
+                if (!flipModelSupported || !ShouldUseFlipModel(isHardwareModeSwitch, OperatingSystem.IsWindows(), tearingSupported, _experimentalExclusiveEnabled))
                 {
                     dxgiDevice.MaximumFrameLatency = DefaultMaxFrameLatency;
                     _appliedMaxFrameLatency = DefaultMaxFrameLatency;
-                    Console.WriteLine("[Display] DXGI FlipDiscard policy declined; keeping MonoGame Sequential SwapChain.");
+                    _declinedByHardware = !flipModelSupported || (!isHardwareModeSwitch && !tearingSupported);
+                    _lifecycleState = DxgiLifecycleState.MonoGameNative;
+                    Console.WriteLine($"[Display] DXGI FlipDiscard not supported/declined (dxgi14={flipModelSupported}, tearing={tearingSupported}); keeping MonoGame Sequential SwapChain.");
                     return false;
                 }
 
@@ -729,26 +826,28 @@ namespace Nullscent.Core
                 };
 
                 SwapChain? newSwapChain = null;
-                D3D11.RenderTargetView newRtv;
+                D3D11.RenderTargetView? newRtv = null;
                 lock (d3dContext)
                 {
-                    // Desvincular, salir de fullscreen si aplica, liberar y hacer Flush antes de crear el nuevo SwapChain
-                    // (sin ClearState(), que borraría el Viewport/RasterizerState cacheados por MonoGame).
-                    d3dContext.OutputMerger.SetTargets((D3D11.DepthStencilView?)null, (D3D11.RenderTargetView?)null);
-                    if (FieldCurrentRenderTargets?.GetValue(graphicsDevice) is D3D11.RenderTargetView?[] currentTargets)
-                        Array.Clear(currentTargets, 0, currentTargets.Length);
-                    oldRtv.Dispose();
-                    FieldRenderTargetView.SetValue(graphicsDevice, null);
-                    if (currentlyExclusive)
-                    {
-                        try { oldSwapChain.SetFullscreenState(false, null); } catch { }
-                    }
-                    oldSwapChain.Dispose();
-                    FieldSwapChain.SetValue(graphicsDevice, null);
-                    d3dContext.Flush();
-
                     try
                     {
+                        // Desvincular, salir de fullscreen si aplica, liberar y hacer Flush antes de crear el nuevo SwapChain
+                        // (sin ClearState(), que borraría el Viewport/RasterizerState cacheados por MonoGame).
+                        d3dContext.OutputMerger.SetTargets((D3D11.DepthStencilView?)null, (D3D11.RenderTargetView?)null);
+                        if (FieldCurrentRenderTargets?.GetValue(graphicsDevice) is D3D11.RenderTargetView?[] currentTargets)
+                            Array.Clear(currentTargets, 0, currentTargets.Length);
+                        FieldRenderTargetView.SetValue(graphicsDevice, null);
+                        if (!oldRtv.IsDisposed)
+                            oldRtv.Dispose();
+                        FieldSwapChain.SetValue(graphicsDevice, null);
+                        if (currentlyExclusive)
+                        {
+                            try { oldSwapChain.SetFullscreenState(false, null); } catch { }
+                        }
+                        if (!oldSwapChain.IsDisposed)
+                            oldSwapChain.Dispose();
+                        d3dContext.Flush();
+
                         newSwapChain = new SwapChain(factory, dxgiDevice, newDesc);
                         try { factory.MakeWindowAssociation(oldDesc.OutputHandle, WindowAssociationFlags.IgnoreAll); } catch { }
 
@@ -774,11 +873,16 @@ namespace Nullscent.Core
                     }
                     catch (Exception createEx)
                     {
-                        // Rollback atómico: liberar cualquier SwapChain a medio crear y restaurar Sequential funcional
+                        // Rollback atómico: liberar cualquier recurso parcial y restaurar Sequential funcional
+                        if (newRtv != null)
+                        {
+                            try { if (!newRtv.IsDisposed) newRtv.Dispose(); } catch { }
+                            newRtv = null;
+                        }
                         if (newSwapChain != null)
                         {
                             try { newSwapChain.SetFullscreenState(false, null); } catch { }
-                            newSwapChain.Dispose();
+                            try { if (!newSwapChain.IsDisposed) newSwapChain.Dispose(); } catch { }
                             newSwapChain = null;
                         }
 
@@ -786,6 +890,7 @@ namespace Nullscent.Core
                         {
                             _deviceLostDetected = true;
                             _disabledForSession = true;
+                            _lifecycleState = DxgiLifecycleState.DeviceLost;
                             Console.WriteLine($"[Display] CRITICAL: D3D11 device lost during SwapChain creation (0x{createEx.HResult:X8}): {createEx.Message}");
                             return false;
                         }
@@ -796,11 +901,25 @@ namespace Nullscent.Core
                             $"restoring MonoGame Sequential SwapChain (windowed): {createEx.Message}");
                         // Si DXGI rechazó la transición exclusiva (0x887A0022 / 0x80070005 / etc.),
                         // restaurar siempre Sequential en modo ventana seguro sin volver a forzar SetFullscreenState(true).
-                        RestoreSequentialSwapChain(
+                        if (isHardwareModeSwitch)
+                            _exclusiveFlipDisabledForSession = true;
+
+                        bool restored = RestoreSequentialSwapChain(
                             graphicsDevice, d3dDevice, d3dContext, dxgiDevice, factory, oldDesc,
                             restoreExclusive: false,
                             exclusiveTargetOutput);
-                        _appliedMaxFrameLatency = DefaultMaxFrameLatency;
+                        if (restored)
+                        {
+                            _swapChainGeneration++;
+                            _appliedMaxFrameLatency = DefaultMaxFrameLatency;
+                            _lifecycleState = DxgiLifecycleState.MonoGameNative;
+                        }
+                        else
+                        {
+                            _deviceLostDetected = true;
+                            _disabledForSession = true;
+                            _lifecycleState = DxgiLifecycleState.DeviceLost;
+                        }
                         NotifyFallbackOnce(
                             isHardwareModeSwitch
                                 ? "Flip Model no estuvo disponible en pantalla completa exclusiva; recuperando en modo seguro."
@@ -817,11 +936,14 @@ namespace Nullscent.Core
                 _allowTearing = !isHardwareModeSwitch && tearingSupported;
                 _isExclusiveMode = isHardwareModeSwitch;
                 _active = true;
+                _swapChainGeneration++;
+                _lifecycleState = _isExclusiveMode ? DxgiLifecycleState.FlipExclusive : DxgiLifecycleState.FlipWindowed;
 
                 Console.WriteLine(
-                    $"[Display] DXGI FlipDiscard active: {modeDesc.Width}x{modeDesc.Height}, " +
+                    $"[Display] DXGI FlipDiscard active (Gen={_swapChainGeneration}): {modeDesc.Width}x{modeDesc.Height}, " +
                     $"Exclusive={_isExclusiveMode}, SwapEffect={newDesc.SwapEffect}, BufferCount={newDesc.BufferCount}, " +
                     $"Flags={swapFlags}, AllowTearing={_allowTearing}, VSync={vsync}, MaxFrameLatency={_appliedMaxFrameLatency}");
+                LogDiag($"TryAttach succeeded in {sw.Elapsed.TotalMilliseconds:F2}ms (tx={transitionId}, origin={origin}, {prevState}->{_lifecycleState})");
                 return true;
             }
             catch (Exception ex)
@@ -830,11 +952,13 @@ namespace Nullscent.Core
                 {
                     _deviceLostDetected = true;
                     _disabledForSession = true;
-                    Console.WriteLine($"[Display] CRITICAL: D3D11 device lost during TryAttach (0x{ex.HResult:X8}): {ex.Message}");
+                    _lifecycleState = DxgiLifecycleState.DeviceLost;
+                    Console.WriteLine($"[Display] CRITICAL: D3D11 device lost during TryAttach (0x{ex.HResult:X8}): {ex.Message}\n{ex.StackTrace}");
                 }
                 else
                 {
-                    Console.WriteLine($"[Display] DXGI FlipDiscard unavailable, using MonoGame default presentation: {ex.Message}");
+                    _lifecycleState = DxgiLifecycleState.MonoGameNative;
+                    Console.WriteLine($"[Display] DXGI FlipDiscard unavailable (tx={transitionId}, origin={origin}, HRESULT=0x{ex.HResult:X8}), using MonoGame default presentation: {ex.GetType().Name}: {ex.Message}");
                 }
                 ClearCachedHandles();
                 return false;
@@ -845,9 +969,14 @@ namespace Nullscent.Core
                 EndSuppressWinFormsResize(prevSwitching);
                 _isTransitioningSwapChain = false;
             }
+            }
+            finally
+            {
+                System.Threading.Interlocked.Decrement(ref _reentrancyDepth);
+            }
         }
 
-        private static void RestoreSequentialSwapChain(
+        private static bool RestoreSequentialSwapChain(
             GraphicsDevice graphicsDevice,
             D3D11.Device d3dDevice,
             D3D11.DeviceContext d3dContext,
@@ -857,40 +986,58 @@ namespace Nullscent.Core
             bool restoreExclusive = false,
             Output? targetOutput = null)
         {
-            d3dContext.Flush();
-            var fallbackDesc = new SwapChainDescription
+            SwapChain? fallbackSwapChain = null;
+            D3D11.RenderTargetView? fallbackRtv = null;
+            try
             {
-                BufferCount = 2,
-                ModeDescription = originalDesc.ModeDescription,
-                IsWindowed = true,
-                OutputHandle = originalDesc.OutputHandle,
-                SampleDescription = originalDesc.SampleDescription,
-                SwapEffect = SwapEffect.Sequential,
-                Usage = Usage.RenderTargetOutput,
-                Flags = SwapChainFlags.AllowModeSwitch
-            };
-
-            var fallbackSwapChain = new SwapChain(factory, dxgiDevice, fallbackDesc);
-            dxgiDevice.MaximumFrameLatency = DefaultMaxFrameLatency;
-            try { factory.MakeWindowAssociation(originalDesc.OutputHandle, WindowAssociationFlags.IgnoreAll); } catch { }
-
-            if (restoreExclusive)
-            {
-                // Intentar restaurar el estado exclusivo nativo; si DXGI lo rechaza (p. ej. falta de foco),
-                // conservar el SwapChain Sequential en modo ventana completamente funcional.
-                try
+                d3dContext.Flush();
+                var fallbackDesc = new SwapChainDescription
                 {
-                    fallbackSwapChain.SetFullscreenState(true, targetOutput);
-                }
-                catch (Exception ex)
+                    BufferCount = 2,
+                    ModeDescription = originalDesc.ModeDescription,
+                    IsWindowed = true,
+                    OutputHandle = originalDesc.OutputHandle,
+                    SampleDescription = originalDesc.SampleDescription,
+                    SwapEffect = SwapEffect.Sequential,
+                    Usage = Usage.RenderTargetOutput,
+                    Flags = SwapChainFlags.AllowModeSwitch
+                };
+
+                fallbackSwapChain = new SwapChain(factory, dxgiDevice, fallbackDesc);
+                dxgiDevice.MaximumFrameLatency = DefaultMaxFrameLatency;
+                try { factory.MakeWindowAssociation(originalDesc.OutputHandle, WindowAssociationFlags.IgnoreAll); } catch { }
+
+                if (restoreExclusive)
                 {
-                    Console.WriteLine($"[Display] Sequential fallback stayed windowed (0x{ex.HResult:X8}): {ex.Message}");
+                    try
+                    {
+                        fallbackSwapChain.SetFullscreenState(true, targetOutput);
+                    }
+                    catch (Exception ex)
+                    {
+                        Console.WriteLine($"[Display] Sequential fallback stayed windowed (0x{ex.HResult:X8}): {ex.Message}");
+                    }
                 }
+
+                using var fallbackBuf = fallbackSwapChain.GetBackBuffer<D3D11.Texture2D>(0);
+                fallbackRtv = new D3D11.RenderTargetView(d3dDevice, fallbackBuf);
+                InstallIntoGraphicsDevice(graphicsDevice, d3dContext, fallbackSwapChain, fallbackRtv);
+                return true;
             }
-
-            using var fallbackBuf = fallbackSwapChain.GetBackBuffer<D3D11.Texture2D>(0);
-            var fallbackRtv = new D3D11.RenderTargetView(d3dDevice, fallbackBuf);
-            InstallIntoGraphicsDevice(graphicsDevice, d3dContext, fallbackSwapChain, fallbackRtv);
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[Display] CRITICAL: RestoreSequentialSwapChain failed (HRESULT=0x{ex.HResult:X8}): {ex.GetType().Name}: {ex.Message}");
+                if (fallbackRtv != null)
+                {
+                    try { if (!fallbackRtv.IsDisposed) fallbackRtv.Dispose(); } catch { }
+                }
+                if (fallbackSwapChain != null)
+                {
+                    try { fallbackSwapChain.SetFullscreenState(false, null); } catch { }
+                    try { if (!fallbackSwapChain.IsDisposed) fallbackSwapChain.Dispose(); } catch { }
+                }
+                return false;
+            }
         }
 
         private static void InstallIntoGraphicsDevice(
@@ -899,6 +1046,8 @@ namespace Nullscent.Core
             SwapChain swapChain,
             D3D11.RenderTargetView rtv)
         {
+            var dsv = FieldDepthStencilView?.GetValue(graphicsDevice) as D3D11.DepthStencilView;
+            d3dContext.OutputMerger.SetTargets(dsv, rtv);
             FieldSwapChain!.SetValue(graphicsDevice, swapChain);
             FieldRenderTargetView!.SetValue(graphicsDevice, rtv);
             if (FieldCurrentRenderTargets?.GetValue(graphicsDevice) is D3D11.RenderTargetView?[] currentTargets &&
@@ -906,8 +1055,6 @@ namespace Nullscent.Core
             {
                 currentTargets[0] = rtv;
             }
-            var dsv = FieldDepthStencilView?.GetValue(graphicsDevice) as D3D11.DepthStencilView;
-            d3dContext.OutputMerger.SetTargets(dsv, rtv);
         }
 
         /// <summary>
@@ -961,6 +1108,7 @@ namespace Nullscent.Core
                     try { if (_d3dDevice != null) removedReason = _d3dDevice.DeviceRemovedReason.Code; } catch { }
                     _deviceLostDetected = true;
                     _disabledForSession = true;
+                    _lifecycleState = DxgiLifecycleState.DeviceLost;
                     Console.WriteLine(
                         $"[Display] CRITICAL: D3D11 device lost during Present " +
                         $"(HRESULT=0x{ex.HResult:X8}, DeviceRemovedReason=0x{removedReason:X8}): {ex.Message}");
@@ -969,9 +1117,90 @@ namespace Nullscent.Core
                     return DxgiPresentResult.DeviceLost;
                 }
 
-                Console.WriteLine($"[Display] DXGI FlipDiscard recoverable Present error (0x{ex.HResult:X8}); falling back to MonoGame: {ex.Message}");
-                ClearCachedHandles();
+                Console.WriteLine($"[Display] DXGI FlipDiscard recoverable Present error (0x{ex.HResult:X8}); replacing SwapChain with Sequential before MonoGame fallback: {ex.Message}");
+                if (!FallbackToSequentialAfterPresentError(graphicsDevice))
+                {
+                    _deviceLostDetected = true;
+                    _disabledForSession = true;
+                    _lifecycleState = DxgiLifecycleState.DeviceLost;
+                    return DxgiPresentResult.DeviceLost;
+                }
                 return DxgiPresentResult.FallbackToMonoGame;
+            }
+        }
+
+        /// <summary>
+        /// Reemplaza atómicamente un SwapChain FlipDiscard que falló en Present() por uno Sequential limpio
+        /// antes de devolver el control a MonoGame, evitando que FlipDiscard quede huérfano sin RebindBackBuffer/DetachBeforeReset.
+        /// </summary>
+        private bool FallbackToSequentialAfterPresentError(GraphicsDevice graphicsDevice)
+        {
+            var ownedSwapChain = _swapChain;
+            var ownedRtv = _renderTargetView;
+            var d3dDevice = _d3dDevice;
+            var d3dContext = _context;
+            bool wasExclusive = _isExclusiveMode;
+            ClearCachedHandles();
+            _disabledForSession = true;
+
+            if (d3dDevice == null || d3dContext == null || ownedSwapChain == null || ownedSwapChain.IsDisposed ||
+                FieldSwapChain == null || FieldRenderTargetView == null)
+            {
+                _lifecycleState = DxgiLifecycleState.MonoGameNative;
+                return TryReadActualSwapChainState(graphicsDevice, out var existing) && existing.HasSwapChain;
+            }
+
+            bool prevSwitching = BeginSuppressWinFormsResize();
+            _isTransitioningSwapChain = true;
+            try
+            {
+                var oldDesc = ownedSwapChain.Description;
+                using var dxgiDevice = d3dDevice.QueryInterface<SharpDX.DXGI.Device1>();
+                using var adapter = dxgiDevice.Adapter;
+                using var factory = adapter.GetParent<Factory1>();
+
+                lock (d3dContext)
+                {
+                    d3dContext.OutputMerger.SetTargets((D3D11.DepthStencilView?)null, (D3D11.RenderTargetView?)null);
+                    if (FieldCurrentRenderTargets?.GetValue(graphicsDevice) is D3D11.RenderTargetView?[] currentTargets)
+                        Array.Clear(currentTargets, 0, currentTargets.Length);
+                    FieldRenderTargetView.SetValue(graphicsDevice, null);
+                    if (ownedRtv != null && !ownedRtv.IsDisposed)
+                    {
+                        try { ownedRtv.Dispose(); } catch { }
+                    }
+                    FieldSwapChain.SetValue(graphicsDevice, null);
+                    if (wasExclusive)
+                    {
+                        try { ownedSwapChain.SetFullscreenState(false, null); } catch { }
+                    }
+                    if (!ownedSwapChain.IsDisposed)
+                    {
+                        try { ownedSwapChain.Dispose(); } catch { }
+                    }
+
+                    bool restored = RestoreSequentialSwapChain(
+                        graphicsDevice, d3dDevice, d3dContext, dxgiDevice, factory, oldDesc,
+                        restoreExclusive: false);
+                    if (!restored)
+                        return false;
+                }
+
+                _swapChainGeneration++;
+                _appliedMaxFrameLatency = DefaultMaxFrameLatency;
+                _lifecycleState = DxgiLifecycleState.MonoGameNative;
+                NotifyFallbackOnce("Error de presentación DXGI; se degradó a presentación nativa de MonoGame.");
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[Display] CRITICAL: FallbackToSequentialAfterPresentError failed (0x{ex.HResult:X8}): {ex.Message}");
+                return false;
+            }
+            finally
+            {
+                EndSuppressWinFormsResize(prevSwitching);
+                _isTransitioningSwapChain = false;
             }
         }
 
@@ -985,6 +1214,21 @@ namespace Nullscent.Core
             _depthStencilView = null;
             _context = null;
             _d3dDevice = null;
+        }
+
+        private static bool CheckFlipDiscardSupport(Factory1 factory)
+        {
+            // DXGI_SWAP_EFFECT_FLIP_DISCARD requiere DXGI 1.4 (IDXGIFactory4, Windows 10+ / WDDM 2.0+).
+            // En hardware/controladores antiguos sin DXGI 1.4, devolvemos false para usar Sequential nativo sin errores.
+            try
+            {
+                using var factory4 = factory.QueryInterfaceOrNull<Factory4>();
+                return factory4 != null;
+            }
+            catch
+            {
+                return false;
+            }
         }
 
         private static bool CheckTearingSupport(Factory1 factory)

@@ -95,6 +95,11 @@ namespace Nullscent
         private bool _firstFramePresented;
         private bool _resetInProgress;
         private bool _pendingFlipAttach;
+        private bool _pendingSpontaneousFlipAttach;
+        private double _spontaneousAttachCooldown;
+        private long _displayTransitionSeq;
+        private long _activeTransitionId;
+        private bool _dxgiDiagEnabled;
         private bool _needsFullscreenFlagRecovery;
         private DisplayFadePhase _displayFadePhase;
         private double _displayFadeProgress;
@@ -106,6 +111,24 @@ namespace Nullscent
         public bool HasPresentationBackendCliOverride => _presentationResolution.HasCliOverride;
         public bool PresentationBackendRestartRequired =>
             !_presentationResolution.HasCliOverride && _settings.PresentationBackend != _presentationResolution.EffectiveBackend;
+        public string ActivePresentationBackendLabel
+        {
+            get
+            {
+                if (_dxgiFlip.DeviceLostDetected)
+                    return "Dispositivo perdido";
+                if (_dxgiFlip.IsDeclinedByHardware && _presentationResolution.EffectiveBackend != PresentationBackend.LegacyDxgi)
+                    return "Legacy DXGI (HW sin soporte Flip)";
+                if (_dxgiFlip.IsDisabledForSession && _presentationResolution.EffectiveBackend != PresentationBackend.LegacyDxgi)
+                    return "Degradado a Legacy DXGI";
+                if (_dxgiFlip.IsExclusiveFlipDisabledForSession && _presentationResolution.EffectiveBackend == PresentationBackend.FlipModel)
+                    return "Flip Model (Excl. → Sequential)";
+                return PresentationBackendPolicy.FormatLabel(_presentationResolution.EffectiveBackend);
+            }
+        }
+        public bool IsDisplayTransitionBusy =>
+            _applyingDisplayMode || _displayController.IsTransitioning || _displayController.HasPending ||
+            _displayFadePhase != DisplayFadePhase.None || _pendingSpontaneousFlipAttach;
 
         // Último estado de pantalla válido aplicado con éxito
         private int _lastValidWidth;
@@ -429,6 +452,12 @@ namespace Nullscent
                 legacyDxgi,
                 experimentalExclusiveFlip,
                 previousBootCrashed);
+            _dxgiDiagEnabled = Array.Exists(Environment.GetCommandLineArgs(),
+                a => a.Equals("--dxgi-diag", StringComparison.OrdinalIgnoreCase));
+            _dxgiFlip.DiagnosticsEnabled = _dxgiDiagEnabled;
+            if (_dxgiDiagEnabled)
+                Console.WriteLine("[DisplayDiag] Verbose DXGI transition diagnostics enabled (--dxgi-diag).");
+
             _dxgiFlip.ConfigureForSession(_presentationResolution.EffectiveBackend);
             _dxgiFlip.OnFallbackNotice = (message, kind) => Notify(message, kind);
             Console.WriteLine(
@@ -891,7 +920,33 @@ namespace Nullscent
             if (_graphics.SynchronizeWithVerticalRetrace != vsync)
             {
                 _graphics.SynchronizeWithVerticalRetrace = vsync;
-                ApplyGraphicsChanges();
+                try
+                {
+                    ApplyGraphicsChanges();
+                    if (_lastValidDisplayMode == WindowDisplayMode.ExclusiveFullscreen &&
+                        (!DxgiFlipPresentation.TryReadActualSwapChainState(GraphicsDevice, out var actual) ||
+                         !DisplayModeController.ValidateActualDxgiState(
+                             _lastValidDisplayMode,
+                             actual.HasSwapChain,
+                             actual.IsWindowed,
+                             actual.Width,
+                             actual.Height,
+                             _lastValidWidth,
+                             _lastValidHeight,
+                             _graphics.IsFullScreen,
+                             IsFormBorderless(),
+                             out _)))
+                    {
+                        _needsFullscreenFlagRecovery = true;
+                        _displayController.TryRequestRecovery(_lastValidWidth, _lastValidHeight, _lastValidDisplayMode, out _);
+                    }
+                }
+                catch (Exception ex) when (DisplayModeController.IsRecoverableDxgiTransitionException(ex))
+                {
+                    _needsFullscreenFlagRecovery = true;
+                    Console.WriteLine($"[Game1] VSync toggle triggered recoverable DXGI error (0x{ex.HResult:X8}): {ex.Message}");
+                    _displayController.TryRequestRecovery(_lastValidWidth, _lastValidHeight, _lastValidDisplayMode, out _);
+                }
             }
             _dxgiFlip.UpdateVSync(GraphicsDevice, vsync);
             _settings.FrameLimiter = mode;
@@ -942,12 +997,7 @@ namespace Nullscent
                 // Dibujar telemetría de rendimiento (FPS/frametime compacto + panel F11)
                 if (_settings.ShowFPS && _fontRenderer != null && _spriteBatch != null && _performanceOverlay != null)
                 {
-                    if (!_firstFramePresented)
-            {
-                _firstFramePresented = true;
-                PresentationBackendPolicy.MarkFirstFramePresented(NullscentPaths.Current.CacheDirectory);
-            }
-            double targetFps = _frameLimit > 0 ? _frameLimit : Math.Max(60, _monitorRefreshRate);
+                    double targetFps = _frameLimit > 0 ? _frameLimit : Math.Max(60, _monitorRefreshRate);
                     bool allowHover = _stateManager?.CurrentScreen is not ManiaGameplayScreen gameplayScreen
                         || gameplayScreen.ShowsMenuCursor || SettingsOwnInput;
                     _performanceOverlay.Draw(_spriteBatch, _fontRenderer, _performanceMonitor, targetFps,
@@ -1008,7 +1058,18 @@ namespace Nullscent
         protected override void EndDraw()
         {
             long presentStartTicks = Stopwatch.GetTimestamp();
+            if (_dxgiFlip.DeviceLostDetected)
+            {
+                if (!_deviceLostNotified)
+                {
+                    _deviceLostNotified = true;
+                    Notify("Se perdió el dispositivo gráfico Direct3D. Reinicia Nullscent si la imagen no responde.", NoticeKind.Error);
+                }
+                return;
+            }
+
             var presentResult = _dxgiFlip.TryPresent(GraphicsDevice, _graphics.SynchronizeWithVerticalRetrace, out int presentHr);
+            bool presentedSuccessfully = false;
             if (presentResult == DxgiPresentResult.DeviceLost)
             {
                 if (!_deviceLostNotified)
@@ -1016,13 +1077,19 @@ namespace Nullscent
                     _deviceLostNotified = true;
                     Notify($"Se perdió el dispositivo gráfico Direct3D (0x{presentHr:X8}). Reinicia Nullscent si la imagen no responde.", NoticeKind.Error);
                 }
-                base.EndDraw();
+                return;
             }
             else if (presentResult == DxgiPresentResult.FallbackToMonoGame)
             {
                 base.EndDraw();
+                presentedSuccessfully = !_dxgiFlip.DeviceLostDetected;
             }
-            if (!_firstFramePresented)
+            else
+            {
+                presentedSuccessfully = true;
+            }
+
+            if (presentedSuccessfully && !_firstFramePresented)
             {
                 _firstFramePresented = true;
                 PresentationBackendPolicy.MarkFirstFramePresented(NullscentPaths.Current.CacheDirectory);
@@ -1212,6 +1279,97 @@ namespace Nullscent
             return bounds.Width <= 0 || bounds.Height <= 0;
         }
 
+        private bool IsFormBorderless()
+        {
+            if (System.Windows.Forms.Control.FromHandle(Window.Handle) is System.Windows.Forms.Form form)
+                return form.FormBorderStyle == System.Windows.Forms.FormBorderStyle.None;
+            return _graphics.IsFullScreen && !_graphics.HardwareModeSwitch;
+        }
+
+        private WindowDisplayMode? _cachedResMode;
+        private System.Drawing.Rectangle _cachedResMonitorBounds;
+        private System.Collections.Generic.List<(int Width, int Height, string Label)>? _cachedResList;
+
+        internal System.Collections.Generic.IReadOnlyList<(int Width, int Height, string Label)> GetAvailableResolutions(WindowDisplayMode mode)
+        {
+            var screen = System.Windows.Forms.Control.FromHandle(Window.Handle) is System.Windows.Forms.Form form
+                ? System.Windows.Forms.Screen.FromHandle(form.Handle)
+                : System.Windows.Forms.Screen.PrimaryScreen;
+            var bounds = screen?.Bounds ?? new System.Drawing.Rectangle(0, 0,
+                GraphicsAdapter.DefaultAdapter.CurrentDisplayMode.Width,
+                GraphicsAdapter.DefaultAdapter.CurrentDisplayMode.Height);
+
+            if (_cachedResList != null && _cachedResMode == mode && _cachedResMonitorBounds == bounds)
+                return _cachedResList;
+
+            int monitorW = Math.Max(800, bounds.Width);
+            int monitorH = Math.Max(600, bounds.Height);
+            var result = new System.Collections.Generic.List<(int Width, int Height, string Label)>();
+
+            if (mode == WindowDisplayMode.Borderless)
+            {
+                result.Add((monitorW, monitorH, $"{monitorW}x{monitorH} (Nativa)"));
+            }
+            else if (mode == WindowDisplayMode.ExclusiveFullscreen)
+            {
+                // Modos realmente soportados por la salida gráfica activa (incluyendo DSR/VSR si el adaptador los expone).
+                var seen = new System.Collections.Generic.HashSet<(int, int)>();
+                var supported = new System.Collections.Generic.List<(int W, int H)>();
+                foreach (var pair in GetSupportedAdapterResolutions())
+                {
+                    if (pair.Width >= 800 && pair.Height >= 600 && seen.Add(pair))
+                        supported.Add(pair);
+                }
+                supported.Sort((a, b) =>
+                {
+                    int cmp = (b.W * b.H).CompareTo(a.W * a.H);
+                    return cmp != 0 ? cmp : b.W.CompareTo(a.W);
+                });
+                foreach (var (w, h) in supported)
+                {
+                    string tag = (w == monitorW && h == monitorH) ? "Nativa" : FormatAspectTag(w, h);
+                    result.Add((w, h, $"{w}x{h} ({tag})"));
+                }
+                if (result.Count == 0)
+                    result.Add((monitorW, monitorH, $"{monitorW}x{monitorH} (Nativa)"));
+            }
+            else
+            {
+                // Modo Windowed: resoluciones estándar que caben en el monitor actual (multimonitor/DPI safe).
+                var windowedPresets = new (int W, int H)[]
+                {
+                    (1920, 1080), (1600, 900), (1366, 768), (1360, 768), (1280, 720),
+                    (1440, 1080), (1280, 960), (1024, 768), (800, 600)
+                };
+                bool hasNative = false;
+                foreach (var (w, h) in windowedPresets)
+                {
+                    if (w <= monitorW && h <= monitorH)
+                    {
+                        if (w == monitorW && h == monitorH) hasNative = true;
+                        result.Add((w, h, $"{w}x{h} ({FormatAspectTag(w, h)})"));
+                    }
+                }
+                if (!hasNative)
+                    result.Insert(0, (monitorW, monitorH, $"{monitorW}x{monitorH} (Nativa)"));
+            }
+
+            _cachedResMode = mode;
+            _cachedResMonitorBounds = bounds;
+            _cachedResList = result;
+            return result;
+        }
+
+        private static string FormatAspectTag(int w, int h)
+        {
+            double ratio = (double)w / Math.Max(1, h);
+            if (Math.Abs(ratio - (16.0 / 9.0)) < 0.05) return "16:9";
+            if (Math.Abs(ratio - (16.0 / 10.0)) < 0.05) return "16:10";
+            if (Math.Abs(ratio - (4.0 / 3.0)) < 0.05) return "4:3";
+            if (Math.Abs(ratio - (21.0 / 9.0)) < 0.08) return "21:9";
+            return "Personalizada";
+        }
+
         private static System.Collections.Generic.List<(int Width, int Height)> GetSupportedAdapterResolutions()
         {
             var list = new System.Collections.Generic.List<(int Width, int Height)>();
@@ -1298,6 +1456,19 @@ namespace Nullscent
 
                 var staged = _stagedDisplayRequest.Value;
                 _stagedDisplayRequest = null;
+
+                // Revalidar foco y minimización justo antes de ejecutar la transición DXGI:
+                // durante los 110 ms de FadeOut el usuario pudo hacer Alt+Tab o minimizar.
+                if (IsWindowMinimized() || (staged.Mode == WindowDisplayMode.ExclusiveFullscreen && !IsActive))
+                {
+                    if (_dxgiDiagEnabled)
+                        Console.WriteLine($"[DisplayDiag] Deferred staged transition after FadeOut (mode={staged.Mode}, active={IsActive}, minimized={IsWindowMinimized()})");
+                    _displayController.DeferInFlightTransition(staged);
+                    _displayFadePhase = DisplayFadePhase.FadeIn;
+                    _displayFadeProgress = 0.0;
+                    return;
+                }
+
                 bool succeeded = false;
                 try
                 {
@@ -1311,6 +1482,28 @@ namespace Nullscent
                     _displayFadeProgress = 0.0;
                 }
                 return;
+            }
+
+            if (_displayFadePhase == DisplayFadePhase.None && _pendingSpontaneousFlipAttach && !_applyingDisplayMode)
+            {
+                if (IsWindowMinimized())
+                {
+                    // No consumir el cooldown mientras está minimizada; esperar a que se restaure.
+                    _spontaneousAttachCooldown = 0.06;
+                }
+                else
+                {
+                    _spontaneousAttachCooldown -= dt;
+                    if (_spontaneousAttachCooldown <= 0.0)
+                    {
+                        _pendingSpontaneousFlipAttach = false;
+                        if (DxgiFlipPresentation.TryReadActualSwapChainState(GraphicsDevice, out var actual) &&
+                            actual.HasSwapChain)
+                        {
+                            _dxgiFlip.TryAttach(GraphicsDevice, !actual.IsWindowed, _graphics.SynchronizeWithVerticalRetrace, _activeTransitionId, "SpontaneousResize");
+                        }
+                    }
+                }
             }
 
             double nowSeconds = Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
@@ -1375,6 +1568,10 @@ namespace Nullscent
             int width = request.Width;
             int height = request.Height;
             WindowDisplayMode mode = request.Mode;
+
+            _activeTransitionId = ++_displayTransitionSeq;
+            if (_dxgiDiagEnabled)
+                Console.WriteLine($"[DisplayDiag] Begin tx={_activeTransitionId} requested={width}x{height} mode={mode} recovery={request.IsRecovery} prev={_lastValidWidth}x{_lastValidHeight}/{_lastValidDisplayMode} thread={Environment.CurrentManagedThreadId}");
 
             // Validate hardware fullscreen resolutions before calling DXGI SetFullscreenState.
             // If the current resolution came from a taskbar/chrome-clamped window (e.g. 1360x705),
@@ -1445,26 +1642,40 @@ namespace Nullscent
                 _needsFullscreenFlagRecovery = false;
                 Window.AllowUserResizing = mode == WindowDisplayMode.Windowed;
 
-                // Validar estado real del SwapChain DXGI antes de actualizar _lastValid* o persistir settings.json
-                if (DxgiFlipPresentation.TryReadActualSwapChainState(GraphicsDevice, out var actualState))
+                // Validar estado real del SwapChain DXGI antes de actualizar _lastValid* o persistir settings.json.
+                // Si la consulta del SwapChain falla, nunca dar la transición por válida ni persistir ajustes.
+                if (!DxgiFlipPresentation.TryReadActualSwapChainState(GraphicsDevice, out var actualState))
                 {
-                    if (!DisplayModeController.ValidateActualDxgiState(
-                            mode,
-                            actualState.HasSwapChain,
-                            actualState.IsWindowed,
-                            actualState.Width,
-                            actualState.Height,
-                            out string? mismatchReason))
+                    Console.WriteLine($"[Game1] DXGI state query failed after transition ({mode}, requested {width}x{height}); refusing to persist unverified display state.");
+                    _needsFullscreenFlagRecovery = true;
+                    if (_displayController.TryRequestRecovery(width, height, mode, out var fallbackMode))
                     {
-                        Console.WriteLine($"[Game1] DXGI state validation mismatch after transition ({mode}): {mismatchReason}");
-                        _needsFullscreenFlagRecovery = true;
-                        if (_displayController.TryRequestRecovery(width, height, mode, out var fallbackMode))
-                        {
-                            string label = fallbackMode == WindowDisplayMode.Borderless ? "Borderless" : "Ventana";
-                            Notify($"DirectX no confirmó el modo {mode}; recuperando en modo {label}.", NoticeKind.Warning);
-                        }
-                        return false;
+                        string label = fallbackMode == WindowDisplayMode.Borderless ? "Borderless" : "Ventana";
+                        Notify($"No se pudo verificar el estado DXGI para {mode}; recuperando en modo {label}.", NoticeKind.Warning);
                     }
+                    return false;
+                }
+
+                if (!DisplayModeController.ValidateActualDxgiState(
+                        mode,
+                        actualState.HasSwapChain,
+                        actualState.IsWindowed,
+                        actualState.Width,
+                        actualState.Height,
+                        expectedWidth: mode == WindowDisplayMode.ExclusiveFullscreen ? width : 0,
+                        expectedHeight: mode == WindowDisplayMode.ExclusiveFullscreen ? height : 0,
+                        actualIsFullScreenFlag: _graphics.IsFullScreen,
+                        isBorderlessWindow: IsFormBorderless(),
+                        out string? mismatchReason))
+                {
+                    Console.WriteLine($"[Game1] DXGI state validation mismatch after transition ({mode}): {mismatchReason}");
+                    _needsFullscreenFlagRecovery = true;
+                    if (_displayController.TryRequestRecovery(width, height, mode, out var fallbackMode))
+                    {
+                        string label = fallbackMode == WindowDisplayMode.Borderless ? "Borderless" : "Ventana";
+                        Notify($"DirectX no confirmó el modo {mode}; recuperando en modo {label}.", NoticeKind.Warning);
+                    }
+                    return false;
                 }
 
                 _lastValidWidth = width;
@@ -1533,7 +1744,8 @@ namespace Nullscent
         private void OnGraphicsDeviceResetting(object? sender, EventArgs e)
         {
             _resetInProgress = true;
-            _dxgiFlip.DetachBeforeReset(GraphicsDevice);
+            string origin = _applyingDisplayMode ? "ApplyChanges" : "WinFormsOnResize";
+            _dxgiFlip.DetachBeforeReset(GraphicsDevice, _activeTransitionId, origin);
         }
 
         private void OnGraphicsDeviceReset(object? sender, EventArgs e)
@@ -1542,19 +1754,18 @@ namespace Nullscent
             if (_applyingDisplayMode)
             {
                 // Diferir TryAttach hasta el final de ApplyGraphicsChanges() para evitar adjuntar
-                // un SwapChain FlipDiscard intermedio durante los OnResize/Reset internos de MonoGame
-                // (p. ej. 1280x720 -> 1360x768 en 11 ms, que provoca E_ACCESSDENIED 0x80070005 en DXGI).
+                // un SwapChain FlipDiscard intermedio durante los OnResize/Reset internos de MonoGame.
                 _pendingFlipAttach = true;
                 return;
             }
 
-            // En resets espontáneos (OnResize / Alt+Tab / Win+D), consultar el estado real del SwapChain DXGI
-            // en lugar de confiar ciegamente en _graphics.HardwareModeSwitch (que puede quedar desincronizado
-            // tras un fallo 0x887A0022 y provocar reintentos exclusivos en cascada).
-            bool actualExclusive = DxgiFlipPresentation.TryReadActualSwapChainState(GraphicsDevice, out var actual) && actual.HasSwapChain
-                ? !actual.IsWindowed
-                : _graphics.HardwareModeSwitch;
-            _dxgiFlip.TryAttach(GraphicsDevice, actualExclusive, _graphics.SynchronizeWithVerticalRetrace);
+            // En resets espontáneos dentro de WinForms OnResize/WndProc (p. ej. ráfaga WM_SIZE, Alt+Tab, Win+D),
+            // NO destruir ni recrear el SwapChain síncronamente dentro de WndProc (causa SEHException en drivers/HW antiguo).
+            // Diferir al siguiente Update() con un breve debounce (60 ms) para coalescer toda la ráfaga en un solo TryAttach.
+            if (_dxgiDiagEnabled)
+                Console.WriteLine($"[DisplayDiag] Spontaneous DeviceReset from WinForms OnResize (client={Window.ClientBounds.Width}x{Window.ClientBounds.Height}); deferring attach.");
+            _pendingSpontaneousFlipAttach = true;
+            _spontaneousAttachCooldown = 0.06;
         }
 
         private void ApplyGraphicsChanges(bool attachFlip = true)
@@ -1580,7 +1791,7 @@ namespace Nullscent
                 {
                     _pendingFlipAttach = false;
                     if (attachFlip)
-                        _dxgiFlip.TryAttach(GraphicsDevice, _graphics.HardwareModeSwitch, _graphics.SynchronizeWithVerticalRetrace);
+                        _dxgiFlip.TryAttach(GraphicsDevice, _graphics.HardwareModeSwitch, _graphics.SynchronizeWithVerticalRetrace, _activeTransitionId, "ApplyChanges");
                 }
             }
         }

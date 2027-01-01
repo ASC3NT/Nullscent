@@ -57,6 +57,10 @@ namespace Nullscent.Gameplay
         internal ManiaReplay? ExternalReplay { get; set; }
         private KeyOverlayTracker? _keyOverlayTracker;
         private ManiaKeyOverlayRenderer? _keyOverlayRenderer;
+        private HudWidgetHost? _hudWidgetHost;
+        internal PracticeSessionCounters? SessionCounters { get; set; }
+        private LiveGameplayStatsTracker? _liveStatsTracker;
+        private double? _personalBestAccuracy;
         private bool _wasWindowActive = true;
 
         // Recurso optimizado para primitivas 2D
@@ -545,14 +549,25 @@ namespace Nullscent.Gameplay
             _previousSkipLeftDown = leftDown;
 
             if (!_game.IsActive && _wasWindowActive)
+            {
                 _keyOverlayTracker?.OnPauseOrFocusLost(_currentTime);
+                SessionCounters?.OnPauseEntered(PracticePauseReason.FocusLost);
+            }
+            else if (_game.IsActive && !_wasWindowActive && !_isPaused && !_settingsSuspended)
+            {
+                SessionCounters?.OnPauseExited();
+            }
             _wasWindowActive = _game.IsActive;
+
+            SessionCounters?.RecordFrameTime(gameTime.ElapsedGameTime.TotalMilliseconds, IsActiveGameplay);
 
             // Age the HUD in real milliseconds while leaving offsets in beatmap
             // time, the same domain as the hit windows.
             _hitErrorBar?.Update(_currentTime / playbackRate);
             if (_keyOverlayTracker != null && KeyOverlayTracker.ShouldRender(_settings.KeyOverlayVisibility, _keyOverlayTracker.InputSource))
                 _keyOverlayTracker.Update(_currentTime);
+            if (_liveStatsTracker != null && _settings.ShowLiveStatsHud)
+                _liveStatsTracker.UpdateBeatmapNps(_currentTime, playbackRate);
 
             if (_replayPlayer != null)
             {
@@ -829,6 +844,13 @@ namespace Nullscent.Gameplay
                     _game.WindowWidth, _game.WindowHeight, _playfield.StageBounds, _audioEngine.RateMultiplier);
             }
 
+            // Draw modular HUD widgets (MapProgress, PracticeCounters, LiveStats) sharing a single zero-alloc snapshot
+            if (_loadingScreen?.IsActive != true && _hudWidgetHost != null && _fontRenderer != null)
+            {
+                var hudSnapshot = BuildHudSnapshot();
+                _hudWidgetHost.Draw(_spriteBatch, _fontRenderer, in hudSnapshot, _settings);
+            }
+
             // Draw loading screen overlay on top of everything if active
             if (_loadingScreen != null && _loadingScreen.IsActive)
             {
@@ -1007,6 +1029,7 @@ namespace Nullscent.Gameplay
         {
             _isPaused = true;
             _keyOverlayTracker?.OnPauseOrFocusLost(_currentTime);
+            SessionCounters?.OnPauseEntered(PracticePauseReason.Voluntary);
             _gameplayClock?.Pause();
             _pauseOverlay?.Show();
         }
@@ -1014,6 +1037,7 @@ namespace Nullscent.Gameplay
         private void Resume()
         {
             _isPaused = false;
+            SessionCounters?.OnPauseExited();
             _gameplayClock?.Resume();
             _previousKeyboardState = Keyboard.GetState();
             _previousLaneKeyboard = _previousKeyboardState;
@@ -1023,6 +1047,7 @@ namespace Nullscent.Gameplay
         private Task<PreparedManiaMap>? _retry;
         private void Retry()
         {
+            SessionCounters?.EndAttempt(PracticeSection != null ? PracticeAttemptOutcome.AutoRestart : PracticeAttemptOutcome.ManualRestart);
             _retry ??= Task.Run(() => _prepared.Retry(_activeMods));
         }
 
@@ -1036,7 +1061,8 @@ namespace Nullscent.Gameplay
                     _inputManager, _hitSoundPlayer, _settings, retry.GetAwaiter().GetResult(), _activeMods)
                 {
                     PracticeSection = PracticeSection?.Clone(),
-                    ExternalReplay = ExternalReplay
+                    ExternalReplay = ExternalReplay,
+                    SessionCounters = SessionCounters
                 };
                 _stateManager.ChangeState(GameState.Gameplay, next);
             }
@@ -1050,6 +1076,7 @@ namespace Nullscent.Gameplay
 
         private void QuitToSongSelect()
         {
+            SessionCounters?.EndAttempt(PracticeAttemptOutcome.Abandoned);
             var songSelect = new SongSelectScreen(
                 _game, _graphicsDevice, _spriteBatch, _stateManager, _audioEngine, _inputManager,
                 _hitSoundPlayer, _settings
@@ -1080,6 +1107,83 @@ namespace Nullscent.Gameplay
 
             _keyOverlayTracker = new KeyOverlayTracker(keyCount, labels, source);
             _keyOverlayRenderer = new ManiaKeyOverlayRenderer(_graphicsDevice, _spriteBatch, _fontRenderer!);
+
+            SessionCounters ??= new PracticeSessionCounters();
+            if (source == KeyOverlayInputSource.Player)
+                SessionCounters.BeginAttempt();
+
+            _liveStatsTracker = new LiveGameplayStatsTracker(_noteStartTimes);
+            if (source == KeyOverlayInputSource.Player && PracticeSection?.IsActive != true && _originalBeatmap != null)
+            {
+                try
+                {
+                    bool scoreV1 = _settings.GameplayRuleset == ManiaGameplayRuleset.Stable;
+                    var bestScores = Core.LocalScoreManager.GetScores(_originalBeatmap.FilePath, string.Empty, scoreV1);
+                    if (bestScores.Count > 0)
+                        _personalBestAccuracy = bestScores.Max(s => s.Accuracy);
+                }
+                catch { _personalBestAccuracy = null; }
+            }
+
+            _hudWidgetHost = new HudWidgetHost(_graphicsDevice);
+            _hudWidgetHost.Register(new MapProgressWidget());
+            _hudWidgetHost.Register(new PracticeCountersWidget());
+            _hudWidgetHost.Register(new LiveStatsWidget());
+        }
+
+        private GameplayHudSnapshot BuildHudSnapshot()
+        {
+            var sp = _scoreProcessor!;
+            double bpm = _originalBeatmap != null && _originalBeatmap.TimingPoints.Count > 0
+                ? _originalBeatmap.MostCommonBPM
+                : 120.0;
+            double sv = _originalBeatmap != null
+                ? _originalBeatmap.GetScrollVelocityAt(_currentTime)
+                : 1.0;
+
+            int perfect = sp.Statistics.GetValueOrDefault(HitResult.Perfect);
+            int great = sp.Statistics.GetValueOrDefault(HitResult.Great);
+            int good = sp.Statistics.GetValueOrDefault(HitResult.Good);
+            int ok = sp.Statistics.GetValueOrDefault(HitResult.Ok);
+            int meh = sp.Statistics.GetValueOrDefault(HitResult.Meh);
+            int miss = sp.Statistics.GetValueOrDefault(HitResult.Miss);
+
+            return new GameplayHudSnapshot
+            {
+                ScreenWidth = _game.WindowWidth,
+                ScreenHeight = _game.WindowHeight,
+                StageBounds = _playfield?.StageBounds,
+                CurrentTimeMs = _currentTime,
+                FirstNoteTimeMs = _firstNoteTime,
+                LastObjectEndTimeMs = _lastObjectEndTime,
+                AudioLengthMs = _audioEngine.LengthMs,
+                PlaybackRate = _audioEngine.RateMultiplier,
+                IsPaused = _isPaused,
+                InputSource = _keyOverlayTracker?.InputSource ?? KeyOverlayInputSource.Player,
+                KeyCount = _maniaBeatmap?.KeyCount ?? 4,
+                Ruleset = _settings.GameplayRuleset,
+                CurrentBpm = bpm,
+                CurrentSv = sv,
+                ModsLabel = string.Empty,
+                Score = (int)sp.Score,
+                AccuracyPercent = sp.AccuracyPercent,
+                Combo = sp.Combo,
+                MaxCombo = sp.MaxCombo,
+                Health = sp.Health,
+                CurrentGrade = LiveGameplayStatsTracker.ComputeGradeFromAccuracy(
+                    sp.AccuracyPercent, good, ok, meh, miss, sp.TotalJudgements),
+                PerfectCount = perfect,
+                GreatCount = great,
+                GoodCount = good,
+                OkCount = ok,
+                MehCount = meh,
+                MissCount = miss,
+                TotalObjects = sp.TotalHitObjects,
+                KeyOverlay = _keyOverlayTracker,
+                PracticeCounters = SessionCounters,
+                LiveStats = _liveStatsTracker,
+                PersonalBestAccuracy = _personalBestAccuracy
+            };
         }
 
         private void NotifyKeyOverlay(int column, double timeMs, bool pressed)
@@ -1114,6 +1218,7 @@ namespace Nullscent.Gameplay
             if (_isFailed) return;
 
             _isFailed = true;
+            SessionCounters?.EndAttempt(PracticeAttemptOutcome.Failed);
             string? summary = null;
             if (_scoreProcessor != null)
             {
@@ -1128,6 +1233,7 @@ namespace Nullscent.Gameplay
 
         private void TransitionToResults()
         {
+            SessionCounters?.EndAttempt(PracticeAttemptOutcome.Completed);
             var resultsScreen = new ManiaResultsScreen(
                 _game, _graphicsDevice, _spriteBatch, _stateManager, _audioEngine, _inputManager,
                 _settings, _scoreProcessor!, _originalBeatmap!, _maniaBeatmap!, _activeMods
@@ -1289,6 +1395,7 @@ namespace Nullscent.Gameplay
             SafeDispose(ref _playfield, nameof(_playfield));
             SafeDispose(ref _hud, nameof(_hud));
             SafeDispose(ref _keyOverlayRenderer, nameof(_keyOverlayRenderer));
+            SafeDispose(ref _hudWidgetHost, nameof(_hudWidgetHost));
             SafeDispose(ref _loadingScreen, nameof(_loadingScreen));
 
             _isInitialized = false;
@@ -1320,6 +1427,10 @@ namespace Nullscent.Gameplay
         {
             _hitErrorSamples.Add(new HitErrorSample(eventTime, offsetMs, result));
             _hitErrorBar?.RecordHit(offsetMs, result, eventTime / ManiaModRate.From(_activeMods));
+            if (result != HitResult.Miss)
+                _liveStatsTracker?.RecordHitOffset(offsetMs);
+            if (_scoreProcessor != null)
+                SessionCounters?.ObserveCombo(_scoreProcessor.Combo);
         }
 
         private void OnSettingChanged(string key, object? value)

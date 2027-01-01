@@ -1274,8 +1274,6 @@ namespace Nullscent.Core
 
         private static void TestKeyOverlayTracker()
         {
-            using var _ = (IDisposable?)null;
-
             // 1. Visibilidad según origen (Player / Replay / Autoplay)
             Check(!Rulesets.Mania.UI.KeyOverlayTracker.ShouldRender(KeyOverlayVisibility.Off, Rulesets.Mania.UI.KeyOverlayInputSource.Player) &&
                   !Rulesets.Mania.UI.KeyOverlayTracker.ShouldRender(KeyOverlayVisibility.Off, Rulesets.Mania.UI.KeyOverlayInputSource.Replay),
@@ -1340,15 +1338,131 @@ namespace Nullscent.Core
                     $"{keyCount}K time discontinuity clears active spans/KPS and preserves totals");
             }
 
-            // 3. Validación de GameSettings para KeyOverlay
+            // 3. Validación de GameSettings para KeyOverlay y HUD modular (Fases 1B–1F)
             var s = new GameSettings
             {
                 KeyOverlayScale = float.NaN,
-                KeyOverlayVisibility = (KeyOverlayVisibility)99
+                KeyOverlayVisibility = (KeyOverlayVisibility)99,
+                MapProgressScale = float.PositiveInfinity,
+                MapProgressOpacity = 0.01f
             };
             s.Validate();
-            Check(s.KeyOverlayScale == 1.0f && s.KeyOverlayVisibility == KeyOverlayVisibility.ReplaysOnly,
-                "GameSettings.Validate clamps invalid KeyOverlayScale and enum values");
+            Check(s.KeyOverlayScale == 1.0f && s.KeyOverlayVisibility == KeyOverlayVisibility.ReplaysOnly &&
+                  s.MapProgressScale == 1.0f && s.MapProgressOpacity == 0.2f,
+                "GameSettings.Validate clamps invalid KeyOverlay and MapProgress values");
+
+            // 4. Fase 1B: saturación de buffers circulares (64 spans/col, 512 KPS) + 0 asignaciones en hot path
+            var stressTracker = new Rulesets.Mania.UI.KeyOverlayTracker(4, null, Rulesets.Mania.UI.KeyOverlayInputSource.Player);
+            for (int i = 0; i < 600; i++)
+            {
+                double t = 1000.0 + i * 1.5; // 600 pulsaciones en 900ms -> satura SpanCapacity (64) y KpsBuffer (512)
+                stressTracker.OnKeyPress(0, t);
+                stressTracker.OnKeyRelease(0, t + 0.5);
+            }
+            stressTracker.Update(1900.0);
+            Check(stressTracker.GetColumnPressCount(0) == 600 &&
+                  stressTracker.CurrentKps == Rulesets.Mania.UI.KeyOverlayTracker.KpsBufferCapacity &&
+                  stressTracker.KpsWindowSaturated,
+                "KeyOverlay ring buffers saturate safely, signal saturation, and preserve exact total press count");
+
+            // Calentar textos cacheados y verificar 0 bytes asignados al leer spans y textos en estado estable
+            _ = stressTracker.GetKpsText();
+            _ = stressTracker.GetPeakKpsText();
+            _ = stressTracker.GetColumnCountText(0);
+            long allocBefore = GC.GetAllocatedBytesForCurrentThread();
+            int visCount = stressTracker.CopyVisibleSpans(0, 1900.0, 600.0, spans);
+            _ = stressTracker.GetKpsText();
+            _ = stressTracker.GetPeakKpsText();
+            _ = stressTracker.GetColumnCountText(0);
+            long allocAfter = GC.GetAllocatedBytesForCurrentThread();
+            Check(visCount > 0 && allocAfter == allocBefore,
+                $"KeyOverlay steady-state CopyVisibleSpans and cached labels allocate 0 bytes (got {allocAfter - allocBefore}B)");
+
+            // 5. Fase 1C: HudWidgetLayoutConfig anclajes y acotamiento 4:3 (800x600) y 16:9 (1920x1080)
+            var layoutCfg = new Rulesets.Mania.UI.HudWidgetLayoutConfig
+            {
+                WidgetId = "test-widget",
+                Anchor = Rulesets.Mania.UI.HudAnchor.BottomRight,
+                OffsetX = -20,
+                OffsetY = -20,
+                VisibilityScope = Rulesets.Mania.UI.HudVisibilityScope.Replay | Rulesets.Mania.UI.HudVisibilityScope.Autoplay
+            };
+            Check(!layoutCfg.MatchesSource(Rulesets.Mania.UI.KeyOverlayInputSource.Player) &&
+                  layoutCfg.MatchesSource(Rulesets.Mania.UI.KeyOverlayInputSource.Replay),
+                "HudWidgetLayoutConfig respects independent Gameplay/Replay/Autoplay visibility scopes");
+            var pos43 = layoutCfg.ResolvePosition(800, 600, 200, 80);
+            var pos169 = layoutCfg.ResolvePosition(1920, 1080, 200, 80);
+            Check(pos43.X >= 8 && pos43.X + 200 <= 792 && pos43.Y >= 8 && pos43.Y + 80 <= 592 &&
+                  pos169.X > pos43.X && pos169.Y > pos43.Y,
+                "HudWidgetLayoutConfig adapts anchored coordinates safely across 800x600 and 1920x1080");
+
+            // 6. Fase 1D: MapProgressCalculator (lead-in, rate 1.5x DT, contenido jugable y outro)
+            var leadIn = Rulesets.Mania.UI.MapProgressCalculator.Compute(500, 2000, 62000, 65000, 1.5, useRealTime: true);
+            Check(leadIn.IsLeadIn && leadIn.PlayableFraction == 0.0 && Math.Abs(leadIn.TotalMs - (62000.0 / 1.5)) < 1.0,
+                "MapProgressCalculator distinguishes lead-in and scales total duration by playback rate");
+            var mid = Rulesets.Mania.UI.MapProgressCalculator.Compute(32000, 2000, 62000, 65000, 1.0, useRealTime: false);
+            Check(!mid.IsLeadIn && !mid.IsOutro && Math.Abs(mid.PlayableFraction - 0.5) < 0.001 && Math.Abs(mid.RemainingMs - 30000.0) < 0.001,
+                "MapProgressCalculator computes exact 50% playable fraction and remaining time");
+            var outro = Rulesets.Mania.UI.MapProgressCalculator.Compute(64000, 2000, 62000, 65000, 1.0, useRealTime: true);
+            Check(outro.IsOutro && outro.PlayableFraction == 1.0 && outro.RemainingMs == 0.0,
+                "MapProgressCalculator clamps outro cleanly at 100% playable");
+
+            // 7. Fase 1E: PracticeSessionCounters (pausas voluntarias vs foco, sin duplicar frames en Paused, combo breaks)
+            var counters = new Rulesets.Mania.UI.PracticeSessionCounters();
+            counters.BeginAttempt();
+            counters.RecordFrameTime(100.0, isActivelyPlaying: true);
+            counters.OnPauseEntered(Rulesets.Mania.UI.PracticePauseReason.Voluntary);
+            counters.OnPauseEntered(Rulesets.Mania.UI.PracticePauseReason.Voluntary); // múltiples frames en pausa = 1 pausa
+            counters.RecordFrameTime(250.0, isActivelyPlaying: false);
+            counters.OnPauseExited();
+            counters.OnPauseEntered(Rulesets.Mania.UI.PracticePauseReason.FocusLost);
+            counters.RecordFrameTime(150.0, isActivelyPlaying: false);
+            counters.OnPauseExited();
+            counters.ObserveCombo(10);
+            counters.ObserveCombo(0); // break #1
+            counters.ObserveCombo(0); // segundo miss en combo 0 != nuevo break
+            counters.ObserveCombo(3);
+            counters.ObserveCombo(0); // break #2
+            counters.EndAttempt(Rulesets.Mania.UI.PracticeAttemptOutcome.ManualRestart);
+            Check(counters.AttemptNumber == 1 && counters.VoluntaryPauseCount == 1 && counters.FocusLossPauseCount == 1 &&
+                  counters.TotalPauseCount == 2 && Math.Abs(counters.AccumulatedPauseMs - 400.0) < 0.01 &&
+                  Math.Abs(counters.EffectivePracticeMs - 100.0) < 0.01 &&
+                  counters.ComboBreaks == 2 && counters.ManualRestartCount == 1,
+                "PracticeSessionCounters distinguishes voluntary vs focus pauses, avoids multi-frame double counting, and tracks combo breaks");
+
+            // 8. Fase 1F: LiveGameplayStatsTracker (Welford O(1) UR/Mean, reciente, Early/Late, MA:PA 0-denom, NPS vs KPS, MaxAcc Classic vs Lazer)
+            var noteTimes = new double[] { 1000, 1000, 1250, 1500, 1750, 2000 }; // chord en 1000ms + 4 notas -> 6 notas en [1000, 2000]
+            var stats = new Rulesets.Mania.UI.LiveGameplayStatsTracker(noteTimes, recentWindow: 4);
+            stats.RecordHitOffset(-10.0);
+            stats.RecordHitOffset(10.0);
+            stats.RecordHitOffset(-10.0);
+            stats.RecordHitOffset(10.0);
+            Check(stats.SampleCount == 4 && Math.Abs(stats.AccumulatedMeanMs) < 1e-6 &&
+                  Math.Abs(stats.AccumulatedStdDevMs - 10.0) < 1e-6 &&
+                  Math.Abs(stats.GetAccumulatedUnstableRate(1.0) - 100.0) < 1e-6 &&
+                  Math.Abs(stats.GetAccumulatedUnstableRate(1.5) - (100.0 / 1.5)) < 1e-4 &&
+                  stats.EarlyCount == 2 && stats.LateCount == 2,
+                "LiveGameplayStatsTracker Welford incremental UR/Mean/StdDev and Early/Late are exact");
+
+            stats.UpdateBeatmapNps(2000.0, 1.0);
+            Check(stats.CurrentNps == 6.0 && stats.PeakNps == 6.0,
+                "LiveGameplayStatsTracker computes beatmap NPS including chords independently of player KPS");
+
+            Check(Rulesets.Mania.UI.LiveGameplayStatsTracker.FormatMaPaRatio(0, 0) == "—" &&
+                  Rulesets.Mania.UI.LiveGameplayStatsTracker.FormatMaPaRatio(15, 0) == "∞:1" &&
+                  Rulesets.Mania.UI.LiveGameplayStatsTracker.FormatMaPaRatio(30, 10) == "3.00:1",
+                "MA:PA formatter handles zero denominators deterministically");
+
+            double maxClassic = Rulesets.Mania.UI.LiveGameplayStatsTracker.ComputeMaxAchievableAccuracy(
+                perfect: 5, great: 5, good: 0, ok: 0, meh: 0, miss: 0, totalObjects: 20, ManiaGameplayRuleset.Stable);
+            double maxLazer = Rulesets.Mania.UI.LiveGameplayStatsTracker.ComputeMaxAchievableAccuracy(
+                perfect: 5, great: 5, good: 0, ok: 0, meh: 0, miss: 0, totalObjects: 20, ManiaGameplayRuleset.Lazer);
+            Check(Math.Abs(maxClassic - 100.0) < 1e-6 && maxLazer < 100.0 && maxLazer > 99.0,
+                "MaxAchievableAccuracy respects Classic (300g=300) vs Lazer (300g=305) weighting");
+            Check(Rulesets.Mania.UI.LiveGameplayStatsTracker.ComputeGradeFromAccuracy(98.5, 0, 0, 0, 0, 10) == "SS" &&
+                  Rulesets.Mania.UI.LiveGameplayStatsTracker.ComputeGradeFromAccuracy(95.0, 1, 0, 0, 0, 10) == "S" &&
+                  Rulesets.Mania.UI.LiveGameplayStatsTracker.ComputeGradeFromAccuracy(90.0, 1, 0, 0, 0, 10) == "A",
+                "ComputeGradeFromAccuracy matches ManiaScoreProcessor.CalculateRank boundaries exactly");
         }
 
         private static void TestScoreStorage()

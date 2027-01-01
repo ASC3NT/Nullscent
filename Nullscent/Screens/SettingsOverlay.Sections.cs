@@ -434,6 +434,55 @@ namespace Nullscent.Screens
                 val => _settings.KeyOverlayScale = Math.Clamp(MathF.Round(val * 20f) / 20f, 0.5f, 1.5f),
                 val => $"{val:F2}x");
 
+            AddSelector(
+                "Indicador de progreso",
+                new[] { "Desactivado", "Barra horizontal", "Circular", "Barra vertical", "Solo texto", "Barra y texto" },
+                () => (int)_settings.MapProgressStyle,
+                index =>
+                {
+                    if (index < 0 || index > 5) return;
+                    _settings.MapProgressStyle = (MapProgressStyle)index;
+                    _settings.Save();
+                });
+
+            AddSelector(
+                "Formato de tiempo",
+                new[] { "Transcurrido / Total", "Restante", "Porcentaje", "Completo" },
+                () => (int)_settings.MapProgressTimeMode,
+                index =>
+                {
+                    if (index < 0 || index > 3) return;
+                    _settings.MapProgressTimeMode = (MapProgressTimeMode)index;
+                    _settings.Save();
+                });
+
+            AddToggle(
+                "Tiempo real (ajustado al rate)",
+                () => _settings.MapProgressUseRealTime,
+                val =>
+                {
+                    _settings.MapProgressUseRealTime = val;
+                    _settings.Save();
+                });
+
+            AddToggle(
+                "Contadores de práctica en HUD",
+                () => _settings.ShowPracticeCounters,
+                val =>
+                {
+                    _settings.ShowPracticeCounters = val;
+                    _settings.Save();
+                });
+
+            AddToggle(
+                "Estadísticas en vivo en HUD",
+                () => _settings.ShowLiveStatsHud,
+                val =>
+                {
+                    _settings.ShowLiveStatsHud = val;
+                    _settings.Save();
+                });
+
             _settingItems.Add(OverlaySettingItem.CreateSlider(
                 "Velocidad de desplazamiento",
                 1.0f, 40.0f,

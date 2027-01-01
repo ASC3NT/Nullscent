@@ -38,6 +38,24 @@ namespace Nullscent.Config
         Left
     }
 
+    public enum MapProgressStyle
+    {
+        Off,
+        HorizontalBar,
+        Circular,
+        VerticalBar,
+        TextOnly,
+        BarWithText
+    }
+
+    public enum MapProgressTimeMode
+    {
+        ElapsedAndTotal,
+        Remaining,
+        Percentage,
+        ElapsedRemainingPercent
+    }
+
     public enum ManiaGameplayRuleset
     {
         Stable,
@@ -330,6 +348,21 @@ namespace Nullscent.Config
         public float KeyOverlayScale { get; set; } = 1.0f;
 
         /// <summary>
+        /// Indicador dinámico de duración y progreso del mapa (Fase 1D).
+        /// </summary>
+        public MapProgressStyle MapProgressStyle { get; set; } = MapProgressStyle.HorizontalBar;
+        public MapProgressTimeMode MapProgressTimeMode { get; set; } = MapProgressTimeMode.ElapsedAndTotal;
+        public bool MapProgressUseRealTime { get; set; } = true;
+        public float MapProgressScale { get; set; } = 1.0f;
+        public float MapProgressOpacity { get; set; } = 0.90f;
+
+        /// <summary>
+        /// Contadores de práctica y panel de estadísticas en tiempo real (Fases 1E y 1F).
+        /// </summary>
+        public bool ShowPracticeCounters { get; set; } = false;
+        public bool ShowLiveStatsHud { get; set; } = false;
+
+        /// <summary>
         /// Mostrar divisores de lanes.
         /// </summary>
         public bool ShowLaneDividers { get; set; } = true;
@@ -515,6 +548,12 @@ namespace Nullscent.Config
             if (!Enum.IsDefined(KeyOverlayPosition))
                 KeyOverlayPosition = KeyOverlayPosition.Right;
             KeyOverlayScale = float.IsFinite(KeyOverlayScale) ? Math.Clamp(KeyOverlayScale, 0.5f, 1.5f) : 1.0f;
+            if (!Enum.IsDefined(MapProgressStyle))
+                MapProgressStyle = MapProgressStyle.HorizontalBar;
+            if (!Enum.IsDefined(MapProgressTimeMode))
+                MapProgressTimeMode = MapProgressTimeMode.ElapsedAndTotal;
+            MapProgressScale = float.IsFinite(MapProgressScale) ? Math.Clamp(MapProgressScale, 0.5f, 1.5f) : 1.0f;
+            MapProgressOpacity = float.IsFinite(MapProgressOpacity) ? Math.Clamp(MapProgressOpacity, 0.2f, 1.0f) : 0.90f;
             ScoreMeterScale = float.IsFinite(ScoreMeterScale) ? Math.Clamp(ScoreMeterScale, 0.5f, 3f) : 1f;
         }
 
@@ -563,6 +602,13 @@ namespace Nullscent.Config
             KeyOverlayPosition = defaults.KeyOverlayPosition;
             KeyOverlayShowKps = defaults.KeyOverlayShowKps;
             KeyOverlayScale = defaults.KeyOverlayScale;
+            MapProgressStyle = defaults.MapProgressStyle;
+            MapProgressTimeMode = defaults.MapProgressTimeMode;
+            MapProgressUseRealTime = defaults.MapProgressUseRealTime;
+            MapProgressScale = defaults.MapProgressScale;
+            MapProgressOpacity = defaults.MapProgressOpacity;
+            ShowPracticeCounters = defaults.ShowPracticeCounters;
+            ShowLiveStatsHud = defaults.ShowLiveStatsHud;
             ShowLaneDividers = defaults.ShowLaneDividers;
             NoteSpeedMultiplier = defaults.NoteSpeedMultiplier;
             IgnoreBeatmapSamples = defaults.IgnoreBeatmapSamples;

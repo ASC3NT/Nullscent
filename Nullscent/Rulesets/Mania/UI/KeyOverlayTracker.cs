@@ -26,7 +26,7 @@ namespace Nullscent.Rulesets.Mania.UI
     internal sealed class KeyOverlayTracker
     {
         internal const int SpanCapacityPerColumn = 64;
-        internal const int KpsBufferCapacity = 256;
+        internal const int KpsBufferCapacity = 512;
         internal const double KpsWindowMs = 1000.0;
         internal const double DefaultFlowWindowMs = 600.0;
 
@@ -97,6 +97,11 @@ namespace Nullscent.Rulesets.Mania.UI
         public KeyOverlayInputSource InputSource { get; }
         public int CurrentKps => _currentKps;
         public int PeakKps => _peakKps;
+        /// <summary>
+        /// Indica si la ventana instantánea de 1 s alcanzó el techo del buffer circular (512 KPS).
+        /// El conteo acumulado por columna (GetColumnPressCount) permanece siempre exacto.
+        /// </summary>
+        public bool KpsWindowSaturated { get; private set; }
 
         public KeyOverlayTracker(int keyCount, string[]? keyLabels = null, KeyOverlayInputSource inputSource = KeyOverlayInputSource.Player)
         {
@@ -327,6 +332,7 @@ namespace Nullscent.Rulesets.Mania.UI
             }
 
             _currentKps = activeCount;
+            KpsWindowSaturated = activeCount >= KpsBufferCapacity;
             if (_currentKps > _peakKps)
                 _peakKps = _currentKps;
         }

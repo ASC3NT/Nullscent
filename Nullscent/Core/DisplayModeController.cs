@@ -62,6 +62,19 @@ internal sealed class DisplayModeController
         _pending = new DisplayTransitionRequest(width, height, mode, IsRecovery: false);
     }
 
+    /// <summary>
+    /// Encola una re-aplicación del mismo modo/resolución sin degradarlo (p. ej. tras expulsión transitoria
+    /// de ExclusiveFullscreen por Win+Shift+S), evitando el descarte no-op y respetando solicitudes manuales.
+    /// </summary>
+    public void RequestReapply(int width, int height, WindowDisplayMode mode)
+    {
+        if (width <= 0 || height <= 0)
+            return;
+        if (_pending.HasValue && !_pending.Value.IsRecovery)
+            return;
+        _pending = new DisplayTransitionRequest(width, height, mode, IsRecovery: true);
+    }
+
     public bool TryRequestRecovery(int width, int height, WindowDisplayMode failedMode, out WindowDisplayMode fallbackMode)
     {
         // Do not clobber a newer user-initiated request that arrived while the failed transition was in flight.

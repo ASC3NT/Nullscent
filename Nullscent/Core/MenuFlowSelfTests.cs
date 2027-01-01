@@ -141,6 +141,17 @@ namespace Nullscent.Core
                   !DisplayModeController.ValidateActualDxgiState(WindowDisplayMode.Borderless, true, actualIsWindowed: false, 1920, 1080, out _) &&
                   !DisplayModeController.ValidateActualDxgiState(WindowDisplayMode.Windowed, false, actualIsWindowed: true, 0, 0, out _),
                 "DisplayModeController validates real DXGI SwapChain state before persisting graphics settings");
+            var reapplyCtrl = new DisplayModeController();
+            reapplyCtrl.RequestReapply(1366, 768, WindowDisplayMode.ExclusiveFullscreen);
+            Check(reapplyCtrl.TryBeginNextTransition(windowActive: true, isMinimized: false, 1366, 768, WindowDisplayMode.ExclusiveFullscreen, 1.0, out var reapplyReq) &&
+                  reapplyReq.Mode == WindowDisplayMode.ExclusiveFullscreen && reapplyReq.IsRecovery,
+                "RequestReapply re-applies ExclusiveFullscreen without discarding as no-op or downgrading to Borderless");
+            reapplyCtrl.EndTransition(1.1, true, true);
+            reapplyCtrl.Request(1280, 720, WindowDisplayMode.Windowed);
+            reapplyCtrl.RequestReapply(1366, 768, WindowDisplayMode.ExclusiveFullscreen);
+            Check(reapplyCtrl.TryBeginNextTransition(true, false, 1366, 768, WindowDisplayMode.ExclusiveFullscreen, 2.0, out var userReq) &&
+                  userReq.Mode == WindowDisplayMode.Windowed && !userReq.IsRecovery,
+                "RequestReapply never overrides a newer manual user display mode request");
             VerifyPresentationBackendPolicyAndPersistence();
             VerifyNullscentPathsIsolation();
             VerifyUserDataMigration();

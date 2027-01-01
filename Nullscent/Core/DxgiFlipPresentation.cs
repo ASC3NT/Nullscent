@@ -265,9 +265,15 @@ namespace Nullscent.Core
         private bool _declinedByHardware;
         private bool _experimentalExclusiveEnabled;
         private bool _deviceLostDetected;
+        private bool _wasOccluded;
+        private bool _needsExclusiveReacquire;
         private bool _disposed;
         private bool _fallbackNoticeSent;
         private int _appliedMaxFrameLatency = DefaultMaxFrameLatency;
+
+        public bool WasOccluded => _wasOccluded;
+        public bool NeedsExclusiveReacquire => _needsExclusiveReacquire;
+        public void ClearOccludedFlag() => _wasOccluded = false;
 
         public bool DiagnosticsEnabled { get; set; }
         public long SwapChainGeneration => _swapChainGeneration;
@@ -1100,7 +1106,27 @@ namespace Nullscent.Core
                 errorHResult = ex.HResult;
                 var classification = ClassifyPresentHResult(ex.HResult);
                 if (classification == DxgiPresentResult.Presented)
-                    return DxgiPresentResult.Presented; // DXGI_STATUS_OCCLUDED: benigno
+                {
+                    if (ex.HResult == DisplayModeController.DxgiStatusOccluded)
+                    {
+                        _wasOccluded = true;
+                        if (_isExclusiveMode) _needsExclusiveReacquire = true;
+                    }
+                    return DxgiPresentResult.Presented;
+                }
+
+                // En ExclusiveFullscreen, Win+Shift+S / UAC / Alt+Tab abrupto hace que DWM expulse
+                // temporalmente el SwapChain provocando DXGI_ERROR_INVALID_CALL (0x887A0001) o
+                // DXGI_ERROR_NOT_CURRENTLY_AVAILABLE (0x887A0022). NO destruir el SwapChain ni degradar
+                // a Borderless: marcar para re-adquisición directa en cuanto la ventana recupere foco.
+                if (_isExclusiveMode && (ex.HResult == DisplayModeController.DxgiErrorInvalidCall ||
+                                         ex.HResult == DisplayModeController.DxgiErrorNotCurrentlyAvailable ||
+                                         ex.HResult == DisplayModeController.DxgiErrorModeChangeInProgress))
+                {
+                    _wasOccluded = true;
+                    _needsExclusiveReacquire = true;
+                    return DxgiPresentResult.Presented;
+                }
 
                 if (classification == DxgiPresentResult.DeviceLost)
                 {
@@ -1118,7 +1144,8 @@ namespace Nullscent.Core
                 }
 
                 Console.WriteLine($"[Display] DXGI FlipDiscard recoverable Present error (0x{ex.HResult:X8}); replacing SwapChain with Sequential before MonoGame fallback: {ex.Message}");
-                if (!FallbackToSequentialAfterPresentError(graphicsDevice))
+                bool preserveFlipForSession = _isExclusiveMode && ex.HResult == DisplayModeController.DxgiErrorInvalidCall;
+                if (!FallbackToSequentialAfterPresentError(graphicsDevice, disableFlipForSession: !preserveFlipForSession))
                 {
                     _deviceLostDetected = true;
                     _disabledForSession = true;
@@ -1133,7 +1160,7 @@ namespace Nullscent.Core
         /// Reemplaza atómicamente un SwapChain FlipDiscard que falló en Present() por uno Sequential limpio
         /// antes de devolver el control a MonoGame, evitando que FlipDiscard quede huérfano sin RebindBackBuffer/DetachBeforeReset.
         /// </summary>
-        private bool FallbackToSequentialAfterPresentError(GraphicsDevice graphicsDevice)
+        private bool FallbackToSequentialAfterPresentError(GraphicsDevice graphicsDevice, bool disableFlipForSession = true)
         {
             var ownedSwapChain = _swapChain;
             var ownedRtv = _renderTargetView;
@@ -1141,7 +1168,8 @@ namespace Nullscent.Core
             var d3dContext = _context;
             bool wasExclusive = _isExclusiveMode;
             ClearCachedHandles();
-            _disabledForSession = true;
+            if (disableFlipForSession)
+                _disabledForSession = true;
 
             if (d3dDevice == null || d3dContext == null || ownedSwapChain == null || ownedSwapChain.IsDisposed ||
                 FieldSwapChain == null || FieldRenderTargetView == null)
@@ -1204,11 +1232,135 @@ namespace Nullscent.Core
             }
         }
 
+        /// <summary>
+        /// Comprueba de forma no bloqueante (DXGI_PRESENT_TEST) si el SwapChain sigue ocluido por un overlay
+        /// del sistema (p. ej. Win+Shift+S, UAC, Win+L).
+        /// </summary>
+        public bool IsStillOccluded()
+        {
+            if (!_active || _swapChain == null || _swapChain.IsDisposed || _context == null)
+                return false;
+            try
+            {
+                lock (_context)
+                    _swapChain.Present(0, PresentFlags.Test);
+                return false;
+            }
+            catch (SharpDX.SharpDXException ex) when (ex.HResult == DisplayModeController.DxgiStatusOccluded)
+            {
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// Detecta si un SwapChain en ExclusiveFullscreen fue ocluido o expulsado a modo ventana por Windows
+        /// (p. ej. tras Win+Shift+S o Alt+Tab abrupto) y necesita re-adquirirse directamente en ExclusiveFullscreen.
+        /// </summary>
+        public bool NeedsExclusiveRecovery(GraphicsDevice? graphicsDevice)
+        {
+            if (!_active || !_isExclusiveMode || _disabledForSession || _deviceLostDetected || _isTransitioningSwapChain)
+                return false;
+            if (_wasOccluded || _needsExclusiveReacquire)
+                return true;
+            if (graphicsDevice != null && TryReadActualSwapChainState(graphicsDevice, out var actual) && actual.HasSwapChain && actual.IsWindowed)
+                return true;
+            return false;
+        }
+
+        /// <summary>
+        /// Re-adquiere Exclusive Fullscreen directamente sobre el SwapChain FlipDiscard existente
+        /// (SetFullscreenState(true) + ResizeBuffers + nuevo RTV), sin destruir el SwapChain,
+        /// sin GraphicsDevice.Reset() de MonoGame y sin cambiar jamás a Borderless.
+        /// Devuelve true si se re-adquirió con éxito; false si DWM todavía no lo permite (reintentar luego).
+        /// </summary>
+        public bool TryReacquireExclusiveInPlace(GraphicsDevice? graphicsDevice)
+        {
+            if (!_active || !_isExclusiveMode || _disabledForSession || _deviceLostDetected ||
+                _isTransitioningSwapChain || _swapChain == null || _swapChain.IsDisposed ||
+                _d3dDevice == null || _context == null || graphicsDevice == null ||
+                FieldRenderTargetView == null)
+            {
+                return false;
+            }
+
+            bool prevSwitching = BeginSuppressWinFormsResize();
+            _isTransitioningSwapChain = true;
+            try
+            {
+                lock (_context)
+                {
+                    var desc = _swapChain.Description;
+                    int width = Math.Max(1, desc.ModeDescription.Width);
+                    int height = Math.Max(1, desc.ModeDescription.Height);
+
+                    // 1. Re-adquirir estado exclusivo en DXGI
+                    _swapChain.GetFullscreenState(out var isFullscreen, out var currentOutput);
+                    currentOutput?.Dispose();
+                    if (!isFullscreen)
+                    {
+                        _swapChain.SetFullscreenState(true, null);
+                    }
+
+                    // 2. Desvincular y liberar RTV viejo antes de ResizeBuffers (requisito obligatorio de DXGI)
+                    _context.OutputMerger.SetTargets((D3D11.DepthStencilView?)null, (D3D11.RenderTargetView?)null);
+                    if (FieldCurrentRenderTargets?.GetValue(graphicsDevice) is D3D11.RenderTargetView?[] currentTargets)
+                        Array.Clear(currentTargets, 0, currentTargets.Length);
+                    FieldRenderTargetView.SetValue(graphicsDevice, null);
+                    if (_renderTargetView != null && !_renderTargetView.IsDisposed)
+                    {
+                        try { _renderTargetView.Dispose(); } catch { }
+                    }
+                    _renderTargetView = null;
+                    _context.Flush();
+
+                    // 3. ResizeBuffers para sincronizar los backbuffers tras el cambio de modo DWM
+                    _swapChain.ResizeBuffers(FlipBufferCount, width, height, Format.Unknown, SwapChainFlags.AllowModeSwitch);
+
+                    // 4. Recrear RTV y re-instalar en GraphicsDevice
+                    using var backBuffer = _swapChain.GetBackBuffer<D3D11.Texture2D>(0);
+                    _renderTargetView = new D3D11.RenderTargetView(_d3dDevice, backBuffer);
+                    InstallIntoGraphicsDevice(graphicsDevice, _context, _swapChain, _renderTargetView);
+                }
+
+                _wasOccluded = false;
+                _needsExclusiveReacquire = false;
+                _lifecycleState = DxgiLifecycleState.FlipExclusive;
+                Console.WriteLine($"[Display] Exclusive Fullscreen re-acquired in-place cleanly (Gen={_swapChainGeneration}).");
+                return true;
+            }
+            catch (SharpDX.SharpDXException ex) when (
+                ex.HResult == DisplayModeController.DxgiErrorNotCurrentlyAvailable ||
+                ex.HResult == DisplayModeController.DxgiErrorModeChangeInProgress ||
+                ex.HResult == DisplayModeController.DxgiStatusOccluded)
+            {
+                // El overlay del sistema (Win+Shift+S) todavía no soltó la pantalla; reintentar más tarde sin cambiar de modo.
+                _needsExclusiveReacquire = true;
+                return false;
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[Display] Exclusive Fullscreen in-place re-acquire failed (0x{ex.HResult:X8}): {ex.Message}");
+                _needsExclusiveReacquire = true;
+                return false;
+            }
+            finally
+            {
+                EndSuppressWinFormsResize(prevSwitching);
+                _isTransitioningSwapChain = false;
+            }
+        }
+
         private void ClearCachedHandles()
         {
             _active = false;
             _allowTearing = false;
             _isExclusiveMode = false;
+            _wasOccluded = false;
+            _needsExclusiveReacquire = false;
             _swapChain = null;
             _renderTargetView = null;
             _depthStencilView = null;

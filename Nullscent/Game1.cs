@@ -102,6 +102,9 @@ namespace Nullscent
         private bool _pendingFlipAttach;
         private bool _pendingSpontaneousFlipAttach;
         private double _spontaneousAttachCooldown;
+        private double _exclusiveRecoveryCooldown;
+        private bool _pendingExclusivePresentRecovery;
+        private bool _wasWindowActive = true;
         private long _displayTransitionSeq;
         private long _activeTransitionId;
         private bool _dxgiDiagEnabled;
@@ -781,8 +784,10 @@ namespace Nullscent
             long updateStartTicks = Stopwatch.GetTimestamp();
             try
             {
-                ProcessPendingDisplayTransition(gameTime.ElapsedGameTime.TotalSeconds);
-                ApplyPendingWindowSize(gameTime.ElapsedGameTime.TotalSeconds);
+                double dt = gameTime.ElapsedGameTime.TotalSeconds;
+                ProcessPendingDisplayTransition(dt);
+                CheckExclusiveFullscreenOcclusionRecovery(dt);
+                ApplyPendingWindowSize(dt);
                 RefreshFrameLimit();
                 UpdateLibrary();
                 var pointer = GetPointerState();
@@ -917,6 +922,67 @@ namespace Nullscent
             }
 
             base.Update(gameTime);
+        }
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern IntPtr GetForegroundWindow();
+
+        private bool IsRealForegroundWindow()
+        {
+            IntPtr hwnd = Window.Handle;
+            return hwnd != IntPtr.Zero && IsActive && !IsWindowMinimized() && GetForegroundWindow() == hwnd;
+        }
+
+        private void CheckExclusiveFullscreenOcclusionRecovery(double dt)
+        {
+            if (_exclusiveRecoveryCooldown > 0)
+                _exclusiveRecoveryCooldown = Math.Max(0, _exclusiveRecoveryCooldown - dt);
+
+            bool activeNow = IsRealForegroundWindow();
+            bool justActivated = activeNow && !_wasWindowActive;
+            _wasWindowActive = activeNow;
+
+            if (!activeNow || IsDisplayTransitionBusy || _exclusiveRecoveryCooldown > 0)
+                return;
+
+            if (_lastValidDisplayMode != WindowDisplayMode.ExclusiveFullscreen)
+            {
+                _pendingExclusivePresentRecovery = false;
+                return;
+            }
+
+            bool needsRecovery = _pendingExclusivePresentRecovery
+                || _dxgiFlip.NeedsExclusiveReacquire
+                || _dxgiFlip.WasOccluded
+                || justActivated;
+            if (!needsRecovery)
+                return;
+
+            if (!_dxgiFlip.NeedsExclusiveRecovery(GraphicsDevice) && !_pendingExclusivePresentRecovery)
+                return;
+
+            if (_dxgiFlip.IsStillOccluded())
+                return;
+
+            _exclusiveRecoveryCooldown = 0.50;
+            if (_dxgiFlip.IsExclusiveMode)
+            {
+                if (_dxgiFlip.TryReacquireExclusiveInPlace(GraphicsDevice))
+                {
+                    _pendingExclusivePresentRecovery = false;
+                    return;
+                }
+                _pendingExclusivePresentRecovery = true;
+                return;
+            }
+
+            // Solo cuando Win32 confirma que somos realmente la ventana en primer plano (GetForegroundWindow == Handle),
+            // re-aplicar ExclusiveFullscreen sin degradar jamás a Borderless.
+            _pendingExclusivePresentRecovery = false;
+            _dxgiFlip.ClearOccludedFlag();
+            _needsFullscreenFlagRecovery = true;
+            Console.WriteLine("[Display] Foreground restored; re-applying Exclusive Fullscreen.");
+            _displayController.RequestReapply(_lastValidWidth, _lastValidHeight, WindowDisplayMode.ExclusiveFullscreen);
         }
 
         private void InvalidateRefreshRate(object? sender, EventArgs args) => _refreshRateDirty = true;
@@ -1106,6 +1172,11 @@ namespace Nullscent
             }
             else if (presentResult == DxgiPresentResult.FallbackToMonoGame)
             {
+                if (presentHr != 0 && _lastValidDisplayMode == WindowDisplayMode.ExclusiveFullscreen)
+                {
+                    _pendingExclusivePresentRecovery = true;
+                    _needsFullscreenFlagRecovery = true;
+                }
                 base.EndDraw();
                 presentedSuccessfully = !_dxgiFlip.DeviceLostDetected;
             }
@@ -1359,6 +1430,21 @@ namespace Nullscent
                 $"mode={_lastValidDisplayMode}, active={IsActive}, minimized={isMinimized}): {ex.Message}");
             Console.WriteLine(ex.StackTrace);
             ClientNotifications.WriteDiagnostic(NoticeKind.Warning, "Error de transición DXGI recuperado", ex);
+
+            // Si estamos en ExclusiveFullscreen y Windows/DWM (Win+Shift+S, Alt+Tab, UAC) rechazó temporalmente
+            // SetFullscreenState durante WM_SIZE (0x887A0022 / 0x887A002A), NO cambiar jamás a Borderless
+            // automáticamente: marcar para re-adquirir ExclusiveFullscreen en cuanto la ventana recupere el foco.
+            bool transientExclusiveEjection = _lastValidDisplayMode == WindowDisplayMode.ExclusiveFullscreen
+                && (ex.HResult == DisplayModeController.DxgiErrorNotCurrentlyAvailable
+                    || ex.HResult == DisplayModeController.DxgiErrorModeChangeInProgress
+                    || ex.HResult == DisplayModeController.DxgiErrorInvalidCall);
+            if (transientExclusiveEjection)
+            {
+                _pendingExclusivePresentRecovery = true;
+                _exclusiveRecoveryCooldown = 0.35;
+                Console.WriteLine("[Game1] Transient Exclusive Fullscreen ejection (Win+Shift+S / DWM); keeping ExclusiveFullscreen and deferring re-acquire.");
+                return true;
+            }
 
             if (_displayController.TryRequestRecovery(_lastValidWidth, _lastValidHeight, _lastValidDisplayMode, out var fallbackMode))
             {
@@ -1822,16 +1908,22 @@ namespace Nullscent
                 Console.WriteLine(ex.StackTrace);
                 ClientNotifications.WriteDiagnostic(NoticeKind.Warning, $"Error al cambiar modo de pantalla ({mode})", ex);
 
-                // Bounded fallback: ExclusiveFullscreen -> Borderless -> Windowed (never infinite retries).
-                if (_displayController.TryRequestRecovery(width, height, mode, out var fallbackMode))
+                // Si ExclusiveFullscreen fue rechazado de forma transitoria (p. ej. Win+Shift+S / overlay DWM aún cerrando),
+                // NO degradar automáticamente a Borderless: mantener ExclusiveFullscreen y reintentar al recuperar foreground.
+                bool transientExclusive = mode == WindowDisplayMode.ExclusiveFullscreen &&
+                    (ex.HResult == DisplayModeController.DxgiErrorNotCurrentlyAvailable ||
+                     ex.HResult == DisplayModeController.DxgiErrorModeChangeInProgress ||
+                     ex.HResult == DisplayModeController.DxgiErrorInvalidCall);
+                if (transientExclusive)
                 {
-                    string label = fallbackMode == WindowDisplayMode.Borderless ? "Borderless" : "Ventana";
-                    Notify($"No se pudo aplicar {mode}; recuperando en modo {label}.", NoticeKind.Warning);
+                    _pendingExclusivePresentRecovery = true;
+                    _exclusiveRecoveryCooldown = 0.50;
+                    Console.WriteLine("[Game1] Transient Exclusive Fullscreen rejection; keeping ExclusiveFullscreen without switching to Borderless.");
+                    return false;
                 }
-                else
-                {
-                    Console.WriteLine("[Game1] No further display fallback available; keeping window in safe state.");
-                }
+
+                // Ante cualquier fallo no transitorio, no cambiar automáticamente el modo elegido por el usuario.
+                Notify($"No se pudo aplicar {mode} (0x{ex.HResult:X8}).", NoticeKind.Warning);
                 return false;
             }
         }

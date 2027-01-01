@@ -56,7 +56,7 @@ namespace Nullscent.Skin
             root = directory == null ? null : Path.GetFullPath(directory);
             this.preferHd = preferHd;
             this.maxVramBytes = maxVramBytes > 0 ? maxVramBytes : DefaultMaxVramBytes;
-            maxTextureLimit = graphics.GraphicsProfile == GraphicsProfile.Reach ? 2048 : 8192;
+            maxTextureLimit = graphics.GraphicsProfile == GraphicsProfile.Reach ? 2048 : 16384;
             blank = new Texture2D(graphics, 1, 1);
             blank.SetData(new[] { Color.Transparent });
         }
@@ -118,29 +118,26 @@ namespace Nullscent.Skin
                         if (highResolutionInfo is { Width: > 0, Height: > 0 } dimensions)
                         {
                             var highResolutionSize = new Vector2(dimensions.Width, dimensions.Height);
-                            if (!HasExpectedHighResolutionDimensions(standardSize, highResolutionSize))
-                                continue;
-                            pairedStandardSize = standardSize;
+                            if (HasExpectedHighResolutionDimensions(standardSize, highResolutionSize))
+                                pairedStandardSize = standardSize;
                         }
                         stream.Position = 0;
                     }
 
-                    var image = StbImageSharp.ImageResult.FromStream(stream, StbImageSharp.ColorComponents.RedGreenBlueAlpha);
-                    if (image.Width <= 0 || image.Height <= 0) continue;
+                    if (!TryDecodeImageRgba(stream, out byte[] rgba, out int srcWidth, out int srcHeight))
+                        continue;
 
-                    float resizeScale = Math.Min(1f, dimensionLimit / (float)Math.Max(image.Width, image.Height));
-                    int uploadWidth = Math.Max(1, (int)MathF.Round(image.Width * resizeScale));
-                    int uploadHeight = Math.Max(1, (int)MathF.Round(image.Height * resizeScale));
-                    byte[] pixels = uploadWidth == image.Width && uploadHeight == image.Height
-                        ? image.Data
-                        : ResizeBilinear(image.Data, image.Width, image.Height, uploadWidth, uploadHeight);
+                    (int uploadWidth, int uploadHeight) = ComputeUploadDimensions(srcWidth, srcHeight, dimensionLimit);
+                    byte[] pixels = uploadWidth == srcWidth && uploadHeight == srcHeight
+                        ? rgba
+                        : ResizeBilinear(rgba, srcWidth, srcHeight, uploadWidth, uploadHeight);
 
                     return new DecodedSkinPayload(
                         pixels,
                         uploadWidth,
                         uploadHeight,
-                        ResolveLogicalSize(new Vector2(image.Width, image.Height), candidate.Hd, pairedStandardSize),
-                        new Vector2(image.Width, image.Height),
+                        ResolveLogicalSize(new Vector2(srcWidth, srcHeight), candidate.Hd, pairedStandardSize),
+                        new Vector2(srcWidth, srcHeight),
                         candidate.Path,
                         candidate.Hd);
                 }
@@ -218,61 +215,50 @@ namespace Nullscent.Skin
                     {
                         if (!File.Exists(candidate.Path)) continue;
                         using var stream = File.OpenRead(candidate.Path);
-                            Vector2? pairedStandardSize = null;
+                        Vector2? pairedStandardSize = null;
                         if (candidate.Hd && TryGetStandardLogicalSize(name, out Vector2 standardSize))
                         {
                             var highResolutionInfo = StbImageSharp.ImageInfo.FromStream(stream);
                             if (highResolutionInfo is { Width: > 0, Height: > 0 } dimensions)
                             {
                                 var highResolutionSize = new Vector2(dimensions.Width, dimensions.Height);
-                                if (!HasExpectedHighResolutionDimensions(standardSize, highResolutionSize))
-                                {
-                                    Warnings.Add($"@2x variant for {name} is {highResolutionSize.X}x{highResolutionSize.Y}, while its 1x pair is {standardSize.X}x{standardSize.Y}; the malformed @2x variant was ignored.");
-                                    continue;
-                                }
-
-                                pairedStandardSize = standardSize;
+                                if (HasExpectedHighResolutionDimensions(standardSize, highResolutionSize))
+                                    pairedStandardSize = standardSize;
                             }
 
                             stream.Position = 0;
                         }
-                        var image = StbImageSharp.ImageResult.FromStream(stream, StbImageSharp.ColorComponents.RedGreenBlueAlpha);
-                        if (image.Width <= 0 || image.Height <= 0) throw new InvalidDataException("Dimensiones de imagen inválidas.");
-                        // osu!lazer's MaxDimensionLimitedTextureLoaderStore limits each axis
-                        // independently before uploading. Keep the *original* dimensions as
-                        // the logical size: resizing is a GPU representation detail.
-                        // MonoGame's Reach profile enforces a 2048px limit even
-                        // on GPUs that could accept lazer's 8192px texture.
-                        int safeTextureLimit = graphics.GraphicsProfile == GraphicsProfile.Reach ? 2048 : 8192;
+                        if (!TryDecodeImageRgba(stream, out byte[] rgba, out int srcWidth, out int srcHeight))
+                            throw new InvalidDataException("No se pudo decodificar la imagen.");
+                        // Limitar cada eje de forma independiente (como MaxDimensionLimitedTextureLoaderStore de osu!lazer)
+                        // para no destruir la nitidez horizontal de texturas LN ultra-altas (p. ej. 128x40000 -> 128x8192).
+                        // LogicalSize conserva siempre las dimensiones originales.
+                        int safeTextureLimit = graphics.GraphicsProfile == GraphicsProfile.Reach ? 2048 : 16384;
                         for (int limit = safeTextureLimit; limit >= 1024; limit /= 2)
                         {
-                            // Scale both axes with one ratio. Clamping them independently
-                            // distorts very wide/tall legacy LN textures.
-                            float resizeScale = Math.Min(1f, limit / (float)Math.Max(image.Width, image.Height));
-                            int uploadWidth = Math.Max(1, (int)MathF.Round(image.Width * resizeScale));
-                            int uploadHeight = Math.Max(1, (int)MathF.Round(image.Height * resizeScale));
+                            (int uploadWidth, int uploadHeight) = ComputeUploadDimensions(srcWidth, srcHeight, limit);
                             if (!CanAllocateWithinBudget(UploadedVramBytes, uploadWidth, uploadHeight, maxVramBytes, out long estimatedBytes))
                             {
                                 Warnings.Add($"Skin VRAM budget ({maxVramBytes / (1024 * 1024)} MiB) exceeded while loading {name} ({uploadWidth}x{uploadHeight}); texture skipped.");
                                 Console.WriteLine($"[SkinAssetResolver] {name}: omitida por límite global de VRAM ({UploadedVramBytes / (1024 * 1024)}/{maxVramBytes / (1024 * 1024)} MiB).");
                                 break;
                             }
-                            byte[] pixels = uploadWidth == image.Width && uploadHeight == image.Height
-                                ? image.Data : ResizeBilinear(image.Data, image.Width, image.Height, uploadWidth, uploadHeight);
+                            byte[] pixels = uploadWidth == srcWidth && uploadHeight == srcHeight
+                                ? rgba : ResizeBilinear(rgba, srcWidth, srcHeight, uploadWidth, uploadHeight);
                             Texture2D? texture = null;
                             try
                             {
                                 texture = new Texture2D(graphics, uploadWidth, uploadHeight, false, SurfaceFormat.Color);
                                 texture.SetData(pixels);
                                 UploadedVramBytes += estimatedBytes;
-                                if (pixels != image.Data)
-                                    Console.WriteLine($"[SkinAssetResolver] {name}: textura {image.Width}x{image.Height} reducida a {uploadWidth}x{uploadHeight} para GPU.");
+                                if (pixels != rgba)
+                                    Console.WriteLine($"[SkinAssetResolver] {name}: textura {srcWidth}x{srcHeight} reducida a {uploadWidth}x{uploadHeight} para GPU.");
                                 result = new ResolvedSkinAsset
                                 {
                                     Texture = texture,
                                     ResolvedPath = candidate.Path,
-                                    LogicalSize = ResolveLogicalSize(new Vector2(image.Width, image.Height), candidate.Hd, pairedStandardSize),
-                                    SourcePixelSize = new Vector2(image.Width, image.Height),
+                                    LogicalSize = ResolveLogicalSize(new Vector2(srcWidth, srcHeight), candidate.Hd, pairedStandardSize),
+                                    SourcePixelSize = new Vector2(srcWidth, srcHeight),
                                     TexturePixelSize = new Vector2(uploadWidth, uploadHeight),
                                     Origin = SkinAssetOrigin.Skin,
                                     IsHighResolution = candidate.Hd
@@ -346,6 +332,88 @@ namespace Nullscent.Skin
                 }
             }
             return output;
+        }
+
+        internal static (int UploadWidth, int UploadHeight) ComputeUploadDimensions(int sourceWidth, int sourceHeight, int maxLimit)
+        {
+            int limit = Math.Max(1, maxLimit);
+            return (Math.Clamp(sourceWidth, 1, limit), Math.Clamp(sourceHeight, 1, limit));
+        }
+
+        /// <summary>
+        /// Decodifica la imagen a RGBA32 usando StbImageSharp como ruta rápida y GDI+ (System.Drawing.Bitmap)
+        /// como fallback para formatos válidos renombrados a .png en skins de osu! (p. ej. TIFF 49 49 2A 00).
+        /// </summary>
+        internal static bool TryDecodeImageRgba(Stream stream, out byte[] rgba, out int width, out int height)
+        {
+            rgba = Array.Empty<byte>();
+            width = 0;
+            height = 0;
+
+            try
+            {
+                if (stream.CanSeek) stream.Position = 0;
+                var image = StbImageSharp.ImageResult.FromStream(stream, StbImageSharp.ColorComponents.RedGreenBlueAlpha);
+                if (image != null && image.Width > 0 && image.Height > 0 && image.Data is { Length: > 0 })
+                {
+                    rgba = image.Data;
+                    width = image.Width;
+                    height = image.Height;
+                    return true;
+                }
+            }
+            catch
+            {
+                // Fallback a GDI+ para TIFF/otros formatos soportados por osu!stable en Windows.
+            }
+
+            try
+            {
+                if (stream.CanSeek) stream.Position = 0;
+                using var bitmap = new System.Drawing.Bitmap(stream);
+                if (bitmap.Width <= 0 || bitmap.Height <= 0)
+                    return false;
+
+                int w = bitmap.Width;
+                int h = bitmap.Height;
+                var rect = new System.Drawing.Rectangle(0, 0, w, h);
+                var data = bitmap.LockBits(rect, System.Drawing.Imaging.ImageLockMode.ReadOnly,
+                    System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+                try
+                {
+                    var output = new byte[checked(w * h * 4)];
+                    int stride = data.Stride;
+                    var row = new byte[Math.Abs(stride)];
+                    for (int y = 0; y < h; y++)
+                    {
+                        IntPtr srcPtr = IntPtr.Add(data.Scan0, y * stride);
+                        System.Runtime.InteropServices.Marshal.Copy(srcPtr, row, 0, row.Length);
+                        int dstRow = y * w * 4;
+                        for (int x = 0; x < w; x++)
+                        {
+                            int s = x * 4;
+                            int d = dstRow + x * 4;
+                            // Format32bppArgb en memoria little-endian es B, G, R, A -> convertir a R, G, B, A
+                            output[d] = row[s + 2];
+                            output[d + 1] = row[s + 1];
+                            output[d + 2] = row[s];
+                            output[d + 3] = row[s + 3];
+                        }
+                    }
+                    rgba = output;
+                    width = w;
+                    height = h;
+                    return true;
+                }
+                finally
+                {
+                    bitmap.UnlockBits(data);
+                }
+            }
+            catch
+            {
+                return false;
+            }
         }
 
         internal static Vector2 ResolveLogicalSize(Vector2 sourcePixelSize, bool isHighResolution, Vector2? pairedStandardSize)

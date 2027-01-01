@@ -547,6 +547,25 @@ namespace Nullscent.Skin
             byte[] transparentResult = SkinAssetResolver.ResizeBilinear(transparentSource, 2, 1, 1, 1);
             Assert(transparentResult[3] == 0,
                 "Downscaling fully transparent pixels must keep the resulting alpha transparent.");
+
+            // Eje independiente al limitar por maxTextureLimit: preserva 100% de nitidez horizontal y hasta 16384px en HiDef
+            var (upW1, upH1) = SkinAssetResolver.ComputeUploadDimensions(148, 20000, 16384);
+            Assert(upW1 == 148 && upH1 == 16384,
+                $"Tall LN textures must clamp each axis independently up to 16384 on HiDef (got {upW1}x{upH1}, expected 148x16384).");
+            var (upW2, upH2) = SkinAssetResolver.ComputeUploadDimensions(138, 32768, 2048);
+            Assert(upW2 == 138 && upH2 == 2048,
+                $"Tall LN textures on Reach profile must preserve horizontal width (got {upW2}x{upH2}, expected 138x2048).");
+
+            // Fallback GDI+ para imágenes TIFF renombradas a .png en skins de osu!mania
+            using var tiffBmp = new System.Drawing.Bitmap(4, 2, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+            tiffBmp.SetPixel(0, 0, System.Drawing.Color.FromArgb(200, 10, 120, 240));
+            using var tiffStream = new MemoryStream();
+            tiffBmp.Save(tiffStream, System.Drawing.Imaging.ImageFormat.Tiff);
+            tiffStream.Position = 0;
+            Assert(SkinAssetResolver.TryDecodeImageRgba(tiffStream, out byte[] tiffRgba, out int tw, out int th),
+                "TIFF images renamed as .png must decode via GDI+ fallback.");
+            Assert(tw == 4 && th == 2 && tiffRgba[0] == 10 && tiffRgba[1] == 120 && tiffRgba[2] == 240 && tiffRgba[3] == 200,
+                $"TIFF RGBA channel order must match R,G,B,A (got {tiffRgba[0]},{tiffRgba[1]},{tiffRgba[2]},{tiffRgba[3]}).");
         }
 
         private static void TestResolvedCollectionsAreReadOnlySnapshots()

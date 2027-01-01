@@ -637,19 +637,26 @@ namespace Nullscent.Skin
                         internalLane.ReceptorAsset, internalProfile.ReceptorStyle.Asset },
                     profile.ReceptorStyle.Timing, profile.ReceptorStyle.Animate) ?? receptor;
 
+                string? conventionalSuffix = sourceDefinition.Provider == SkinProviderKind.OsuLegacy
+                    ? LegacyManiaSkinAdapter.ResolveLegacyColumnSuffix(profile.KeyCount, i, 0) : null;
+                string? conventionalNote = conventionalSuffix != null ? $"mania-note{conventionalSuffix}" : null;
+                string? conventionalHead = conventionalSuffix != null ? $"mania-note{conventionalSuffix}H" : null;
+                string? conventionalBody = conventionalSuffix != null ? $"mania-note{conventionalSuffix}L" : null;
+                string? conventionalTail = conventionalSuffix != null ? $"mania-note{conventionalSuffix}T" : null;
+
                 string? headName = First(lane.LongHeadAsset, profile.LongHeadStyle.Asset);
                 var head = ResolveAnimationCascade("hold head", profile.LongHeadStyle.FramesPerSecond ?? 60, internalOnly,
-                    new[] { headName, noteName },
+                    new[] { headName, conventionalHead, noteName, conventionalNote },
                     new[] { internalLane.LongHeadAsset, internalProfile.LongHeadStyle.Asset,
                         internalLane.NoteAsset, internalProfile.NoteStyle.Asset },
                     profile.LongHeadStyle.Timing, profile.LongHeadStyle.Animate) ?? note;
                 string? bodyName = First(lane.LongBodyAsset, profile.LongBodyStyle.Asset);
                 var body = ResolveAnimationCascade("hold body", profile.LongBodyStyle.FramesPerSecond ?? 30, internalOnly,
-                    new[] { bodyName }, new[] { internalLane.LongBodyAsset, internalProfile.LongBodyStyle.Asset },
+                    new[] { bodyName, conventionalBody }, new[] { internalLane.LongBodyAsset, internalProfile.LongBodyStyle.Asset },
                     profile.LongBodyStyle.Timing, profile.LongBodyStyle.Animate);
                 string? tailName = First(lane.LongTailAsset, profile.LongTailStyle.Asset);
                 var tail = ResolveAnimationCascade("hold tail", profile.LongTailStyle.FramesPerSecond ?? 60, internalOnly,
-                    new[] { tailName, headName, noteName },
+                    new[] { tailName, conventionalTail, headName, conventionalHead, noteName, conventionalNote },
                     new[] { internalLane.LongTailAsset, internalProfile.LongTailStyle.Asset,
                         internalLane.LongHeadAsset, internalProfile.LongHeadStyle.Asset,
                         internalLane.NoteAsset, internalProfile.NoteStyle.Asset },

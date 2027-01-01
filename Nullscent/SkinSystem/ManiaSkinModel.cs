@@ -522,7 +522,7 @@ namespace Nullscent.Skin
             };
         }
 
-        private static string ResolveLegacyColumnSuffix(int keyCount, int columnIndex, int specialStyle)
+        internal static string ResolveLegacyColumnSuffix(int keyCount, int columnIndex, int specialStyle)
         {
             // The published conventional key layout assigns S to the centre lane
             // for odd keycounts through 9K. SpecialStyle can move that artwork to

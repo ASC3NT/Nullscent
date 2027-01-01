@@ -55,6 +55,9 @@ namespace Nullscent.Gameplay
         private ManiaReplayPlayer? _replayPlayer;
         private readonly ManiaReplayRecorder _replayRecorder = new();
         internal ManiaReplay? ExternalReplay { get; set; }
+        private KeyOverlayTracker? _keyOverlayTracker;
+        private ManiaKeyOverlayRenderer? _keyOverlayRenderer;
+        private bool _wasWindowActive = true;
 
         // Recurso optimizado para primitivas 2D
         private Texture2D? _whitePixel;
@@ -236,6 +239,7 @@ namespace Nullscent.Gameplay
             }
 
             SetupColumnBindings(_maniaBeatmap.KeyCount);
+            InitializeKeyOverlay(_maniaBeatmap.KeyCount);
 
             // Configuración del track de audio relativo a la ruta del mapa
             if (_prepared.Audio is { } audio)
@@ -540,9 +544,15 @@ namespace Nullscent.Gameplay
             _previousSkipMousePos = mousePos;
             _previousSkipLeftDown = leftDown;
 
+            if (!_game.IsActive && _wasWindowActive)
+                _keyOverlayTracker?.OnPauseOrFocusLost(_currentTime);
+            _wasWindowActive = _game.IsActive;
+
             // Age the HUD in real milliseconds while leaving offsets in beatmap
             // time, the same domain as the hit windows.
             _hitErrorBar?.Update(_currentTime / playbackRate);
+            if (_keyOverlayTracker != null && KeyOverlayTracker.ShouldRender(_settings.KeyOverlayVisibility, _keyOverlayTracker.InputSource))
+                _keyOverlayTracker.Update(_currentTime);
 
             if (_replayPlayer != null)
             {
@@ -552,6 +562,7 @@ namespace Nullscent.Gameplay
                     double target = Math.Min(_lastObjectEndTime, _currentTime + 5000.0);
                     _gameplayClock.Seek(target);
                     _currentTime = _gameplayClock.CurrentTime;
+                    _keyOverlayTracker?.OnTimeDiscontinuity(_currentTime);
                 }
                 else if (keyboardState.IsKeyDown(Keys.F6) && _previousKeyboardState.IsKeyUp(Keys.F6))
                 {
@@ -681,11 +692,13 @@ namespace Nullscent.Gameplay
                 if (input.Pressed)
                 {
                     _replayRecorder.Record(input.Column, input.Time, true);
+                    NotifyKeyOverlay(input.Column, input.Time, true);
                     _playfield.HandleKeyPress(input.Column, input.Time, _scoreProcessor);
                 }
                 else
                 {
                     _replayRecorder.Record(input.Column, input.Time, false);
+                    NotifyKeyOverlay(input.Column, input.Time, false);
                     _playfield.HandleKeyRelease(input.Column, input.Time, _scoreProcessor);
                 }
             }
@@ -713,11 +726,13 @@ namespace Nullscent.Gameplay
                 {
                     // Sincronizar el input exactamente con el reloj de audio
                     _replayRecorder.Record(column, _currentTime, true);
+                    NotifyKeyOverlay(column, _currentTime, true);
                     _playfield.HandleKeyPress(column, _currentTime, _scoreProcessor);
                 }
                 else if (!isPressed && wasPressed)
                 {
                     _replayRecorder.Record(column, _currentTime, false);
+                    NotifyKeyOverlay(column, _currentTime, false);
                     _playfield.HandleKeyRelease(column, _currentTime, _scoreProcessor);
                 }
             }
@@ -805,6 +820,13 @@ namespace Nullscent.Gameplay
             {
                 _hitErrorBar?.Draw(_spriteBatch, _whitePixel, _fontRenderer, _settings.HitErrorBarStyle,
                     _settings.ScoreMeterScale, _game.WindowWidth, _game.WindowHeight);
+            }
+
+            // Draw modular key overlay if active for current input source
+            if (_loadingScreen?.IsActive != true && _keyOverlayTracker != null && _keyOverlayRenderer != null)
+            {
+                _keyOverlayRenderer.Draw(_keyOverlayTracker, _settings, _currentTime,
+                    _game.WindowWidth, _game.WindowHeight, _playfield.StageBounds, _audioEngine.RateMultiplier);
             }
 
             // Draw loading screen overlay on top of everything if active
@@ -984,6 +1006,7 @@ namespace Nullscent.Gameplay
         private void Pause()
         {
             _isPaused = true;
+            _keyOverlayTracker?.OnPauseOrFocusLost(_currentTime);
             _gameplayClock?.Pause();
             _pauseOverlay?.Show();
         }
@@ -1038,11 +1061,53 @@ namespace Nullscent.Gameplay
         {
             if (_playfield == null || _scoreProcessor == null) return;
             if (!_scoreProcessor.UsesScoreV1) _playfield.AdvanceLogicTo(column, time, _scoreProcessor);
+            NotifyKeyOverlay(column, time, pressed);
             if (pressed)
                 _playfield.HandleKeyPress(column, time, _scoreProcessor);
             else
                 _playfield.HandleKeyRelease(column, time, _scoreProcessor);
         }
+
+        private void InitializeKeyOverlay(int keyCount)
+        {
+            var labels = new string[keyCount];
+            for (int col = 0; col < keyCount; col++)
+                labels[col] = _columnBindings.TryGetValue(col, out var k) ? FormatKeyLabel(k) : $"K{col + 1}";
+
+            var source = _replayPlayer != null
+                ? (_replayPlayer.Replay.IsAutoplay ? KeyOverlayInputSource.Autoplay : KeyOverlayInputSource.Replay)
+                : KeyOverlayInputSource.Player;
+
+            _keyOverlayTracker = new KeyOverlayTracker(keyCount, labels, source);
+            _keyOverlayRenderer = new ManiaKeyOverlayRenderer(_graphicsDevice, _spriteBatch, _fontRenderer!);
+        }
+
+        private void NotifyKeyOverlay(int column, double timeMs, bool pressed)
+        {
+            if (_keyOverlayTracker == null)
+                return;
+            if (!KeyOverlayTracker.ShouldRender(_settings.KeyOverlayVisibility, _keyOverlayTracker.InputSource))
+                return;
+
+            if (pressed)
+                _keyOverlayTracker.OnKeyPress(column, timeMs);
+            else
+                _keyOverlayTracker.OnKeyRelease(column, timeMs);
+        }
+
+        private static string FormatKeyLabel(Keys key) => key switch
+        {
+            Keys.Space => "SPC",
+            Keys.OemSemicolon => ";",
+            Keys.OemComma => ",",
+            Keys.OemPeriod => ".",
+            Keys.OemQuestion => "/",
+            Keys.OemQuotes => "'",
+            Keys.LeftShift or Keys.RightShift => "SHF",
+            Keys.D0 => "0", Keys.D1 => "1", Keys.D2 => "2", Keys.D3 => "3", Keys.D4 => "4",
+            Keys.D5 => "5", Keys.D6 => "6", Keys.D7 => "7", Keys.D8 => "8", Keys.D9 => "9",
+            _ => key.ToString().Length > 3 ? key.ToString()[..3].ToUpperInvariant() : key.ToString().ToUpperInvariant()
+        };
 
         private void HandleFail()
         {
@@ -1223,6 +1288,7 @@ namespace Nullscent.Gameplay
             SafeDispose(ref _failOverlay, nameof(_failOverlay));
             SafeDispose(ref _playfield, nameof(_playfield));
             SafeDispose(ref _hud, nameof(_hud));
+            SafeDispose(ref _keyOverlayRenderer, nameof(_keyOverlayRenderer));
             SafeDispose(ref _loadingScreen, nameof(_loadingScreen));
 
             _isInitialized = false;

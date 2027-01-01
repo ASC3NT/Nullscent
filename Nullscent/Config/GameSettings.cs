@@ -19,6 +19,25 @@ namespace Nullscent.Config
         Legacy
     }
 
+    public enum KeyOverlayVisibility
+    {
+        Off,
+        ReplaysOnly,
+        Always
+    }
+
+    public enum KeyOverlayStyle
+    {
+        Flow,
+        Compact
+    }
+
+    public enum KeyOverlayPosition
+    {
+        Right,
+        Left
+    }
+
     public enum ManiaGameplayRuleset
     {
         Stable,
@@ -302,6 +321,15 @@ namespace Nullscent.Config
         public float ScoreMeterScale { get; set; } = 1f;
 
         /// <summary>
+        /// Visibilidad del overlay de teclas en gameplay (Desactivado, Solo replays, Siempre).
+        /// </summary>
+        public KeyOverlayVisibility KeyOverlayVisibility { get; set; } = KeyOverlayVisibility.ReplaysOnly;
+        public KeyOverlayStyle KeyOverlayStyle { get; set; } = KeyOverlayStyle.Flow;
+        public KeyOverlayPosition KeyOverlayPosition { get; set; } = KeyOverlayPosition.Right;
+        public bool KeyOverlayShowKps { get; set; } = true;
+        public float KeyOverlayScale { get; set; } = 1.0f;
+
+        /// <summary>
         /// Mostrar divisores de lanes.
         /// </summary>
         public bool ShowLaneDividers { get; set; } = true;
@@ -480,6 +508,13 @@ namespace Nullscent.Config
                 GameplayRuleset = ManiaGameplayRuleset.Stable;
             if (!Enum.IsDefined(PresentationBackend))
                 PresentationBackend = PresentationBackend.FlipModel;
+            if (!Enum.IsDefined(KeyOverlayVisibility))
+                KeyOverlayVisibility = KeyOverlayVisibility.ReplaysOnly;
+            if (!Enum.IsDefined(KeyOverlayStyle))
+                KeyOverlayStyle = KeyOverlayStyle.Flow;
+            if (!Enum.IsDefined(KeyOverlayPosition))
+                KeyOverlayPosition = KeyOverlayPosition.Right;
+            KeyOverlayScale = float.IsFinite(KeyOverlayScale) ? Math.Clamp(KeyOverlayScale, 0.5f, 1.5f) : 1.0f;
             ScoreMeterScale = float.IsFinite(ScoreMeterScale) ? Math.Clamp(ScoreMeterScale, 0.5f, 3f) : 1f;
         }
 
@@ -523,6 +558,11 @@ namespace Nullscent.Config
             ShowHitErrorBar = defaults.ShowHitErrorBar;
             HitErrorBarStyle = defaults.HitErrorBarStyle;
             ScoreMeterScale = defaults.ScoreMeterScale;
+            KeyOverlayVisibility = defaults.KeyOverlayVisibility;
+            KeyOverlayStyle = defaults.KeyOverlayStyle;
+            KeyOverlayPosition = defaults.KeyOverlayPosition;
+            KeyOverlayShowKps = defaults.KeyOverlayShowKps;
+            KeyOverlayScale = defaults.KeyOverlayScale;
             ShowLaneDividers = defaults.ShowLaneDividers;
             NoteSpeedMultiplier = defaults.NoteSpeedMultiplier;
             IgnoreBeatmapSamples = defaults.IgnoreBeatmapSamples;

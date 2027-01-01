@@ -385,6 +385,55 @@ namespace Nullscent.Screens
                 () => $"{_settings.ScoreMeterScale:F1}x"
             ));
 
+            AddSelector(
+                "Overlay de teclas",
+                new[] { "Desactivado", "Solo replays", "Siempre" },
+                () => (int)_settings.KeyOverlayVisibility,
+                index =>
+                {
+                    if (index < 0 || index > 2) return;
+                    _settings.KeyOverlayVisibility = (KeyOverlayVisibility)index;
+                    _settings.Save();
+                });
+
+            AddSelector(
+                "Estilo del overlay",
+                new[] { "Flujo", "Compacto" },
+                () => (int)_settings.KeyOverlayStyle,
+                index =>
+                {
+                    if (index < 0 || index > 1) return;
+                    _settings.KeyOverlayStyle = (KeyOverlayStyle)index;
+                    _settings.Save();
+                });
+
+            AddSelector(
+                "Posición del overlay",
+                new[] { "Derecha", "Izquierda" },
+                () => (int)_settings.KeyOverlayPosition,
+                index =>
+                {
+                    if (index < 0 || index > 1) return;
+                    _settings.KeyOverlayPosition = (KeyOverlayPosition)index;
+                    _settings.Save();
+                });
+
+            AddToggle(
+                "Mostrar KPS en overlay",
+                () => _settings.KeyOverlayShowKps,
+                val =>
+                {
+                    _settings.KeyOverlayShowKps = val;
+                    _settings.Save();
+                });
+
+            AddSlider(
+                "Escala del overlay",
+                0.5f, 1.5f,
+                () => _settings.KeyOverlayScale,
+                val => _settings.KeyOverlayScale = Math.Clamp(MathF.Round(val * 20f) / 20f, 0.5f, 1.5f),
+                val => $"{val:F2}x");
+
             _settingItems.Add(OverlaySettingItem.CreateSlider(
                 "Velocidad de desplazamiento",
                 1.0f, 40.0f,

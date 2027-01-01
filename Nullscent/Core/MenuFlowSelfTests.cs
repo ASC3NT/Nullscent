@@ -20,6 +20,7 @@ namespace Nullscent.Core
         {
             UiPaletteSelfTests.RunAll();
             Rulesets.Mania.Replays.ReplaySelfTests.RunAll();
+            TestKeyOverlayTracker();
             var control = new Rectangle(10, 450, 110, 22);
             var options = UiDropdown.Bounds(control, 600, 6);
             Check(options.Bottom == control.Top && UiDropdown.Hit(options, options.Location, 3) == 3 &&
@@ -1269,6 +1270,85 @@ namespace Nullscent.Core
                 Check(flip.IsDisabledForSession && !flip.IsExperimentalExclusiveEnabled,
                     "ConfigureForSession(LegacyDxgi) disables flip for session");
             }
+        }
+
+        private static void TestKeyOverlayTracker()
+        {
+            using var _ = (IDisposable?)null;
+
+            // 1. Visibilidad según origen (Player / Replay / Autoplay)
+            Check(!Rulesets.Mania.UI.KeyOverlayTracker.ShouldRender(KeyOverlayVisibility.Off, Rulesets.Mania.UI.KeyOverlayInputSource.Player) &&
+                  !Rulesets.Mania.UI.KeyOverlayTracker.ShouldRender(KeyOverlayVisibility.Off, Rulesets.Mania.UI.KeyOverlayInputSource.Replay),
+                "KeyOverlay Off disables rendering for all sources");
+            Check(!Rulesets.Mania.UI.KeyOverlayTracker.ShouldRender(KeyOverlayVisibility.ReplaysOnly, Rulesets.Mania.UI.KeyOverlayInputSource.Player) &&
+                  Rulesets.Mania.UI.KeyOverlayTracker.ShouldRender(KeyOverlayVisibility.ReplaysOnly, Rulesets.Mania.UI.KeyOverlayInputSource.Replay) &&
+                  Rulesets.Mania.UI.KeyOverlayTracker.ShouldRender(KeyOverlayVisibility.ReplaysOnly, Rulesets.Mania.UI.KeyOverlayInputSource.Autoplay),
+                "KeyOverlay ReplaysOnly renders only for Replay and Autoplay");
+            Check(Rulesets.Mania.UI.KeyOverlayTracker.ShouldRender(KeyOverlayVisibility.Always, Rulesets.Mania.UI.KeyOverlayInputSource.Player),
+                "KeyOverlay Always renders for Player");
+
+            // 2. Compatibilidad 4K, 7K y 10K + chords + jacks + protección contra duplicados
+            Span<Rulesets.Mania.UI.KeyOverlayNormalizedSpan> spans = stackalloc Rulesets.Mania.UI.KeyOverlayNormalizedSpan[16];
+            foreach (int keyCount in new[] { 4, 7, 10 })
+            {
+                var tracker = new Rulesets.Mania.UI.KeyOverlayTracker(keyCount, null, Rulesets.Mania.UI.KeyOverlayInputSource.Player);
+                Check(tracker.KeyCount == keyCount, $"KeyOverlay initializes cleanly for {keyCount}K");
+
+                // Chord simultáneo en todas las columnas a t=1000ms
+                for (int c = 0; c < keyCount; c++)
+                    tracker.OnKeyPress(c, 1000.0);
+                // Repetición duplicada (p. ej. repeat del SO) debe ignorarse
+                tracker.OnKeyPress(0, 1010.0);
+                Check(tracker.GetColumnPressCount(0) == 1 && tracker.CurrentKps == keyCount && tracker.PeakKps == keyCount,
+                    $"{keyCount}K chord counts exact presses and ignores duplicate press without release");
+
+                // Mantener columna 0 (LN) y soltar resto a t=1050ms
+                for (int c = 1; c < keyCount; c++)
+                    tracker.OnKeyRelease(c, 1050.0);
+                Check(tracker.IsColumnPressed(0) && !tracker.IsColumnPressed(keyCount - 1),
+                    $"{keyCount}K tracks held LN independently of released taps");
+
+                // Jack rápido en columna 1 (5 pulsaciones en 400ms)
+                for (int j = 0; j < 5; j++)
+                {
+                    double t = 1100.0 + j * 80.0;
+                    tracker.OnKeyPress(1, t);
+                    tracker.OnKeyRelease(1, t + 30.0);
+                }
+                tracker.Update(1500.0);
+                Check(tracker.GetColumnPressCount(1) == 6 && tracker.CurrentKps == keyCount + 5 && tracker.PeakKps == keyCount + 5,
+                    $"{keyCount}K rapid jack updates KPS sliding window and peak accurately");
+
+                // Verificar spans visibles proyectados a [0, 1] sin asignaciones
+                int n0 = tracker.CopyVisibleSpans(0, 1500.0, 600.0, spans);
+                Check(n0 == 1 && spans[0].IsActive && spans[0].Bottom01 == 0f && spans[0].Top01 > 0.8f,
+                    $"{keyCount}K held LN produces active span anchored at bottom");
+
+                // Pausa / pérdida de foco cierra la LN retenida limpiamente
+                tracker.OnPauseOrFocusLost(1550.0);
+                Check(!tracker.IsColumnPressed(0), $"{keyCount}K pause/focus-loss releases held keys");
+
+                // Ventana KPS decae tras >1000ms sin nuevas pulsaciones, conservando PeakKps
+                tracker.Update(2600.0);
+                Check(tracker.CurrentKps == 0 && tracker.PeakKps == keyCount + 5,
+                    $"{keyCount}K sliding KPS decays to 0 while preserving PeakKps");
+
+                // Discontinuidad temporal (seek/bucle) limpia spans y KPS sin borrar contadores totales
+                tracker.OnKeyPress(0, 2700.0);
+                tracker.OnTimeDiscontinuity(500.0);
+                Check(!tracker.IsColumnPressed(0) && tracker.CurrentKps == 0 && tracker.GetColumnPressCount(0) == 2,
+                    $"{keyCount}K time discontinuity clears active spans/KPS and preserves totals");
+            }
+
+            // 3. Validación de GameSettings para KeyOverlay
+            var s = new GameSettings
+            {
+                KeyOverlayScale = float.NaN,
+                KeyOverlayVisibility = (KeyOverlayVisibility)99
+            };
+            s.Validate();
+            Check(s.KeyOverlayScale == 1.0f && s.KeyOverlayVisibility == KeyOverlayVisibility.ReplaysOnly,
+                "GameSettings.Validate clamps invalid KeyOverlayScale and enum values");
         }
 
         private static void TestScoreStorage()

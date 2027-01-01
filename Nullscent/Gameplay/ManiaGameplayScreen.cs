@@ -1136,6 +1136,7 @@ namespace Nullscent.Gameplay
             _hudWidgetHost.Register(new MapProgressWidget());
             _hudWidgetHost.Register(new PracticeCountersWidget());
             _hudWidgetHost.Register(new LiveStatsWidget());
+            _hudWidgetHost.ApplyLayout(_game.HudPresetManager?.ActiveLayout);
         }
 
         private GameplayHudSnapshot BuildHudSnapshot()

@@ -21,6 +21,7 @@ namespace Nullscent.Core
             UiPaletteSelfTests.RunAll();
             Rulesets.Mania.Replays.ReplaySelfTests.RunAll();
             PlayerData.PlayerDataSelfTests.RunAll();
+            Profiles.Phase4SelfTests.RunAll();
             TestKeyOverlayTracker();
             TestAdaptiveUiLayouts();
             var control = new Rectangle(10, 450, 110, 22);

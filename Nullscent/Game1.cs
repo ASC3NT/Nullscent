@@ -7,8 +7,10 @@ using Nullscent.Audio;
 using Nullscent.Beatmap;
 using Nullscent.Config;
 using Nullscent.Core;
+using Nullscent.Core.Profiles;
 using Nullscent.Gameplay;
 using Nullscent.IO;
+using Nullscent.Rulesets.Mania.UI;
 using Nullscent.Skin;
 using Nullscent.UI;
 using Nullscent.Screens;
@@ -79,6 +81,9 @@ namespace Nullscent
         private FileDropManager? _fileDropManager;
         private TrueTypeFontRenderer? _fontRenderer;
         private SettingsOverlay? _settingsOverlay;
+        private PracticeProfileManager? _profileManager;
+        private HudPresetManager? _hudPresetManager;
+        private HudEditorOverlay? _hudEditorOverlay;
 
         // Control rápido global de volumen
         private readonly VolumeControlOverlay _volumeOverlay = new();
@@ -168,6 +173,9 @@ namespace Nullscent
         public TrueTypeFontRenderer FontRenderer => _fontRenderer!;
         internal UiContext Ui => new(UiTheme.Current, new UiScale(WindowWidth, WindowHeight), FontRenderer);
         internal ThemeManager ThemeManager => _themeManager;
+        internal PracticeProfileManager ProfileManager => _profileManager!;
+        internal HudPresetManager HudPresetManager => _hudPresetManager!;
+        internal bool IsHudEditorOpen => _hudEditorOverlay?.IsOpen == true;
         public AudioEngine AudioEngine => _audioEngine!;
         public HitSoundPlayer HitSoundPlayer => _hitSoundPlayer!;
         public GameSettings Settings => _settings;
@@ -540,6 +548,10 @@ namespace Nullscent
 
             // Crear directorios necesarios en DataDirectory con salvaguardas para biblioteca externa
             NullscentPaths.Current.EnsureBaseDirectories();
+            _profileManager = new PracticeProfileManager(NullscentPaths.Current.ProfilesDirectory);
+            _profileManager.Reload();
+            _hudPresetManager = new HudPresetManager(NullscentPaths.Current.HudLayoutFilePath, NullscentPaths.Current.HudPresetsDirectory);
+            _hudPresetManager.LoadOrDefault();
             string resolvedSongsDir = _settings.ResolveSongsDirectory();
             try
             {
@@ -703,6 +715,7 @@ namespace Nullscent
             // Inicializar SettingsOverlay deslizable global
             _settingsOverlay = new SettingsOverlay(this, _inputManager!, _fontRenderer!);
             _settingsOverlay.Initialize();
+            _hudEditorOverlay = new HudEditorOverlay(this, _hudPresetManager!, SyncSettingsFromHudLayout);
 
             Console.WriteLine("[Game1] Content loaded");
         }
@@ -857,6 +870,14 @@ namespace Nullscent
                     _transitionAlpha = Math.Max(0.0, _transitionAlpha - gameTime.ElapsedGameTime.TotalSeconds * 4.0); // 250ms de fundido
                 }
 
+                if (_hudEditorOverlay?.IsOpen == true)
+                {
+                    _hudEditorOverlay.Update(gameTime);
+                    _audioEngine?.Update();
+                    base.Update(gameTime);
+                    return;
+                }
+
                 bool modalBeforeUpdate = SettingsOwnInput;
                 _settingsOverlay?.Update(gameTime);
                 bool modal = UiInputRouter.Consumed(modalBeforeUpdate, SettingsOwnInput);
@@ -986,6 +1007,10 @@ namespace Nullscent
                 // Dibujar settings overlay deslizable por encima
                 _settingsOverlay?.Draw(gameTime);
 
+                // Dibujar editor visual de HUD si está abierto (0 coste cuando está cerrado)
+                if (_hudEditorOverlay?.IsOpen == true && _spriteBatch != null)
+                    _hudEditorOverlay.Draw(_spriteBatch);
+
                 // Dibujar transición de fundido
                 if (_transitionAlpha > 0 && _fadeTexture != null && _spriteBatch != null)
                 {
@@ -1017,7 +1042,7 @@ namespace Nullscent
 
                 DrawDisplayTransitionOverlay();
 
-                _menuCursor?.Draw(this, gameTime, SettingsOwnInput ||
+                _menuCursor?.Draw(this, gameTime, SettingsOwnInput || IsHudEditorOpen ||
                     _stateManager?.CurrentScreen is not ManiaGameplayScreen gameplay || gameplay.ShowsMenuCursor);
 
                 if (renderTarget != null)
@@ -1140,6 +1165,84 @@ namespace Nullscent
         {
             _pendingWindowSize = null;
             _displayController.Request(width, height, mode);
+        }
+
+        internal void OpenHudEditor()
+        {
+            if (_stateManager?.CurrentScreen is ManiaGameplayScreen || _menuLibrarySuspended)
+            {
+                Notify("Cierra la partida actual antes de abrir el editor visual de HUD.", NoticeKind.Warning);
+                return;
+            }
+            if (_settingsOverlay?.IsOpen == true)
+                _settingsOverlay.Toggle();
+            _hudEditorOverlay?.Open();
+        }
+
+        internal void ApplyHudPreset(string presetName)
+        {
+            if (_hudPresetManager == null) return;
+            var preset = HudPresetManager.CreateBuiltInPreset(presetName);
+            _hudPresetManager.SaveActiveLayout(preset);
+            SyncSettingsFromHudLayout(preset);
+            Notify($"Preset de HUD aplicado: {preset.Name}");
+        }
+
+        internal void SyncSettingsFromHudLayout(HudLayoutPreset layout)
+        {
+            var err = layout.FindWidget("hit-error-bar");
+            if (err != null) _settings.ShowHitErrorBar = err.Enabled;
+            var ko = layout.FindWidget("key-overlay");
+            if (ko != null)
+            {
+                _settings.KeyOverlayVisibility = !ko.Enabled ? KeyOverlayVisibility.Off
+                    : (ko.VisibilityScope.HasFlag(HudVisibilityScope.Gameplay) ? KeyOverlayVisibility.Always : KeyOverlayVisibility.ReplaysOnly);
+                _settings.KeyOverlayStyle = string.Equals(ko.VisualStyle, "Compact", StringComparison.OrdinalIgnoreCase)
+                    ? KeyOverlayStyle.Compact : KeyOverlayStyle.Flow;
+                _settings.KeyOverlayScale = Math.Clamp(ko.Scale, 0.5f, 1.5f);
+            }
+            var pc = layout.FindWidget("practice-counters");
+            if (pc != null) _settings.ShowPracticeCounters = pc.Enabled;
+            var ls = layout.FindWidget("live-stats");
+            if (ls != null) _settings.ShowLiveStatsHud = ls.Enabled;
+            var mp = layout.FindWidget("map-progress");
+            if (mp != null)
+            {
+                _settings.MapProgressStyle = !mp.Enabled ? MapProgressStyle.Off
+                    : string.Equals(mp.VisualStyle, "BarWithText", StringComparison.OrdinalIgnoreCase) ? MapProgressStyle.BarWithText
+                    : string.Equals(mp.VisualStyle, "Circular", StringComparison.OrdinalIgnoreCase) ? MapProgressStyle.Circular
+                    : MapProgressStyle.HorizontalBar;
+            }
+            _settings.Save();
+        }
+
+        internal bool ApplyPracticeProfile(string profileName)
+        {
+            if (_profileManager == null) return false;
+            if (_stateManager?.CurrentScreen is ManiaGameplayScreen || _menuLibrarySuspended)
+            {
+                Notify("No se puede cambiar de perfil durante gameplay o preparación de mapas.", NoticeKind.Warning);
+                return false;
+            }
+            var profile = _profileManager.FindByName(profileName);
+            if (profile == null) return false;
+
+            bool ok = _profileManager.TryApplyToSettings(
+                profile,
+                _settings,
+                () => _settings.TrySave(),
+                skinDir => { if (!string.IsNullOrWhiteSpace(skinDir)) SelectSkin(skinDir); });
+            if (ok)
+            {
+                if (!string.IsNullOrWhiteSpace(profile.LinkedHudPresetName))
+                    ApplyHudPreset(profile.LinkedHudPresetName);
+                Notify($"Perfil de práctica aplicado: {profile.Name}");
+            }
+            else
+            {
+                Notify("No se pudo guardar la configuración al aplicar el perfil; se conservaron los ajustes previos.", NoticeKind.Error);
+            }
+            return ok;
         }
 
         public bool SetPresentationBackend(PresentationBackend backend)

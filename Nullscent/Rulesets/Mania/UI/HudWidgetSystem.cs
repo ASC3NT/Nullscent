@@ -22,6 +22,12 @@ namespace Nullscent.Rulesets.Mania.UI
         BottomRight
     }
 
+    public enum HudAnchorReference
+    {
+        Viewport,
+        Playfield
+    }
+
     [Flags]
     public enum HudVisibilityScope
     {
@@ -42,13 +48,44 @@ namespace Nullscent.Rulesets.Mania.UI
         public string WidgetId { get; set; } = string.Empty;
         public bool Enabled { get; set; } = true;
         public HudVisibilityScope VisibilityScope { get; set; } = HudVisibilityScope.All;
+        public HudAnchorReference AnchorReference { get; set; } = HudAnchorReference.Viewport;
         public HudAnchor Anchor { get; set; } = HudAnchor.TopLeft;
         public float OffsetX { get; set; }
         public float OffsetY { get; set; }
         public float Scale { get; set; } = 1.0f;
         public float Opacity { get; set; } = 1.0f;
+        public string? AccentHex { get; set; }
+        public string? VisualStyle { get; set; }
         public int RenderOrder { get; set; }
         public double UpdateIntervalMs { get; set; }
+
+        public HudWidgetLayoutConfig Clone() => new()
+        {
+            WidgetId = WidgetId,
+            Enabled = Enabled,
+            VisibilityScope = VisibilityScope,
+            AnchorReference = AnchorReference,
+            Anchor = Anchor,
+            OffsetX = OffsetX,
+            OffsetY = OffsetY,
+            Scale = Scale,
+            Opacity = Opacity,
+            AccentHex = AccentHex,
+            VisualStyle = VisualStyle,
+            RenderOrder = RenderOrder,
+            UpdateIntervalMs = UpdateIntervalMs
+        };
+
+        public void Validate()
+        {
+            if (!Enum.IsDefined(AnchorReference)) AnchorReference = HudAnchorReference.Viewport;
+            if (!Enum.IsDefined(Anchor)) Anchor = HudAnchor.TopLeft;
+            if (!float.IsFinite(OffsetX)) OffsetX = 0f;
+            if (!float.IsFinite(OffsetY)) OffsetY = 0f;
+            Scale = float.IsFinite(Scale) ? Math.Clamp(Scale, 0.5f, 2.0f) : 1.0f;
+            Opacity = float.IsFinite(Opacity) ? Math.Clamp(Opacity, 0.1f, 1.0f) : 1.0f;
+            if (!double.IsFinite(UpdateIntervalMs) || UpdateIntervalMs < 0.0) UpdateIntervalMs = 0.0;
+        }
 
         public bool MatchesSource(KeyOverlayInputSource source) => source switch
         {
@@ -59,23 +96,27 @@ namespace Nullscent.Rulesets.Mania.UI
         };
 
         /// <summary>
-        /// Proyecta el anclaje + desplazamiento lógico (768p) a coordenadas de pantalla reales,
-        /// acotando el rectángulo al viewport para evitar clipping en 4:3 o ultrawide.
+        /// Proyecta el anclaje (Viewport o Playfield) + desplazamiento lógico (768p) a coordenadas de pantalla reales,
+        /// acotando visualmente al viewport SIN modificar nunca OffsetX/OffsetY originales guardados.
         /// </summary>
-        public Point ResolvePosition(int screenWidth, int screenHeight, int widgetWidth, int widgetHeight, int margin = 8)
+        public Point ResolvePosition(int screenWidth, int screenHeight, int widgetWidth, int widgetHeight, int margin = 8, Rectangle? playfieldBounds = null)
         {
             float unit = Math.Clamp(screenHeight / 768f, 0.65f, 1.5f);
+            Rectangle refRect = (AnchorReference == HudAnchorReference.Playfield && playfieldBounds.HasValue)
+                ? playfieldBounds.Value
+                : new Rectangle(margin, margin, Math.Max(1, screenWidth - margin * 2), Math.Max(1, screenHeight - margin * 2));
+
             int baseX = Anchor switch
             {
-                HudAnchor.TopCenter or HudAnchor.Center or HudAnchor.BottomCenter => (screenWidth - widgetWidth) / 2,
-                HudAnchor.TopRight or HudAnchor.MiddleRight or HudAnchor.BottomRight => screenWidth - widgetWidth - margin,
-                _ => margin
+                HudAnchor.TopCenter or HudAnchor.Center or HudAnchor.BottomCenter => refRect.Left + (refRect.Width - widgetWidth) / 2,
+                HudAnchor.TopRight or HudAnchor.MiddleRight or HudAnchor.BottomRight => refRect.Right - widgetWidth,
+                _ => refRect.Left
             };
             int baseY = Anchor switch
             {
-                HudAnchor.MiddleLeft or HudAnchor.Center or HudAnchor.MiddleRight => (screenHeight - widgetHeight) / 2,
-                HudAnchor.BottomLeft or HudAnchor.BottomCenter or HudAnchor.BottomRight => screenHeight - widgetHeight - margin,
-                _ => margin
+                HudAnchor.MiddleLeft or HudAnchor.Center or HudAnchor.MiddleRight => refRect.Top + (refRect.Height - widgetHeight) / 2,
+                HudAnchor.BottomLeft or HudAnchor.BottomCenter or HudAnchor.BottomRight => refRect.Bottom - widgetHeight,
+                _ => refRect.Top
             };
 
             int x = baseX + (int)MathF.Round(OffsetX * unit);
@@ -142,6 +183,7 @@ namespace Nullscent.Rulesets.Mania.UI
     internal sealed class HudWidgetHost : IDisposable
     {
         private readonly List<IHudWidget> _widgets = new();
+        private readonly Dictionary<string, HudWidgetLayoutConfig> _layouts = new(StringComparer.OrdinalIgnoreCase);
         private readonly Texture2D _pixel;
         private bool _disposed;
 
@@ -154,10 +196,41 @@ namespace Nullscent.Rulesets.Mania.UI
         public void Register(IHudWidget widget)
         {
             _widgets.Add(widget);
-            _widgets.Sort((a, b) => a.RenderOrder.CompareTo(b.RenderOrder));
+            _widgets.Sort((a, b) => GetEffectiveOrder(a).CompareTo(GetEffectiveOrder(b)));
         }
 
         public int Count => _widgets.Count;
+
+        public void ApplyLayout(HudLayoutPreset? preset)
+        {
+            _layouts.Clear();
+            if (preset == null) return;
+            for (int i = 0; i < preset.Widgets.Count; i++)
+            {
+                var cfg = preset.Widgets[i];
+                if (!string.IsNullOrWhiteSpace(cfg.WidgetId))
+                    _layouts[cfg.WidgetId] = cfg.Clone();
+            }
+            _widgets.Sort((a, b) => GetEffectiveOrder(a).CompareTo(GetEffectiveOrder(b)));
+        }
+
+        private int GetEffectiveOrder(IHudWidget widget) =>
+            _layouts.TryGetValue(widget.Id, out var cfg) ? cfg.RenderOrder : widget.RenderOrder;
+
+        private bool IsAllowedByLayout(IHudWidget widget, KeyOverlayInputSource source)
+        {
+            if (!_layouts.TryGetValue(widget.Id, out var cfg))
+                return true;
+            if (!cfg.Enabled)
+                return false;
+            return source switch
+            {
+                KeyOverlayInputSource.Player => (cfg.VisibilityScope & HudVisibilityScope.Gameplay) != 0,
+                KeyOverlayInputSource.Replay => (cfg.VisibilityScope & HudVisibilityScope.Replay) != 0,
+                KeyOverlayInputSource.Autoplay => (cfg.VisibilityScope & HudVisibilityScope.Autoplay) != 0,
+                _ => true
+            };
+        }
 
         public void Draw(SpriteBatch spriteBatch, TrueTypeFontRenderer font, in GameplayHudSnapshot snapshot, GameSettings settings)
         {
@@ -167,7 +240,7 @@ namespace Nullscent.Rulesets.Mania.UI
             for (int i = 0; i < _widgets.Count; i++)
             {
                 var widget = _widgets[i];
-                if (!widget.IsEnabled(settings, snapshot.InputSource))
+                if (!IsAllowedByLayout(widget, snapshot.InputSource) || !widget.IsEnabled(settings, snapshot.InputSource))
                     continue;
                 widget.Draw(spriteBatch, _pixel, font, in snapshot, settings);
             }

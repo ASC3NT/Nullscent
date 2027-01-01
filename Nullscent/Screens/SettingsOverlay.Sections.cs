@@ -483,6 +483,204 @@ namespace Nullscent.Screens
                     _settings.Save();
                 });
 
+            string[] hudPresetNames = new[]
+            {
+                Rulesets.Mania.UI.HudPresetManager.PresetMinimalista,
+                Rulesets.Mania.UI.HudPresetManager.PresetCompetitivo,
+                Rulesets.Mania.UI.HudPresetManager.PresetAnalisis,
+                Rulesets.Mania.UI.HudPresetManager.PresetPractica,
+                Rulesets.Mania.UI.HudPresetManager.PresetReplay,
+                Rulesets.Mania.UI.HudPresetManager.PresetPersonalizado
+            };
+            AddSelector(
+                "Preset de HUD",
+                hudPresetNames,
+                () =>
+                {
+                    string active = _game.HudPresetManager?.ActiveLayout.Name ?? Rulesets.Mania.UI.HudPresetManager.PresetPersonalizado;
+                    int idx = Array.FindIndex(hudPresetNames, n => string.Equals(n, active, StringComparison.OrdinalIgnoreCase));
+                    return idx >= 0 ? idx : hudPresetNames.Length - 1;
+                },
+                index =>
+                {
+                    if (index >= 0 && index < hudPresetNames.Length)
+                        _game.ApplyHudPreset(hudPresetNames[index]);
+                });
+
+            _settingItems.Add(OverlaySettingItem.CreateToggle(
+                "Editor visual de HUD",
+                () => _game.IsHudEditorOpen,
+                () => _game.OpenHudEditor(),
+                () => "Abrir editor…"));
+
+            _settingItems.Add(OverlaySettingItem.CreateSelector(
+                "Presets HUD (importar/exportar)",
+                new[] { "Importar preset HUD (.json)…", "Exportar preset HUD (.json)…" },
+                () => -1,
+                index =>
+                {
+                    try
+                    {
+                        if (index == 0)
+                        {
+                            using var dlg = new System.Windows.Forms.OpenFileDialog
+                            {
+                                Title = "Importar preset de HUD",
+                                Filter = "Preset de HUD (*.json)|*.json",
+                                CheckFileExists = true
+                            };
+                            if (dlg.ShowDialog() == System.Windows.Forms.DialogResult.OK)
+                            {
+                                var imported = _game.HudPresetManager.ImportPreset(dlg.FileName);
+                                _game.HudPresetManager.SaveActiveLayout(imported);
+                                _game.SyncSettingsFromHudLayout(imported);
+                                _game.Notify($"Preset HUD importado: {imported.Name}");
+                            }
+                        }
+                        else if (index == 1)
+                        {
+                            using var dlg = new System.Windows.Forms.SaveFileDialog
+                            {
+                                Title = "Exportar preset de HUD",
+                                Filter = "Preset de HUD (*.json)|*.json",
+                                DefaultExt = "json",
+                                FileName = "nullscent-hud-preset.json",
+                                OverwritePrompt = true
+                            };
+                            if (dlg.ShowDialog() == System.Windows.Forms.DialogResult.OK)
+                            {
+                                _game.HudPresetManager.ExportPreset(_game.HudPresetManager.ActiveLayout, dlg.FileName);
+                                _game.Notify($"Preset HUD exportado: {Path.GetFileName(dlg.FileName)}");
+                            }
+                        }
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
+                    {
+                        _game.Notify(ex.Message, NoticeKind.Warning, ex);
+                    }
+                }));
+
+            OverlaySettingItem? profileSelector = null;
+            string[] BuildProfileOptions()
+            {
+                var list = _game.ProfileManager?.Profiles;
+                if (list == null || list.Count == 0) return new[] { "Sin perfiles guardados" };
+                var arr = new string[list.Count];
+                for (int i = 0; i < list.Count; i++)
+                    arr[i] = list[i].BoundKeyCount.HasValue ? $"{list[i].Name} [{list[i].BoundKeyCount}K]" : list[i].Name;
+                return arr;
+            }
+            profileSelector = OverlaySettingItem.CreateSelector(
+                "Perfil de práctica activo",
+                BuildProfileOptions(),
+                () =>
+                {
+                    if (profileSelector != null) profileSelector.SelectorOptions = BuildProfileOptions();
+                    var list = _game.ProfileManager?.Profiles;
+                    string? active = _game.ProfileManager?.ActiveProfileName;
+                    if (list == null || string.IsNullOrEmpty(active)) return -1;
+                    for (int i = 0; i < list.Count; i++)
+                        if (string.Equals(list[i].Name, active, StringComparison.OrdinalIgnoreCase)) return i;
+                    return -1;
+                },
+                index =>
+                {
+                    var list = _game.ProfileManager?.Profiles;
+                    if (list != null && index >= 0 && index < list.Count)
+                        _game.ApplyPracticeProfile(list[index].Name);
+                });
+            _settingItems.Add(profileSelector);
+
+            _settingItems.Add(OverlaySettingItem.CreateSelector(
+                "Acciones de perfil de práctica",
+                new[]
+                {
+                    "Crear perfil desde ajustes actuales",
+                    "Duplicar perfil activo",
+                    "Vincular activo a 4K",
+                    "Vincular activo a 7K",
+                    "Quitar vínculo de keycount",
+                    "Eliminar perfil activo",
+                    "Importar perfil (.json)…",
+                    "Exportar perfil activo (.json)…"
+                },
+                () => -1,
+                index =>
+                {
+                    var mgr = _game.ProfileManager;
+                    if (mgr == null) return;
+                    try
+                    {
+                        if (index == 0)
+                        {
+                            var p = Core.Profiles.PracticeProfile.CaptureFrom(_settings, mgr.MakeUniqueName("Práctica"));
+                            p.LinkedHudPresetName = _game.HudPresetManager?.ActiveLayout.Name;
+                            mgr.SaveProfile(p, allowOverwrite: false);
+                            _game.Notify($"Perfil creado: {p.Name}");
+                        }
+                        else if (index == 1 && mgr.ActiveProfileName != null)
+                        {
+                            var dup = mgr.Duplicate(mgr.ActiveProfileName);
+                            if (dup != null) _game.Notify($"Perfil duplicado: {dup.Name}");
+                        }
+                        else if ((index == 2 || index == 3 || index == 4) && mgr.ActiveProfileName != null)
+                        {
+                            var cur = mgr.FindByName(mgr.ActiveProfileName);
+                            if (cur != null)
+                            {
+                                cur.BoundKeyCount = index == 2 ? 4 : index == 3 ? 7 : null;
+                                mgr.SaveProfile(cur, allowOverwrite: true);
+                                _game.Notify(cur.BoundKeyCount.HasValue
+                                    ? $"Perfil «{cur.Name}» vinculado a {cur.BoundKeyCount}K."
+                                    : $"Vínculo de keycount quitado de «{cur.Name}».");
+                            }
+                        }
+                        else if (index == 5 && mgr.ActiveProfileName != null)
+                        {
+                            string removed = mgr.ActiveProfileName;
+                            if (mgr.Delete(removed)) _game.Notify($"Perfil eliminado: {removed}");
+                        }
+                        else if (index == 6)
+                        {
+                            using var dlg = new System.Windows.Forms.OpenFileDialog
+                            {
+                                Title = "Importar perfil de práctica",
+                                Filter = "Perfil de práctica (*.json)|*.json",
+                                CheckFileExists = true
+                            };
+                            if (dlg.ShowDialog() == System.Windows.Forms.DialogResult.OK)
+                            {
+                                var imported = mgr.ImportProfile(dlg.FileName);
+                                _game.Notify($"Perfil importado: {imported.Name}");
+                            }
+                        }
+                        else if (index == 7 && mgr.ActiveProfileName != null)
+                        {
+                            var cur = mgr.FindByName(mgr.ActiveProfileName);
+                            if (cur != null)
+                            {
+                                using var dlg = new System.Windows.Forms.SaveFileDialog
+                                {
+                                    Title = "Exportar perfil de práctica",
+                                    Filter = "Perfil de práctica (*.json)|*.json",
+                                    DefaultExt = "json",
+                                    FileName = $"{Core.Profiles.PracticeProfileManager.SanitizeFileName(cur.Name)}.json",
+                                    OverwritePrompt = true
+                                };
+                                if (dlg.ShowDialog() == System.Windows.Forms.DialogResult.OK)
+                                {
+                                    mgr.ExportProfile(cur, dlg.FileName);
+                                    _game.Notify($"Perfil exportado: {Path.GetFileName(dlg.FileName)}");
+                                }
+                            }
+                        }
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
+                    {
+                        _game.Notify(ex.Message, NoticeKind.Warning, ex);
+                    }
+                }));
+
             _settingItems.Add(OverlaySettingItem.CreateSlider(
                 "Velocidad de desplazamiento",
                 1.0f, 40.0f,

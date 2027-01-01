@@ -9,17 +9,27 @@ using Nullscent.Rulesets.Mania.Objects;
 
 namespace Nullscent.Audio
 {
+    internal enum SampleOrigin
+    {
+        None,
+        Beatmap,
+        Skin,
+        DefaultBank
+    }
+
     internal readonly struct PreparedSampleEntry
     {
         public int Handle { get; }
         public SampleLoadStatus Status { get; }
         public int ByteSize { get; }
+        public SampleOrigin Origin { get; }
 
-        public PreparedSampleEntry(int handle, SampleLoadStatus status, int byteSize = 0)
+        public PreparedSampleEntry(int handle, SampleLoadStatus status, int byteSize = 0, SampleOrigin origin = SampleOrigin.None)
         {
             Handle = handle;
             Status = status;
             ByteSize = byteSize;
+            Origin = origin;
         }
     }
 
@@ -154,7 +164,8 @@ namespace Nullscent.Audio
 
                 for (int d = 0; d < searchDirs.Length; d++)
                 {
-                    var attempt = TryLoadFromDirectory(searchDirs[d], fileName);
+                    var origin = ClassifyDirectoryOrigin(searchDirs[d]);
+                    var attempt = TryLoadFromDirectory(searchDirs[d], fileName, origin);
                     if (attempt.Status == SampleLoadStatus.Loaded)
                     {
                         CacheEntry(cacheKey, attempt);
@@ -191,10 +202,10 @@ namespace Nullscent.Audio
         /// Resuelve un HitSampleInfo de osu!mania respetando banco (normal/soft/drum),
         /// customIndex (solo en mapa), skin activa y fallback final a normal-* / DefaultSoundBank.
         /// </summary>
-        internal int PrepareHitSample(HitSampleInfo info)
+        internal PreparedSampleEntry PrepareHitSampleEntry(HitSampleInfo info)
         {
             if (!_isInitialized)
-                return 0;
+                return new PreparedSampleEntry(0, SampleLoadStatus.NotFound);
 
             string bank = string.IsNullOrWhiteSpace(info.Bank) ? "normal" : info.Bank.ToLowerInvariant();
             string name = string.IsNullOrWhiteSpace(info.Name) ? "hitnormal" : info.Name.ToLowerInvariant();
@@ -204,36 +215,43 @@ namespace Nullscent.Audio
             if (!OverrideMapHitsounds && !string.IsNullOrEmpty(BaseDirectory) && !string.IsNullOrEmpty(info.CustomSampleBank))
             {
                 string suffixed = $"{baseName}{info.CustomSampleBank}";
-                var mapAttempt = ResolveInSingleDirectory(BaseDirectory, suffixed);
-                if (mapAttempt.Status == SampleLoadStatus.Loaded) return mapAttempt.Handle;
-                if (mapAttempt.Status == SampleLoadStatus.IntentionalSilence) return 0;
+                var mapAttempt = ResolveInSingleDirectory(BaseDirectory, suffixed, SampleOrigin.Beatmap);
+                if (mapAttempt.Status == SampleLoadStatus.Loaded || mapAttempt.Status == SampleLoadStatus.IntentionalSilence)
+                    return mapAttempt;
             }
 
             // 2. Resolución estándar (mapa -> skin o skin -> mapa según OverrideMapHitsounds)
             var direct = ResolveSampleEntry(baseName, AudioChannelKind.Hitsound, allowDefaultFallback: false);
-            if (direct.Status == SampleLoadStatus.Loaded) return direct.Handle;
-            if (direct.Status == SampleLoadStatus.IntentionalSilence) return 0;
+            if (direct.Status == SampleLoadStatus.Loaded || direct.Status == SampleLoadStatus.IntentionalSilence)
+                return direct;
 
             // 3. Si el banco era soft o drum y no existe en la skin, intentar normal-{name} en la skin antes del default interno
             if (!bank.Equals("normal", StringComparison.OrdinalIgnoreCase))
             {
                 var normalSkin = ResolveSampleEntry($"normal-{name}", AudioChannelKind.Hitsound, allowDefaultFallback: false);
-                if (normalSkin.Status == SampleLoadStatus.Loaded) return normalSkin.Handle;
-                if (normalSkin.Status == SampleLoadStatus.IntentionalSilence) return 0;
+                if (normalSkin.Status == SampleLoadStatus.Loaded || normalSkin.Status == SampleLoadStatus.IntentionalSilence)
+                    return normalSkin;
             }
 
             // 4. Fallback al banco predeterminado en memoria (con su banco real: normal/soft/drum)
             if (UseDefaultFallback)
             {
                 var def = ResolveSampleEntry(baseName, AudioChannelKind.Hitsound, allowDefaultFallback: true);
-                if (def.Status == SampleLoadStatus.Loaded) return def.Handle;
+                if (def.Status == SampleLoadStatus.Loaded) return def;
             }
 
-            return 0;
+            return new PreparedSampleEntry(0, SampleLoadStatus.NotFound);
         }
+
+        internal int PrepareHitSample(HitSampleInfo info) => PrepareHitSampleEntry(info).Handle;
 
         /// <summary>
         /// Prepara todos los handles y el volumen efectivo de una nota durante la carga del mapa (0 I/O en gameplay).
+        /// Regla de volumen:
+        /// - Si OverrideMapHitsounds está activo, o si los samples resueltos provienen de la skin / DefaultSoundBank
+        ///   (mapas sin keysounds propios), se usa 1.0f para que HitsoundVolume controle consistentemente tanto
+        ///   las notas como las pulsaciones en vacío (evitando que un TimingPoint con Volume=2 apague la skin).
+        /// - Si la nota reproduce samples propios del beatmap con OverrideMapHitsounds=false, se respeta SampleVolume.
         /// </summary>
         internal PreparedNoteAudio PrepareNoteAudio(ManiaHitObject note)
         {
@@ -244,28 +262,34 @@ namespace Nullscent.Audio
             if (note.Samples != null && note.Samples.Length > 0)
                 sampleVolume = Math.Clamp(note.Samples[0].Volume, 5, 100);
 
-            float volMult = sampleVolume / 100f;
+            float mapVolMult = sampleVolume / 100f;
 
             // Archivo personalizado explícito del beatmap (respetando OverrideMapHitsounds)
             if (!OverrideMapHitsounds && !string.IsNullOrWhiteSpace(note.SampleFileName))
             {
                 var custom = ResolveSampleEntry(note.SampleFileName, AudioChannelKind.Hitsound, allowDefaultFallback: false);
                 if (custom.Status == SampleLoadStatus.Loaded)
-                    return new PreparedNoteAudio(new[] { custom.Handle }, volMult);
+                    return new PreparedNoteAudio(new[] { custom.Handle }, custom.Origin == SampleOrigin.Beatmap ? mapVolMult : 1.0f);
                 if (custom.Status == SampleLoadStatus.IntentionalSilence)
-                    return new PreparedNoteAudio(Array.Empty<int>(), volMult);
+                    return new PreparedNoteAudio(Array.Empty<int>(), 1.0f);
             }
 
             if (note.Samples != null && note.Samples.Length > 0)
             {
                 var handles = new List<int>(note.Samples.Length);
+                bool anyFromBeatmap = false;
                 for (int i = 0; i < note.Samples.Length; i++)
                 {
-                    int h = PrepareHitSample(note.Samples[i]);
-                    if (h != 0 && !handles.Contains(h))
-                        handles.Add(h);
+                    var entry = PrepareHitSampleEntry(note.Samples[i]);
+                    if (entry.Handle != 0 && !handles.Contains(entry.Handle))
+                    {
+                        handles.Add(entry.Handle);
+                        if (entry.Origin == SampleOrigin.Beatmap)
+                            anyFromBeatmap = true;
+                    }
                 }
-                return new PreparedNoteAudio(handles.ToArray(), volMult);
+                float effectiveMult = (!OverrideMapHitsounds && anyFromBeatmap) ? mapVolMult : 1.0f;
+                return new PreparedNoteAudio(handles.ToArray(), effectiveMult);
             }
 
             // Compatibilidad con notas creadas manualmente sin Samples[] poblado
@@ -275,7 +299,7 @@ namespace Nullscent.Audio
             if ((note.HitSound & 2) != 0) { int h = PrepareSample("normal-hitwhistle"); if (h != 0) fallbackHandles.Add(h); }
             if ((note.HitSound & 4) != 0) { int h = PrepareSample("normal-hitfinish"); if (h != 0) fallbackHandles.Add(h); }
             if ((note.HitSound & 8) != 0) { int h = PrepareSample("normal-hitclap"); if (h != 0) fallbackHandles.Add(h); }
-            return new PreparedNoteAudio(fallbackHandles.ToArray(), volMult);
+            return new PreparedNoteAudio(fallbackHandles.ToArray(), 1.0f);
         }
 
         internal int PrepareSample(string fileName) => LoadSample(fileName);
@@ -454,7 +478,16 @@ namespace Nullscent.Audio
             return channel;
         }
 
-        private PreparedSampleEntry ResolveInSingleDirectory(string directory, string logicalName)
+        private SampleOrigin ClassifyDirectoryOrigin(string dir)
+        {
+            if (!string.IsNullOrEmpty(BaseDirectory) && string.Equals(dir, BaseDirectory, StringComparison.OrdinalIgnoreCase))
+                return SampleOrigin.Beatmap;
+            if (!string.IsNullOrEmpty(SkinDirectory) && string.Equals(dir, SkinDirectory, StringComparison.OrdinalIgnoreCase))
+                return SampleOrigin.Skin;
+            return SampleOrigin.DefaultBank;
+        }
+
+        private PreparedSampleEntry ResolveInSingleDirectory(string directory, string logicalName, SampleOrigin origin)
         {
             string cacheKey = $"dir:{directory}|{logicalName}";
             lock (_sync)
@@ -463,13 +496,13 @@ namespace Nullscent.Audio
                     return cached;
 
                 SampleLookups++;
-                var attempt = TryLoadFromDirectory(directory, logicalName);
+                var attempt = TryLoadFromDirectory(directory, logicalName, origin);
                 CacheEntry(cacheKey, attempt);
                 return attempt;
             }
         }
 
-        private PreparedSampleEntry TryLoadFromDirectory(string directory, string rawName)
+        private PreparedSampleEntry TryLoadFromDirectory(string directory, string rawName, SampleOrigin origin)
         {
             if (string.IsNullOrWhiteSpace(directory) || !Directory.Exists(directory))
                 return new PreparedSampleEntry(0, SampleLoadStatus.NotFound);
@@ -482,7 +515,7 @@ namespace Nullscent.Audio
             if (!string.IsNullOrEmpty(ext))
             {
                 if (File.Exists(basePath))
-                    return LoadInspectedFile(basePath);
+                    return LoadInspectedFile(basePath, origin);
                 // Si tenía extensión pero no existía, intentar buscar sin extensión con .wav -> .mp3 -> .ogg
                 basePath = basePath[..^ext.Length];
             }
@@ -492,20 +525,20 @@ namespace Nullscent.Audio
             {
                 string candidate = basePath + DefaultSoundBank.SupportedExtensions[i];
                 if (File.Exists(candidate))
-                    return LoadInspectedFile(candidate);
+                    return LoadInspectedFile(candidate, origin);
             }
 
             return new PreparedSampleEntry(0, SampleLoadStatus.NotFound);
         }
 
-        private PreparedSampleEntry LoadInspectedFile(string fullPath)
+        private PreparedSampleEntry LoadInspectedFile(string fullPath, SampleOrigin origin)
         {
             var status = DefaultSoundBank.InspectAudioFile(fullPath);
             if (status != SampleLoadStatus.Loaded)
             {
                 if (status != SampleLoadStatus.IntentionalSilence && _loggedWarnings.Add(fullPath))
                     Console.WriteLine($"[HitSoundPlayer] Skipped '{Path.GetFileName(fullPath)}': {status}");
-                return new PreparedSampleEntry(0, status);
+                return new PreparedSampleEntry(0, status, 0, origin);
             }
 
             int byteSize = 0;
@@ -515,7 +548,7 @@ namespace Nullscent.Audio
             {
                 if (_loggedWarnings.Add("cache-budget"))
                     Console.WriteLine($"[HitSoundPlayer] Sample cache memory budget ({MaxSampleCacheBytes / (1024 * 1024)} MiB) reached; skipping '{Path.GetFileName(fullPath)}'.");
-                return new PreparedSampleEntry(0, SampleLoadStatus.FileTooLarge);
+                return new PreparedSampleEntry(0, SampleLoadStatus.FileTooLarge, 0, origin);
             }
 
             int sample = Bass.SampleLoad(fullPath, 0, 0, SampleConcurrency, BassFlags.SampleOverrideLongestPlaying);
@@ -524,11 +557,11 @@ namespace Nullscent.Audio
                 var err = Bass.LastError;
                 if (_loggedWarnings.Add(fullPath))
                     Console.WriteLine($"[HitSoundPlayer] DecodeError for '{Path.GetFileName(fullPath)}': {err}");
-                return new PreparedSampleEntry(0, SampleLoadStatus.DecodeError);
+                return new PreparedSampleEntry(0, SampleLoadStatus.DecodeError, 0, origin);
             }
 
             _cacheMemoryBytes += byteSize;
-            return new PreparedSampleEntry(sample, SampleLoadStatus.Loaded, byteSize);
+            return new PreparedSampleEntry(sample, SampleLoadStatus.Loaded, byteSize, origin);
         }
 
         private PreparedSampleEntry LoadOrGetDefaultSample(string logicalKey)
@@ -546,7 +579,7 @@ namespace Nullscent.Audio
 
             int sample = Bass.SampleLoad(wavBytes, 0, wavBytes.Length, SampleConcurrency, BassFlags.SampleOverrideLongestPlaying);
             var entry = sample != 0
-                ? new PreparedSampleEntry(sample, SampleLoadStatus.Loaded, wavBytes.Length)
+                ? new PreparedSampleEntry(sample, SampleLoadStatus.Loaded, wavBytes.Length, SampleOrigin.DefaultBank)
                 : new PreparedSampleEntry(0, SampleLoadStatus.DecodeError);
             _defaultCache[logicalKey] = entry;
             return entry;

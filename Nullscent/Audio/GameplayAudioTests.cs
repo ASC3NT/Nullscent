@@ -110,6 +110,28 @@ internal static class GameplayAudioTests
                 if (sounds.PlayedCount - playedLayers != 2)
                     throw new Exception("Distinct sample layers in same hit must not suppress each other");
 
+                // Regresión: un mapa SIN hitsounds propios pero con TimingPoint Volume=2 (5%) NO debe aplastar los hitsounds de la skin/default
+                var lowTpNote = new Note
+                {
+                    StartTime = 562,
+                    Samples = new[] { new HitSampleInfo("hitnormal", "normal", volume: 5) }
+                };
+                var lowTpPrepared = sounds.PrepareNoteAudio(lowTpNote);
+                if (MathF.Abs(lowTpPrepared.VolumeMultiplier - 1.0f) > 0.001f)
+                    throw new Exception($"Skin/default hitsound must not be crushed by map TimingPoint volume=5% (got {lowTpPrepared.VolumeMultiplier:F2})");
+
+                // En cambio, un sample propio del beatmap (custom file) con OverrideMapHitsounds=false SÍ respeta su volumen
+                sounds.OverrideMapHitsounds = false;
+                var mapOwnedNote = new Note
+                {
+                    StartTime = 600,
+                    SampleFileName = "track.wav",
+                    Samples = new[] { new HitSampleInfo("hitnormal", "normal", volume: 75) }
+                };
+                var mapOwnedPrepared = sounds.PrepareNoteAudio(mapOwnedNote);
+                if (MathF.Abs(mapOwnedPrepared.VolumeMultiplier - 0.75f) > 0.001f)
+                    throw new Exception($"Beatmap-owned sample must respect sampleVolume=75% (got {mapOwnedPrepared.VolumeMultiplier:F2})");
+
                 // Volumen 0% suprime reproducción sin error; 25%/50%/100% escalan limpiamente
                 sounds.HitsoundVolume = 0f;
                 int silentBefore = sounds.SilentSuppressedCount;

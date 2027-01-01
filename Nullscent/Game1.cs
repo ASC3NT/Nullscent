@@ -1862,6 +1862,7 @@ namespace Nullscent
                 _fadeTexture?.Dispose();
                 _skinManager?.Dispose();
                 _spriteBatch?.Dispose();
+                Core.PlayerData.PlayerHistoryService.FlushAndDispose();
                 _updateService?.ApplyPendingOnExitIfRequested();
 
                 // Guardar configuración al salir

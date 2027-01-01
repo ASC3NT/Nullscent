@@ -813,7 +813,7 @@ namespace Nullscent.Rulesets.Mania.UI
                     {
                         if (drawable.Result.HasValue && drawable.Result.Value == HitResult.Miss)
                         {
-                            _judgementDisplayManager?.EnqueueJudgement(drawable.Result.Value, 0, currentTime);
+                            _judgementDisplayManager?.EnqueueJudgement(drawable.Result.Value, 0, currentTime, Index, Scoring.HitNoteKind.Tap);
                         }
 
                         OnHitObjectJudged(drawable, currentTime, scoreProcessor);
@@ -873,7 +873,7 @@ namespace Nullscent.Rulesets.Mania.UI
                         AddExplosion(ln.TailResult, eventTime);
 
                     double tailOffset = ln.TailReleaseTime - ln.EndTime;
-                    _judgementDisplayManager?.EnqueueJudgement(ln.TailResult, tailOffset, eventTime);
+                    _judgementDisplayManager?.EnqueueJudgement(ln.TailResult, tailOffset, eventTime, Index, Scoring.HitNoteKind.LongNoteTail);
                     drawableLN.IsTailApplied = true;
                 }
                 return;
@@ -887,7 +887,7 @@ namespace Nullscent.Rulesets.Mania.UI
                     AddExplosion(ln.HeadResult, eventTime);
 
                 double headOffset = ln.HeadHitTime - ln.StartTime;
-                _judgementDisplayManager?.EnqueueJudgement(ln.HeadResult, headOffset, eventTime);
+                _judgementDisplayManager?.EnqueueJudgement(ln.HeadResult, headOffset, eventTime, Index, Scoring.HitNoteKind.LongNoteHead);
                 drawableLN.IsHeadApplied = true;
             }
 
@@ -898,7 +898,7 @@ namespace Nullscent.Rulesets.Mania.UI
                     AddExplosion(ln.TailResult, eventTime);
 
                 double tailOffset = ln.TailReleaseTime - ln.EndTime;
-                _judgementDisplayManager?.EnqueueJudgement(ln.TailResult, tailOffset, eventTime);
+                _judgementDisplayManager?.EnqueueJudgement(ln.TailResult, tailOffset, eventTime, Index, Scoring.HitNoteKind.LongNoteTail);
                 drawableLN.IsTailApplied = true;
             }
         }
@@ -939,7 +939,7 @@ namespace Nullscent.Rulesets.Mania.UI
                     if (drawable.HasResult)
                     {
                         if (drawable.Result.HasValue && drawable.Result.Value == HitResult.Miss)
-                            _judgementDisplayManager?.EnqueueJudgement(drawable.Result.Value, 0, eventTime);
+                            _judgementDisplayManager?.EnqueueJudgement(drawable.Result.Value, 0, eventTime, Index, Scoring.HitNoteKind.Tap);
                         OnHitObjectJudged(drawable, eventTime, scoreProcessor);
                         _drawableHitObjects.RemoveAt(i);
                         drawable.Dispose();
@@ -1099,7 +1099,7 @@ namespace Nullscent.Rulesets.Mania.UI
                     {
                         if (candidate.Result.HasValue)
                         {
-                            _judgementDisplayManager?.EnqueueJudgement(candidate.Result.Value, offset, currentTime);
+                            _judgementDisplayManager?.EnqueueJudgement(candidate.Result.Value, offset, currentTime, Index, Scoring.HitNoteKind.Tap);
                         }
 
                         OnHitObjectJudged(candidate, currentTime, scoreProcessor);

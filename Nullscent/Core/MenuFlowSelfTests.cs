@@ -20,6 +20,7 @@ namespace Nullscent.Core
         {
             UiPaletteSelfTests.RunAll();
             Rulesets.Mania.Replays.ReplaySelfTests.RunAll();
+            PlayerData.PlayerDataSelfTests.RunAll();
             TestKeyOverlayTracker();
             var control = new Rectangle(10, 450, 110, 22);
             var options = UiDropdown.Bounds(control, 600, 6);

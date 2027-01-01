@@ -42,6 +42,7 @@ namespace Nullscent.Core
 
         public string SettingsFilePath => Path.Combine(DataDirectory, "settings.json");
         public string ScoresFilePath => Path.Combine(DataDirectory, "scores.json");
+        public string PlayerHistoryFilePath => Path.Combine(DataDirectory, "play_history.jsonl");
         public string PracticeCollectionsFilePath => Path.Combine(DataDirectory, "practice-collections.json");
         public string ThemeFilePath => Path.Combine(DataDirectory, "theme.json");
         public string SongsDirectory => Path.Combine(DataDirectory, "Songs");

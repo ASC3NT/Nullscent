@@ -38,6 +38,7 @@ namespace Nullscent.Rulesets.Mania.UI
         // Parámetros: HitResult (resultado), double (desfase en ms), double (tiempo actual)
         // =========================================================
         public event Action<HitResult, double, double>? JudgementOccurred;
+        public event Action<HitResult, double, double, int, Rulesets.Mania.Scoring.HitNoteKind>? DetailedJudgementOccurred;
 
         public JudgementDisplayManager(SpriteBatch spriteBatch, TrueTypeFontRenderer? fontRenderer)
         {
@@ -48,7 +49,12 @@ namespace Nullscent.Rulesets.Mania.UI
         /// <summary>
         /// Encola un nuevo juicio para ser mostrado en pantalla y notifica a los suscriptores.
         /// </summary>
-        public void EnqueueJudgement(HitResult result, double offsetMs, double time)
+        public void EnqueueJudgement(
+            HitResult result,
+            double offsetMs,
+            double time,
+            int column = -1,
+            Rulesets.Mania.Scoring.HitNoteKind noteKind = Rulesets.Mania.Scoring.HitNoteKind.Unknown)
         {
             lock (_lock)
             {
@@ -57,8 +63,9 @@ namespace Nullscent.Rulesets.Mania.UI
                 _hasActiveJudgement = true;
             }
 
-            // Notificar a los componentes externos (ej. HitErrorBar)
+            // Notificar a los componentes externos (ej. HitErrorBar y analítica por columna/LN)
             JudgementOccurred?.Invoke(result, offsetMs, time);
+            DetailedJudgementOccurred?.Invoke(result, offsetMs, time, column, noteKind);
         }
 
         public void Update(double currentTime)

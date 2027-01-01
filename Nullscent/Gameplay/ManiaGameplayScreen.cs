@@ -61,6 +61,9 @@ namespace Nullscent.Gameplay
         internal PracticeSessionCounters? SessionCounters { get; set; }
         private LiveGameplayStatsTracker? _liveStatsTracker;
         private double? _personalBestAccuracy;
+        private readonly Guid _currentAttemptId = Guid.NewGuid();
+        private double _initialRate = 1.0;
+        private bool _attemptPersisted;
         private bool _wasWindowActive = true;
 
         // Recurso optimizado para primitivas 2D
@@ -239,7 +242,7 @@ namespace Nullscent.Gameplay
             {
                 _hitErrorBar = new HitErrorBar(new ManiaHitWindows(
                     _originalBeatmap.OverallDifficulty, true, gameplayRuleset, speedMultiplier, difficultyMultiplier));
-                judgementDisplay.JudgementOccurred += OnJudgementOccurred;
+                judgementDisplay.DetailedJudgementOccurred += OnDetailedJudgementOccurred;
             }
 
             SetupColumnBindings(_maniaBeatmap.KeyCount);
@@ -1047,7 +1050,9 @@ namespace Nullscent.Gameplay
         private Task<PreparedManiaMap>? _retry;
         private void Retry()
         {
-            SessionCounters?.EndAttempt(PracticeSection != null ? PracticeAttemptOutcome.AutoRestart : PracticeAttemptOutcome.ManualRestart);
+            var outcome = PracticeSection != null ? PracticeAttemptOutcome.AutoRestart : PracticeAttemptOutcome.ManualRestart;
+            SessionCounters?.EndAttempt(outcome);
+            PersistAttemptOnce(outcome);
             _retry ??= Task.Run(() => _prepared.Retry(_activeMods));
         }
 
@@ -1077,6 +1082,7 @@ namespace Nullscent.Gameplay
         private void QuitToSongSelect()
         {
             SessionCounters?.EndAttempt(PracticeAttemptOutcome.Abandoned);
+            PersistAttemptOnce(PracticeAttemptOutcome.Abandoned);
             var songSelect = new SongSelectScreen(
                 _game, _graphicsDevice, _spriteBatch, _stateManager, _audioEngine, _inputManager,
                 _hitSoundPlayer, _settings
@@ -1111,6 +1117,7 @@ namespace Nullscent.Gameplay
             SessionCounters ??= new PracticeSessionCounters();
             if (source == KeyOverlayInputSource.Player)
                 SessionCounters.BeginAttempt();
+            _initialRate = _audioEngine.RateMultiplier;
 
             _liveStatsTracker = new LiveGameplayStatsTracker(_noteStartTimes);
             if (source == KeyOverlayInputSource.Player && PracticeSection?.IsActive != true && _originalBeatmap != null)
@@ -1219,6 +1226,7 @@ namespace Nullscent.Gameplay
 
             _isFailed = true;
             SessionCounters?.EndAttempt(PracticeAttemptOutcome.Failed);
+            PersistAttemptOnce(PracticeAttemptOutcome.Failed);
             string? summary = null;
             if (_scoreProcessor != null)
             {
@@ -1234,6 +1242,7 @@ namespace Nullscent.Gameplay
         private void TransitionToResults()
         {
             SessionCounters?.EndAttempt(PracticeAttemptOutcome.Completed);
+            PersistAttemptOnce(PracticeAttemptOutcome.Completed);
             var resultsScreen = new ManiaResultsScreen(
                 _game, _graphicsDevice, _spriteBatch, _stateManager, _audioEngine, _inputManager,
                 _settings, _scoreProcessor!, _originalBeatmap!, _maniaBeatmap!, _activeMods
@@ -1310,6 +1319,11 @@ namespace Nullscent.Gameplay
         {
             if (_isCleanedUp) return;
             _isCleanedUp = true;
+            if (!_attemptPersisted && _isInitialized)
+            {
+                SessionCounters?.EndAttempt(PracticeAttemptOutcome.Abandoned);
+                PersistAttemptOnce(PracticeAttemptOutcome.Abandoned);
+            }
             Console.WriteLine($"[Perf] Gameplay frames={_frames} >16ms={_over16} >33ms={_over33} >50ms={_over50} " +
                 $"worst={_worstFrameMs:F1}ms at {_worstAtMs:F0}ms, sampleLookupsAfterInit={_hitSoundPlayer.SampleLookups - _initialLookups}");
 
@@ -1373,7 +1387,7 @@ namespace Nullscent.Gameplay
             {
                 if (_playfield?.JudgementDisplayManager != null)
                 {
-                    _playfield.JudgementDisplayManager.JudgementOccurred -= OnJudgementOccurred;
+                    _playfield.JudgementDisplayManager.DetailedJudgementOccurred -= OnDetailedJudgementOccurred;
                 }
             }
             catch { }
@@ -1421,16 +1435,98 @@ namespace Nullscent.Gameplay
         }
 
         /// <summary>
-        /// Delegado suscrito a los juicios del Playfield para mapearlos hacia el HitErrorBar.
+        /// Delegado suscrito a los juicios del Playfield para HitErrorBar, LiveStats y muestras por columna/LN.
         /// </summary>
-        private void OnJudgementOccurred(HitResult result, double offsetMs, double eventTime)
+        private void OnDetailedJudgementOccurred(HitResult result, double offsetMs, double eventTime, int column, HitNoteKind noteKind)
         {
-            _hitErrorSamples.Add(new HitErrorSample(eventTime, offsetMs, result));
+            _hitErrorSamples.Add(new HitErrorSample(eventTime, offsetMs, result, column, noteKind));
             _hitErrorBar?.RecordHit(offsetMs, result, eventTime / ManiaModRate.From(_activeMods));
             if (result != HitResult.Miss)
                 _liveStatsTracker?.RecordHitOffset(offsetMs);
             if (_scoreProcessor != null)
                 SessionCounters?.ObserveCombo(_scoreProcessor.Combo);
+        }
+
+        private void PersistAttemptOnce(PracticeAttemptOutcome outcome)
+        {
+            if (_attemptPersisted || _scoreProcessor == null || _originalBeatmap == null || _maniaBeatmap == null)
+                return;
+            _attemptPersisted = true;
+
+            var inputSource = _keyOverlayTracker?.InputSource ?? KeyOverlayInputSource.Player;
+            Core.PlayerData.PlaySessionKind sessionKind = inputSource switch
+            {
+                KeyOverlayInputSource.Autoplay => Core.PlayerData.PlaySessionKind.Autoplay,
+                KeyOverlayInputSource.Replay => Core.PlayerData.PlaySessionKind.Replay,
+                _ => PracticeSection?.IsActive == true
+                    ? Core.PlayerData.PlaySessionKind.SegmentPractice
+                    : Core.PlayerData.PlaySessionKind.NormalGameplay
+            };
+
+            var sp = _scoreProcessor;
+            int perfect = sp.Statistics.GetValueOrDefault(HitResult.Perfect);
+            int great = sp.Statistics.GetValueOrDefault(HitResult.Great);
+            int good = sp.Statistics.GetValueOrDefault(HitResult.Good);
+            int ok = sp.Statistics.GetValueOrDefault(HitResult.Ok);
+            int meh = sp.Statistics.GetValueOrDefault(HitResult.Meh);
+            int miss = sp.Statistics.GetValueOrDefault(HitResult.Miss);
+            double finalRate = _audioEngine.RateMultiplier;
+            double? ur = _liveStatsTracker != null && _liveStatsTracker.SampleCount > 1
+                ? Math.Round(_liveStatsTracker.GetAccumulatedUnstableRate(finalRate), 2)
+                : null;
+            double? mean = _liveStatsTracker != null && _liveStatsTracker.SampleCount > 0
+                ? Math.Round(_liveStatsTracker.AccumulatedMeanMs / Math.Clamp(finalRate, 0.25, 4.0), 3)
+                : null;
+            double? mapa = great > 0 ? Math.Round(perfect / (double)great, 3) : null;
+
+            string mods = _activeMods.Count == 0
+                ? "None"
+                : string.Join(",", _activeMods.Select(m => m.Acronym));
+
+            var record = new Core.PlayerData.PlayAttemptRecord
+            {
+                AttemptId = _currentAttemptId,
+                SessionId = SessionCounters?.SessionId ?? Guid.NewGuid(),
+                AttemptNumberInSession = SessionCounters?.AttemptNumber ?? 1,
+                TimestampUtc = DateTimeOffset.UtcNow,
+                BeatmapId = _originalBeatmap.Metadata.BeatmapID,
+                BeatmapHash = _originalBeatmap.Hash ?? string.Empty,
+                BeatmapFileName = System.IO.Path.GetFileName(_originalBeatmap.FilePath ?? string.Empty),
+                Artist = _originalBeatmap.Metadata.Artist ?? string.Empty,
+                Title = _originalBeatmap.Metadata.Title ?? string.Empty,
+                DifficultyName = _originalBeatmap.Metadata.Version ?? string.Empty,
+                KeyCount = _maniaBeatmap.KeyCount,
+                Ruleset = _settings.GameplayRuleset,
+                SessionKind = sessionKind,
+                Outcome = outcome,
+                Mods = mods,
+                InitialRate = _initialRate,
+                FinalRate = finalRate,
+                EffectivePracticeMs = Math.Round(SessionCounters?.EffectivePracticeMs ?? 0.0, 1),
+                AccumulatedPauseMs = Math.Round(SessionCounters?.AccumulatedPauseMs ?? 0.0, 1),
+                VoluntaryPauseCount = SessionCounters?.VoluntaryPauseCount ?? 0,
+                FocusLossPauseCount = SessionCounters?.FocusLossPauseCount ?? 0,
+                Score = (int)sp.Score,
+                Accuracy = Math.Round(sp.AccuracyPercent, 4),
+                MaxCombo = sp.MaxCombo,
+                Grade = LiveGameplayStatsTracker.ComputeGradeFromAccuracy(sp.AccuracyPercent, good, ok, meh, miss, sp.TotalJudgements),
+                ComboBreaks = SessionCounters?.ComboBreaks ?? 0,
+                PeakKps = _keyOverlayTracker?.PeakKps ?? 0,
+                PerfectCount = perfect,
+                GreatCount = great,
+                GoodCount = good,
+                OkCount = ok,
+                MehCount = meh,
+                MissCount = miss,
+                UnstableRate = ur,
+                MeanOffsetMs = mean,
+                MaPaRatio = mapa,
+                EarlyCount = _liveStatsTracker?.EarlyCount ?? 0,
+                LateCount = _liveStatsTracker?.LateCount ?? 0,
+                ColumnSummaries = HitTimingStats.ComputeColumnSummaries(_hitErrorSamples, _maniaBeatmap.KeyCount, finalRate)
+            };
+
+            Core.PlayerData.PlayerHistoryService.RecordAttempt(record);
         }
 
         private void OnSettingChanged(string key, object? value)

@@ -22,6 +22,7 @@ namespace Nullscent.Core
             Rulesets.Mania.Replays.ReplaySelfTests.RunAll();
             PlayerData.PlayerDataSelfTests.RunAll();
             TestKeyOverlayTracker();
+            TestAdaptiveUiLayouts();
             var control = new Rectangle(10, 450, 110, 22);
             var options = UiDropdown.Bounds(control, 600, 6);
             Check(options.Bottom == control.Top && UiDropdown.Hit(options, options.Location, 3) == 3 &&
@@ -1464,6 +1465,43 @@ namespace Nullscent.Core
                   Rulesets.Mania.UI.LiveGameplayStatsTracker.ComputeGradeFromAccuracy(95.0, 1, 0, 0, 0, 10) == "S" &&
                   Rulesets.Mania.UI.LiveGameplayStatsTracker.ComputeGradeFromAccuracy(90.0, 1, 0, 0, 0, 10) == "A",
                 "ComputeGradeFromAccuracy matches ManiaScoreProcessor.CalculateRank boundaries exactly");
+        }
+
+        private static void TestAdaptiveUiLayouts()
+        {
+            var resolutions = new (int W, int H)[]
+            {
+                (800, 600), (1024, 768), (1280, 720), (1280, 960),
+                (1366, 768), (1440, 1080), (1920, 1080), (2560, 1080), (3440, 1440)
+            };
+
+            foreach (var (w, h) in resolutions)
+            {
+                // 1. SongSelect adaptive split: sin solapamiento y ancho mínimo usable en 4:3, 16:9 y ultrawide
+                var (metaW, carW, hitLeft) = SongSelectScreen.GetAdaptiveSplit(w, h);
+                Check(metaW >= 310 && carW >= 330 && 20 + metaW <= hitLeft && hitLeft < w,
+                    $"SongSelect adaptive split stays non-overlapping and usable at {w}x{h} (meta={metaW}, car={carW}, hit={hitLeft})");
+
+                // 2. SongSelect top bar sin solapamiento
+                var (importBtn, modsBtn, sortX, searchX) = SongSelectScreen.GetTopBarLayout(w, 0);
+                Check(importBtn.Right < modsBtn.X && modsBtn.Right < sortX && sortX < searchX && searchX < w - 60,
+                    $"SongSelect top bar does not overlap at {w}x{h}");
+
+                // 3. SettingsOverlay sidebar y buscador sin solapamiento
+                var sidebar = Screens.SettingsOverlay.SidebarBounds(0, h);
+                var search = Screens.SettingsOverlay.SearchBounds(0);
+                Check(sidebar.Right <= search.Left && search.Bottom < UiMetrics.FirstRow,
+                    $"SettingsOverlay layout stays clear at {w}x{h}");
+
+                // 4. HudWidgetLayoutConfig acotado dentro del viewport en todos los anclajes
+                foreach (var anchor in Enum.GetValues<Rulesets.Mania.UI.HudAnchor>())
+                {
+                    var cfg = new Rulesets.Mania.UI.HudWidgetLayoutConfig { Anchor = anchor };
+                    var pos = cfg.ResolvePosition(w, h, 220, 60);
+                    Check(pos.X >= 8 && pos.X + 220 <= w - 8 && pos.Y >= 8 && pos.Y + 60 <= h - 8,
+                        $"HudWidgetLayoutConfig stays inside viewport at {w}x{h} anchor={anchor}");
+                }
+            }
         }
 
         private static void TestScoreStorage()

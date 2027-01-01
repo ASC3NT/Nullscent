@@ -270,7 +270,8 @@ namespace Nullscent.Rulesets.Mania.UI
             int fontSize = Math.Max(10, (int)MathF.Round(12f * scale));
             int lineH = (int)MathF.Round(16f * scale);
             int pad = (int)MathF.Round(8f * scale);
-            int boxW = (int)MathF.Round(295f * scale);
+            int maxBoxW = Math.Max(180, (int)(snapshot.ScreenWidth * 0.34f));
+            int boxW = Math.Min((int)MathF.Round(295f * scale), maxBoxW);
             int boxH = pad * 2 + lineH * 4;
             int x = (int)MathF.Round(14f * scale);
             int y = (int)MathF.Round(16f * scale);

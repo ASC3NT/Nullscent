@@ -293,9 +293,37 @@ namespace Nullscent.UI
         private int MaxCarouselScroll => Math.Max(0, _carouselItems.Count -
             Math.Max(1, (_game.WindowHeight - CarouselTop - 40) / CardHeight));
 
+        /// <summary>
+        /// Calcula el reparto horizontal adaptativo (panel izquierdo de metadatos vs carrusel derecho)
+        /// compartido entre dibujo y hit-testing en 4:3 (800x600..1440x1080), 16:9 y ultrawide.
+        /// </summary>
+        internal static (int MetadataPanelWidth, int CarouselWidth, int CarouselHitLeft) GetAdaptiveSplit(int screenWidth, int screenHeight)
+        {
+            double aspect = screenHeight > 0 ? (double)screenWidth / screenHeight : 16.0 / 9.0;
+            int metaW;
+            int carouselW;
+            if (screenWidth <= 1024 || aspect < 1.45)
+            {
+                metaW = Math.Max(310, (int)Math.Round(screenWidth * 0.43));
+                carouselW = Math.Max(330, screenWidth - metaW - 24);
+            }
+            else if (aspect > 2.0)
+            {
+                metaW = Math.Min(820, (int)Math.Round(screenWidth * 0.42));
+                carouselW = Math.Min(1100, (int)Math.Round(screenWidth * 0.48));
+            }
+            else
+            {
+                metaW = (int)Math.Round(screenWidth * 0.48);
+                carouselW = (int)Math.Round(screenWidth * 0.47);
+            }
+            int carouselHitLeft = Math.Max(metaW + 20, screenWidth - carouselW);
+            return (metaW, carouselW, carouselHitLeft);
+        }
+
         private Rectangle CarouselBounds(CarouselItem item, int index, int cardHeight)
         {
-            int panelWidth = (int)(_game.WindowWidth * 0.45f);
+            var (_, panelWidth, _) = GetAdaptiveSplit(_game.WindowWidth, _game.WindowHeight);
             int panelHeight = _game.WindowHeight - CarouselTop - 40;
             int y = CarouselTop + (int)((index - _smoothScrollOffset) * cardHeight);
             int centreY = CarouselTop + panelHeight / 2;
@@ -644,7 +672,8 @@ namespace Nullscent.UI
             }
 
             int mouseScrollDelta = currentMouseState.ScrollWheelValue - _prevMouseState.ScrollWheelValue;
-            if (!_showModsOverlay && mouseScrollDelta != 0 && currentMouseState.X >= _game.WindowWidth * 0.55f &&
+            var (_, _, carouselHitLeft) = GetAdaptiveSplit(_game.WindowWidth, _game.WindowHeight);
+            if (!_showModsOverlay && mouseScrollDelta != 0 && currentMouseState.X >= carouselHitLeft &&
                 !currentKeyboardState.IsKeyDown(Keys.LeftAlt) && !currentKeyboardState.IsKeyDown(Keys.RightAlt))
             {
                 int steps = Math.Max(1, Math.Abs(mouseScrollDelta) / 120);
@@ -768,7 +797,7 @@ namespace Nullscent.UI
                 if (!_showModsOverlay)
                 {
                     int carouselBottom = _game.WindowHeight - 40;
-                    bool inCarousel = currentMouseState.X >= _game.WindowWidth * 0.55f &&
+                    bool inCarousel = currentMouseState.X >= carouselHitLeft &&
                         currentMouseState.Y >= CarouselTop && currentMouseState.Y < carouselBottom;
 
                     // Right-click hold/drag: absolute scroll through the beatmap list (osu!stable style)
@@ -1671,7 +1700,7 @@ namespace Nullscent.UI
 
             var palette = ui.Theme.Colors;
             int panelX = 20 + offsetX;
-            int panelWidth = (int)(screenWidth * 0.50f);
+            var (panelWidth, _, _) = GetAdaptiveSplit(screenWidth, screenHeight);
             int panelHeight = screenHeight - 120;
             int panelY = 80;
 

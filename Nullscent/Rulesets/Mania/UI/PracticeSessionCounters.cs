@@ -181,7 +181,8 @@ namespace Nullscent.Rulesets.Mania.UI
             float scale = Math.Clamp(snapshot.ScreenHeight / 768f, 0.72f, 1.25f);
             int fontSize = Math.Max(11, (int)MathF.Round(13f * scale));
             int pad = (int)MathF.Round(8f * scale);
-            int boxW = (int)MathF.Round(250f * scale);
+            int maxBoxW = Math.Max(180, (int)(snapshot.ScreenWidth * 0.34f));
+            int boxW = Math.Min((int)MathF.Round(250f * scale), maxBoxW);
             int boxH = (int)MathF.Round(44f * scale);
             int x = (int)MathF.Round(14f * scale);
             int y = snapshot.ScreenHeight - boxH - (int)MathF.Round(16f * scale);

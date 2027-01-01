@@ -144,15 +144,18 @@ namespace Nullscent.Rulesets.Mania.UI
             }
             else
             {
-                int barWidth = 200;
-                int barHeight = 20;
-                int x = screenWidth - barWidth - 20;
-                int y = screenHeight - 40;
+                float hudScale = Math.Clamp(screenHeight / ManiaLayoutEngine.DesignHeight, 0.72f, 1.25f);
+                int barWidth = Math.Max(140, (int)MathF.Round(200f * hudScale));
+                int barHeight = Math.Max(12, (int)MathF.Round(18f * hudScale));
+                int marginX = (int)MathF.Round(20f * hudScale);
+                int marginY = (int)MathF.Round(20f * hudScale);
+                int x = screenWidth - barWidth - marginX;
+                int y = screenHeight - barHeight - marginY;
 
                 var bgRect = new Rectangle(x, y, barWidth, barHeight);
                 _spriteBatch.Draw(_pixel, bgRect, new Color(40, 40, 40));
 
-                var healthRect = new Rectangle(x, y, (int)(barWidth * health), barHeight);
+                var healthRect = new Rectangle(x, y, (int)(barWidth * Math.Clamp(health, 0.0, 1.0)), barHeight);
                 Color healthColor = health > 0.5 ? Color.Green : (health > 0.2 ? Color.Yellow : Color.Red);
                 _spriteBatch.Draw(_pixel, healthRect, healthColor);
             }

@@ -141,6 +141,9 @@ namespace Nullscent.Rulesets.Mania.UI
             if (_scoreProcessor == null || _beatmap == null)
                 return;
 
+            if (_scoreProcessor.Rank >= ScoreRank.B)
+                _game.HitSoundPlayer.PlayApplause();
+
             if (!string.IsNullOrWhiteSpace(NonScoringNotice))
             {
                 _scoreSaveNotice = NonScoringNotice;
@@ -703,6 +706,7 @@ namespace Nullscent.Rulesets.Mania.UI
 
         public void Cleanup()
         {
+            _game.HitSoundPlayer.StopApplause();
             _audioEngine.Stop();
             _bgTexture?.Dispose();
             _bgTexture = null;

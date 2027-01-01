@@ -53,6 +53,26 @@ namespace Nullscent.Beatmap
         public double ScrollVelocity { get; set; } = 1.0;
 
         /// <summary>
+        /// Banco de sample para hitnormal (0=Auto/TimingPoint, 1=Normal, 2=Soft, 3=Drum).
+        /// </summary>
+        public int NormalSampleSet { get; set; }
+
+        /// <summary>
+        /// Banco de sample para adiciones whistle/finish/clap (0=Hereda NormalSampleSet, 1=Normal, 2=Soft, 3=Drum).
+        /// </summary>
+        public int AdditionSampleSet { get; set; }
+
+        /// <summary>
+        /// Índice de banco personalizado del beatmap (0=Hereda TimingPoint, 1=Sin sufijo, >=2=Sufijo numérico).
+        /// </summary>
+        public int CustomSampleIndex { get; set; }
+
+        /// <summary>
+        /// Volumen específico del sample (0=Hereda TimingPoint, 1-100).
+        /// </summary>
+        public int SampleVolume { get; set; }
+
+        /// <summary>
         /// Archivo de sample adicional especificado en el objeto (opcional).
         /// Formato: sampleSet:additionSet:customIndex:sampleVolume:filename
         /// </summary>

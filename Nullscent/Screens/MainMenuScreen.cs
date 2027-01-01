@@ -421,6 +421,7 @@ namespace Nullscent.Screens
 
         private void OnPlayClicked()
         {
+            _game.HitSoundPlayer.PlayInterfaceSfx("menuhit");
             Console.WriteLine("[MainMenuScreen] Play button clicked");
             var songSelect = new Nullscent.UI.SongSelectScreen(
                 _game,
@@ -437,12 +438,14 @@ namespace Nullscent.Screens
 
         private void OnSettingsClicked()
         {
+            _game.HitSoundPlayer.PlayInterfaceSfx("menuclick");
             Console.WriteLine("[MainMenuScreen] Settings button clicked");
             _game.ToggleSettingsOverlay();
         }
 
         private void OnExitClicked()
         {
+            _game.HitSoundPlayer.PlayInterfaceSfx("menuback");
             Console.WriteLine("[MainMenuScreen] Exit button clicked");
             _showExitConfirmation = true;
         }

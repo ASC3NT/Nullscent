@@ -330,24 +330,30 @@ namespace Nullscent.Beatmap
                 // Parsear end time para long notes
                 if (hitObject.IsLongNote && parts.Length > 5)
                 {
-                    // Formato: endTime:extras
+                    // Formato oficial osu!mania LN: endTime:normalSet:additionSet:index:volume:filename
                     var endTimeParts = parts[5].Split(':');
                     hitObject.EndTime = ParseInt(endTimeParts[0]);
-
-                    // Parsear sample file name si está presente
-                    if (endTimeParts.Length > 4 && !string.IsNullOrWhiteSpace(endTimeParts[4]))
-                        hitObject.SampleFileName = endTimeParts[4];
+                    if (endTimeParts.Length > 1) hitObject.NormalSampleSet = ParseInt(endTimeParts[1]);
+                    if (endTimeParts.Length > 2) hitObject.AdditionSampleSet = ParseInt(endTimeParts[2]);
+                    if (endTimeParts.Length > 3) hitObject.CustomSampleIndex = ParseInt(endTimeParts[3]);
+                    if (endTimeParts.Length > 4) hitObject.SampleVolume = ParseInt(endTimeParts[4]);
+                    if (endTimeParts.Length > 5 && !string.IsNullOrWhiteSpace(endTimeParts[5]))
+                        hitObject.SampleFileName = endTimeParts[5].Trim();
                 }
                 else
                 {
                     hitObject.EndTime = hitObject.Time;
 
-                    // Para notas normales, extras está directamente en parts[5]
+                    // Formato oficial osu!mania Tap: normalSet:additionSet:index:volume:filename
                     if (parts.Length > 5)
                     {
                         var extras = parts[5].Split(':');
+                        if (extras.Length > 0) hitObject.NormalSampleSet = ParseInt(extras[0]);
+                        if (extras.Length > 1) hitObject.AdditionSampleSet = ParseInt(extras[1]);
+                        if (extras.Length > 2) hitObject.CustomSampleIndex = ParseInt(extras[2]);
+                        if (extras.Length > 3) hitObject.SampleVolume = ParseInt(extras[3]);
                         if (extras.Length > 4 && !string.IsNullOrWhiteSpace(extras[4]))
-                            hitObject.SampleFileName = extras[4];
+                            hitObject.SampleFileName = extras[4].Trim();
                     }
                 }
 

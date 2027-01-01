@@ -231,6 +231,11 @@ namespace Nullscent.Gameplay
             }
 
             _initialLookups = _hitSoundPlayer.SampleLookups;
+            // Precargar SFX de gameplay antes de iniciar (0 I/O durante gameplay)
+            _comboBreakSfxHandle = _hitSoundPlayer.PrepareGameplaySfx("combobreak");
+            _failSfxHandle = _hitSoundPlayer.PrepareGameplaySfx("failsound");
+            _lastObservedCombo = 0;
+            _initialLookups = _hitSoundPlayer.SampleLookups;
             // Componentes de interfaz (HUD, Pausa y Fallo)
             _fontRenderer = _game.FontRenderer;
             _hud = new ManiaHUD(_graphicsDevice, _spriteBatch, _fontRenderer, _maniaConfig);
@@ -1226,6 +1231,7 @@ namespace Nullscent.Gameplay
             if (_isFailed) return;
 
             _isFailed = true;
+            _hitSoundPlayer.PlayPreparedGameplaySfx(_failSfxHandle);
             SessionCounters?.EndAttempt(PracticeAttemptOutcome.Failed);
             PersistAttemptOnce(PracticeAttemptOutcome.Failed);
             string? summary = null;
@@ -1397,6 +1403,7 @@ namespace Nullscent.Gameplay
             {
                 try
                 {
+                    _hitSoundPlayer.StopGameplaySfx();
                     _hitSoundPlayer.BaseDirectory = string.Empty;
                 }
                 catch { }
@@ -1438,6 +1445,10 @@ namespace Nullscent.Gameplay
         /// <summary>
         /// Delegado suscrito a los juicios del Playfield para HitErrorBar, LiveStats y muestras por columna/LN.
         /// </summary>
+        private int _comboBreakSfxHandle;
+        private int _failSfxHandle;
+        private int _lastObservedCombo;
+
         private void OnDetailedJudgementOccurred(HitResult result, double offsetMs, double eventTime, int column, HitNoteKind noteKind)
         {
             _hitErrorSamples.Add(new HitErrorSample(eventTime, offsetMs, result, column, noteKind));
@@ -1445,7 +1456,13 @@ namespace Nullscent.Gameplay
             if (result != HitResult.Miss)
                 _liveStatsTracker?.RecordHitOffset(offsetMs);
             if (_scoreProcessor != null)
-                SessionCounters?.ObserveCombo(_scoreProcessor.Combo);
+            {
+                int currentCombo = _scoreProcessor.Combo;
+                if (!_isPaused && !_isFailed && currentCombo == 0 && _lastObservedCombo >= 20)
+                    _hitSoundPlayer.PlayPreparedGameplaySfx(_comboBreakSfxHandle);
+                _lastObservedCombo = currentCombo;
+                SessionCounters?.ObserveCombo(currentCombo);
+            }
         }
 
         private void PersistAttemptOnce(PracticeAttemptOutcome outcome)

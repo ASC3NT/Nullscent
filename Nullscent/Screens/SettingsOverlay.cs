@@ -290,6 +290,7 @@ namespace Nullscent.Screens
             }
 
             IsOpen = true;
+            _game.HitSoundPlayer?.PlayInterfaceSfx("menuclick");
             _dismissalPending = false;
             _bindingKeyCount = _inputManager.ActiveKeyCount;
             _previousKeyState = Keyboard.GetState();
@@ -304,6 +305,8 @@ namespace Nullscent.Screens
             if (_game.ThemeManager.CancelPreview())
                 _game.Notify("Vista previa de tema cancelada.");
             IsOpen = false;
+            if (!_game.IsHudEditorOpen)
+                _game.HitSoundPlayer?.PlayInterfaceSfx("menuback");
             _showKeybinds = false;
             _isBindingKey = false;
             _searchQuery = string.Empty;

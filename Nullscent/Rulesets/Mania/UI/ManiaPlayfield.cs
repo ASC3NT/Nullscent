@@ -617,7 +617,7 @@ namespace Nullscent.Rulesets.Mania.UI
         private int _totalColumnCount;
         private readonly HitSoundPlayer? _hitSoundPlayer;
         private int _defaultHitSound;
-        private readonly Dictionary<ManiaHitObject, int[]> _preparedHitSounds = new();
+        private readonly Dictionary<ManiaHitObject, PreparedNoteAudio> _preparedHitSounds = new();
 
         public int X { get => _x; set => _x = value; }
         public int Index => _index;
@@ -695,30 +695,10 @@ namespace Nullscent.Rulesets.Mania.UI
                 _preparedHitSounds[drawable.HitObject] = PrepareHitSounds(drawable.HitObject);
         }
 
-        private int[] PrepareHitSounds(ManiaHitObject hitObject)
+        private PreparedNoteAudio PrepareHitSounds(ManiaHitObject hitObject)
         {
-            if (_hitSoundPlayer == null) return Array.Empty<int>();
-
-            if (hitObject.Samples is { Length: > 0 } samples)
-            {
-                var handles = new int[samples.Length];
-                for (int i = 0; i < samples.Length; i++)
-                    handles[i] = _hitSoundPlayer.PrepareSample($"{samples[i].Bank}-{samples[i].Name}");
-                return handles;
-            }
-
-            if (!string.IsNullOrWhiteSpace(hitObject.SampleFileName))
-                return new[] { _hitSoundPlayer.PrepareSample(hitObject.SampleFileName) };
-
-            int count = 1 + ((hitObject.HitSound & 2) != 0 ? 1 : 0)
-                + ((hitObject.HitSound & 4) != 0 ? 1 : 0) + ((hitObject.HitSound & 8) != 0 ? 1 : 0);
-            var defaultHandles = new int[count];
-            int index = 0;
-            defaultHandles[index++] = _hitSoundPlayer.PrepareSample("normal-hitnormal");
-            if ((hitObject.HitSound & 2) != 0) defaultHandles[index++] = _hitSoundPlayer.PrepareSample("normal-hitwhistle");
-            if ((hitObject.HitSound & 4) != 0) defaultHandles[index++] = _hitSoundPlayer.PrepareSample("normal-hitfinish");
-            if ((hitObject.HitSound & 8) != 0) defaultHandles[index] = _hitSoundPlayer.PrepareSample("normal-hitclap");
-            return defaultHandles;
+            if (_hitSoundPlayer == null) return new PreparedNoteAudio(Array.Empty<int>(), 1f);
+            return _hitSoundPlayer.PrepareNoteAudio(hitObject);
         }
 
         public void AddHitObject(ManiaHitObject hitObject)
@@ -988,9 +968,8 @@ namespace Nullscent.Rulesets.Mania.UI
         private void PlayNoteHitsound(ManiaHitObject hitObject)
         {
             if (_hitSoundPlayer == null) return;
-            if (!_preparedHitSounds.TryGetValue(hitObject, out int[]? handles)) return;
-            foreach (int sample in handles)
-                _hitSoundPlayer.PlayPreparedSample(sample);
+            if (!_preparedHitSounds.TryGetValue(hitObject, out var prepared)) return;
+            _hitSoundPlayer.PlayPreparedNote(in prepared);
         }
 
         public void OnKeyPress(double currentTime, ManiaScoreProcessor scoreProcessor)

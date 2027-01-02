@@ -12,7 +12,7 @@ namespace Nullscent
         [STAThread]
         public static void Main(string[] args)
         {
-            bool diagnosticRun = args.Length > 0 && (args[0] == "--analytics-bench" || args[0] == "--library-bench" || args[0] == "--replay-bench");
+            bool diagnosticRun = args.Length > 0 && (args[0] == "--analytics-bench" || args[0] == "--library-bench" || args[0] == "--replay-bench" || args[0] == "--discord-bench");
 #if DEBUG
             diagnosticRun = diagnosticRun || (args.Length > 0 && (args[0] == "--skin-tests" ||
                 args[0] == "--analytics-visual-smoke" ||
@@ -73,6 +73,11 @@ namespace Nullscent
                 if (args.Length == 1 && args[0] == "--replay-bench")
                 {
                     Rulesets.Mania.Replays.Phase7Replay2SelfTests.RunReplayBenchmark();
+                    return;
+                }
+                if (args.Length == 1 && args[0] == "--discord-bench")
+                {
+                    Core.Discord.Phase8DiscordRpcSelfTests.RunDiscordBenchmark();
                     return;
                 }
 #if DEBUG

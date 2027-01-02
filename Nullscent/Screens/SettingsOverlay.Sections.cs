@@ -359,6 +359,25 @@ namespace Nullscent.Screens
                     _settings.DisableWindowsKeyInGameplay = value;
                     _settings.Save();
                 });
+
+            AddSelector(
+                "Discord Rich Presence",
+                new[] { "Desactivado", "Básico", "Detallado" },
+                () => (int)_settings.DiscordRpcMode,
+                index =>
+                {
+                    if (index < 0 || index > 2) return;
+                    _settings.DiscordRpcMode = (Core.Discord.DiscordPrivacyMode)index;
+                    _settings.Save();
+                    _game.ConfigureDiscordRichPresence();
+                });
+
+            _settingItems.Add(OverlaySettingItem.CreateToggle(
+                "Estado de Discord",
+                () => _game.RichPresence.IsConnected,
+                () => _game.ConfigureDiscordRichPresence(),
+                () => _game.RichPresence.StatusSummary
+            ));
         }
 
         private void AddGameplaySettings()

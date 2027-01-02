@@ -56,6 +56,7 @@ namespace Nullscent.Screens
         public void Initialize()
         {
             Console.WriteLine("[MainMenuScreen] Initializing main menu...");
+            _game.UpdateScreenRichPresence(new Core.Discord.RichPresenceContext(Core.Discord.RichPresenceStateKind.MainMenu));
 
             _buttons.Clear();
             _buttons.Add(new MenuButton(_buttons.Count, "PLAY", OnPlayClicked));

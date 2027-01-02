@@ -431,6 +431,7 @@ namespace Nullscent.UI
         public void Initialize()
         {
             Console.WriteLine("[SongSelectScreen] Initializing...");
+            _game.UpdateScreenRichPresence(new Core.Discord.RichPresenceContext(Core.Discord.RichPresenceStateKind.SongSelect));
             _audioEngine.ReleaseTrack();
             _fontRenderer = _game.FontRenderer;
             _fontRenderer?.SetFontSize(18);
@@ -468,6 +469,20 @@ namespace Nullscent.UI
             var session = _game.SongSelectState;
             session.SelectedDifficultyPath = _songList.SelectedDifficulty?.FilePath;
             session.SelectedDifficultyHash = _songList.SelectedDifficulty?.Hash;
+            var selSet = _songList.SelectedBeatmapSet;
+            var selDiff = _songList.SelectedDifficulty;
+            if (selSet != null && selDiff != null)
+            {
+                _game.UpdateScreenRichPresence(new Core.Discord.RichPresenceContext(
+                    Core.Discord.RichPresenceStateKind.SongSelect,
+                    BeatmapTitle: selSet.DisplayTitle,
+                    BeatmapArtist: selSet.DisplayArtist,
+                    DifficultyName: selDiff.DifficultyName,
+                    KeyCount: selDiff.KeyCount,
+                    StarRating: selDiff.StarRatings?.AtRate(_starRate),
+                    Ruleset: _settings.GameplayRuleset,
+                    Rate: _starRate));
+            }
             session.SearchText = _searchText;
             session.SortMode = _currentSortMode;
             session.GroupMode = _currentGroupMode;

@@ -132,6 +132,15 @@ namespace Nullscent.Rulesets.Mania.UI
             LoadBackground();
 
             double effectiveRate = ManiaModRate.From(_activeMods);
+            _game.UpdateScreenRichPresence(new Core.Discord.RichPresenceContext(
+                Core.Discord.RichPresenceStateKind.Results,
+                BeatmapTitle: _displayTitle,
+                BeatmapArtist: _displayArtist,
+                DifficultyName: _displayVersion,
+                KeyCount: _displayKeyCount,
+                Ruleset: _settings.GameplayRuleset,
+                Rate: effectiveRate,
+                ModsSummary: _savedScore?.Mods ?? (_activeMods.Count > 0 ? string.Join(",", _activeMods.Select(m => m.Acronym)) : "None")));
             _timingStats = HitTimingStats.Compute(HitErrorSamples, effectiveRate);
             if (HitErrorSamples != null && HitErrorSamples.Count > 0)
             {

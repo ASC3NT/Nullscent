@@ -86,6 +86,9 @@ namespace Nullscent
         private HudEditorOverlay? _hudEditorOverlay;
         private Core.Analytics.AnalyticsQueryService? _analyticsQueryService;
         private PlayerAnalyticsOverlay? _analyticsOverlay;
+        private Core.Discord.IRichPresenceService _richPresence = Core.Discord.NullRichPresenceService.Instance;
+        private Core.Discord.RichPresenceContext _screenPresenceContext = new(Core.Discord.RichPresenceStateKind.MainMenu);
+        private Core.Discord.RichPresenceStateKind? _activeOverlayPresenceKind;
 
         // Control rápido global de volumen
         private readonly VolumeControlOverlay _volumeOverlay = new();
@@ -183,7 +186,43 @@ namespace Nullscent
         internal HudPresetManager HudPresetManager => _hudPresetManager!;
         internal bool IsHudEditorOpen => _hudEditorOverlay?.IsOpen == true;
         internal bool IsAnalyticsOverlayOpen => _analyticsOverlay?.IsOpen == true;
+        internal Core.Discord.IRichPresenceService RichPresence => _richPresence;
         internal void InvalidateAnalyticsCache() => _analyticsQueryService?.Invalidate();
+
+        internal void ConfigureDiscordRichPresence()
+        {
+            _richPresence.Configure(_settings.DiscordRpcMode, _settings.DiscordApplicationId);
+            PublishEffectiveRichPresence();
+        }
+
+        internal void UpdateScreenRichPresence(Core.Discord.RichPresenceContext context)
+        {
+            _screenPresenceContext = context;
+            if (_activeOverlayPresenceKind == null)
+                _richPresence.SetContext(context);
+        }
+
+        private void PublishEffectiveRichPresence()
+        {
+            if (_activeOverlayPresenceKind is { } ovKind)
+                _richPresence.SetContext(new Core.Discord.RichPresenceContext(ovKind));
+            else
+                _richPresence.SetContext(_screenPresenceContext);
+        }
+
+        private void SyncOverlayRichPresence()
+        {
+            Core.Discord.RichPresenceStateKind? next =
+                IsHudEditorOpen ? Core.Discord.RichPresenceStateKind.HudEditor :
+                IsAnalyticsOverlayOpen ? Core.Discord.RichPresenceStateKind.Analytics :
+                SettingsOwnInput && _stateManager?.CurrentScreen is not ManiaGameplayScreen ? Core.Discord.RichPresenceStateKind.Settings :
+                null;
+            if (next != _activeOverlayPresenceKind)
+            {
+                _activeOverlayPresenceKind = next;
+                PublishEffectiveRichPresence();
+            }
+        }
         public AudioEngine AudioEngine => _audioEngine!;
         public HitSoundPlayer HitSoundPlayer => _hitSoundPlayer!;
         public GameSettings Settings => _settings;
@@ -728,6 +767,8 @@ namespace Nullscent
                 Core.PlayerData.PlayerHistoryService.Instance,
                 NullscentPaths.Current.PlayerHistoryFilePath);
             _analyticsOverlay = new PlayerAnalyticsOverlay(this, _analyticsQueryService);
+            _richPresence = new Core.Discord.DiscordRichPresenceService();
+            ConfigureDiscordRichPresence();
 
             Console.WriteLine("[Game1] Content loaded");
         }
@@ -895,6 +936,7 @@ namespace Nullscent
 
                 if (_hudEditorOverlay?.IsOpen == true)
                 {
+                    SyncOverlayRichPresence();
                     _hudEditorOverlay.Update(gameTime);
                     _audioEngine?.Update();
                     base.Update(gameTime);
@@ -903,6 +945,7 @@ namespace Nullscent
 
                 if (_analyticsOverlay?.IsOpen == true)
                 {
+                    SyncOverlayRichPresence();
                     _analyticsOverlay.Update(gameTime);
                     _audioEngine?.Update();
                     base.Update(gameTime);
@@ -911,6 +954,7 @@ namespace Nullscent
 
                 bool modalBeforeUpdate = SettingsOwnInput;
                 _settingsOverlay?.Update(gameTime);
+                SyncOverlayRichPresence();
                 bool modal = UiInputRouter.Consumed(modalBeforeUpdate, SettingsOwnInput);
                 if (modal != _settingsWereModal && _stateManager?.CurrentScreen is ManiaGameplayScreen gameplay)
                     gameplay.SetSettingsSuspended(modal);
@@ -2111,6 +2155,7 @@ namespace Nullscent
                 _spriteBatch?.Dispose();
                 Core.PlayerData.PlayerHistoryService.FlushAndDispose();
                 Core.Analytics.TimingSnapshotService.FlushAndDispose();
+                _richPresence.Dispose();
                 _updateService?.ApplyPendingOnExitIfRequested();
 
                 // Guardar configuración al salir

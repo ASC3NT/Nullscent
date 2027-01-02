@@ -25,6 +25,7 @@ namespace Nullscent.Core
             Analytics.Phase5AnalyticsSelfTests.RunAll();
             Library.Phase6LibrarySelfTests.RunAll();
             Rulesets.Mania.Replays.Phase7Replay2SelfTests.RunAll();
+            Discord.Phase8DiscordRpcSelfTests.RunAll();
             TestKeyOverlayTracker();
             TestAdaptiveUiLayouts();
             var control = new Rectangle(10, 450, 110, 22);

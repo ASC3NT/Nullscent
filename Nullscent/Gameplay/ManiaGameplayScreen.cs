@@ -306,6 +306,7 @@ namespace Nullscent.Gameplay
             
             // Ocultar el cursor del mouse durante el gameplay
             _game.IsMouseVisible = false;
+            PublishGameplayRichPresence();
             
             _firstNoteTime = _prepared.FirstNoteTime;
             double leadIn = CalculateLeadIn(_originalBeatmap.Metadata.AudioLeadIn, _firstNoteTime,
@@ -1062,6 +1063,7 @@ namespace Nullscent.Gameplay
         private void Pause()
         {
             _isPaused = true;
+            PublishGameplayRichPresence();
             _keyOverlayTracker?.OnPauseOrFocusLost(_currentTime);
             SessionCounters?.OnPauseEntered(PracticePauseReason.Voluntary);
             _gameplayClock?.Pause();
@@ -1071,6 +1073,7 @@ namespace Nullscent.Gameplay
         private void Resume()
         {
             _isPaused = false;
+            PublishGameplayRichPresence();
             SessionCounters?.OnPauseExited();
             _gameplayClock?.Resume();
             _previousKeyboardState = Keyboard.GetState();
@@ -1135,6 +1138,7 @@ namespace Nullscent.Gameplay
                 bool paused = _replayController.TogglePause();
                 if (paused) _gameplayClock.Pause();
                 else _gameplayClock.Resume();
+                PublishGameplayRichPresence();
             }
             else if (Pressed(Keys.Right))
             {
@@ -1167,12 +1171,14 @@ namespace Nullscent.Gameplay
                 double next = shift ? 1.0 : _replayController.AdjustSpeed(-0.10);
                 _audioEngine.RateMultiplier = next;
                 _replayController.SetSpeed(_audioEngine.RateMultiplier);
+                PublishGameplayRichPresence();
             }
             else if (Pressed(Keys.F7))
             {
                 double next = _replayController.AdjustSpeed(+0.10);
                 _audioEngine.RateMultiplier = next;
                 _replayController.SetSpeed(_audioEngine.RateMultiplier);
+                PublishGameplayRichPresence();
             }
 
             var mouse = _game.GetUiMouseState();
@@ -1198,6 +1204,40 @@ namespace Nullscent.Gameplay
             _gameplayClock.Seek(targetTimeMs);
             _currentTime = _gameplayClock.CurrentTime;
             _keyOverlayTracker?.OnTimeDiscontinuity(_currentTime);
+            PublishGameplayRichPresence();
+        }
+
+        private void PublishGameplayRichPresence()
+        {
+            bool replayPaused = _replayController?.IsPaused == true;
+            var kind = (_isPaused || replayPaused)
+                ? Core.Discord.RichPresenceStateKind.GameplayPaused
+                : _replayPlayer != null
+                    ? (_replayPlayer.Replay.IsAutoplay ? Core.Discord.RichPresenceStateKind.Autoplay : Core.Discord.RichPresenceStateKind.Replay)
+                    : _ghostTimeline != null
+                        ? Core.Discord.RichPresenceStateKind.GhostReplay
+                        : Core.Discord.RichPresenceStateKind.Gameplay;
+
+            double rate = _audioEngine.RateMultiplier;
+            double remaining = Math.Max(0.0, _lastObjectEndTime - _currentTime);
+            string mods = _activeMods.Count > 0 ? string.Join(",", _activeMods.Select(m => m.Acronym)) : "None";
+            var practiceMode = PracticeSection?.IsActive == true
+                ? Core.Discord.PracticePresenceMode.AbLoop
+                : Core.Discord.PracticePresenceMode.None;
+
+            _game.UpdateScreenRichPresence(new Core.Discord.RichPresenceContext(
+                kind,
+                BeatmapTitle: _originalBeatmap?.Metadata.Title,
+                BeatmapArtist: _originalBeatmap?.Metadata.Artist,
+                DifficultyName: _originalBeatmap?.Metadata.Version,
+                KeyCount: _maniaBeatmap?.KeyCount ?? 4,
+                StarRating: null,
+                Ruleset: _settings.GameplayRuleset,
+                Rate: rate,
+                ModsSummary: mods,
+                RemainingMs: remaining,
+                IsTimelineLinear: !_isPaused && !replayPaused && Math.Abs(rate - 1.0) < 0.01,
+                PracticeMode: practiceMode));
         }
 
         private void HandleReplayInput(int column, double time, bool pressed)

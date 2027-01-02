@@ -221,6 +221,20 @@ namespace Nullscent.Config
         /// </summary>
         public ManiaGameplayRuleset GameplayRuleset { get; set; } = ManiaGameplayRuleset.Stable;
 
+        // === DISCORD RICH PRESENCE (FASE 8) ===
+
+        /// <summary>
+        /// Nivel de privacidad de Discord Rich Presence (Desactivado, Básico o Detallado).
+        /// Aplicable en caliente sin reiniciar el cliente.
+        /// </summary>
+        public Core.Discord.DiscordPrivacyMode DiscordRpcMode { get; set; } = Core.Discord.DiscordPrivacyMode.Disabled;
+
+        /// <summary>
+        /// Override opcional del Application ID de Discord. Si está vacío, se usa el Application ID oficial de producción
+        /// (1588772215770325126) o la variable de entorno NULLSCENT_DISCORD_APP_ID.
+        /// </summary>
+        public string DiscordApplicationId { get; set; } = string.Empty;
+
         // === VIDEO ===
 
         /// <summary>

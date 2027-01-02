@@ -37,17 +37,20 @@ See [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md) for full details on channels, s
 - **Windows key blocker:** optional setting to block Left/Right Windows keys strictly during active gameplay.
 - **Offline star ratings:** adapted from osu!lazer's mania difficulty calculator (calculation version `20241007`), supporting custom playback rates (`DT`/`HT`/custom). Native tap/LN charts are rated; converted charts requiring legacy slider/spinner conversion display an unavailable rating rather than an estimate.
 
-### Replays and practice tools
-- **Local replays (`.nsr` and `.osr`):** automatic recording, playback, export/import of Nullscent's native `.nsr` format, and import of legacy osu!stable `.osr` replays via a built-in pure C# LZMA decoder.
-- **Custom playback rates:** `0.50×` to `2.00×` (in `0.05×` steps) with audio pitch/speed adjustment and dynamic star rating recalculation.
-- **A–B section loop practice:** mark start (`F8`) and end (`F9`) timestamps in-game to loop difficult sections with instant restart; practice sessions never overwrite local score records.
-- **Precision metrics:** live hit error bar and Results screen with Unstable Rate (UR), Early/Late mean offset, `MA:PA` ratio, hit-error scatter plot with Miss markers, and clickable local score cards in Song Select.
+### Replays, analytics, and practice tools
+- **Replay System 2.0 (`.nsr` v2 and `.osr`):** backward-compatible `NSR2` format (with `NSR1` support), read-only import of legacy `.osr` replays via a built-in pure C# LZMA1 decoder, interactive `ReplayTimelineBar` with automatic miss-cluster and large-error markers (`N`/`P`), pause/frame-step (`Space`, `,`/`.`), discrete playback speed steps (`F6`/`F7` from `0.25×` to `2.00×`), and deterministic seek reconstruction (`O(N + C×A)` compact checkpoints + bounded resimulation).
+- **Ghost Replay:** precomputed zero-allocation gameplay comparison (`G: Jugar vs Ghost`) showing live `ΔScore`, `ΔAcc`, `ΔCombo`, and column activity without interfering with player inputs, audio, judgements, or local stats.
+- **Modular HUD, Key Overlay, and HUD Editor:** extensible widget host with Key Overlay (`Flow`/`Compact` + KPS), dynamic map progress indicator, practice counters (pauses/restarts), live stats HUD, and an interactive visual HUD Editor with keyboard/mouse positioning and shareable HUD presets.
+- **Practice Profiles:** separate global hardware/library preferences from reusable practice profiles and per-keycount HUD/gameplay presets.
+- **Player Data Foundation & Advanced Player Analytics:** append-only `play_history.jsonl` attempt ledger, compact timing snapshots (`CompactTimingSnapshot` v1), and `PlayerAnalyticsOverlay` with historical trends, per-beatmap/session/column breakdowns, timing histograms, error heatmaps, Tap / LN Head / LN Tail analysis, attempt comparison, Results integration, and CSV/JSON export.
+- **Custom playback rates & A–B section loops:** `0.50×` to `2.00×` (in `0.05×` steps) with audio pitch/speed adjustment, dynamic star rating recalculation, and in-game A–B section looping (`F8`/`F9`).
 
-### Library, UI, audio, and presentation
-- **Song Select:** incremental scanning with persistent cache, advanced search (`keys`, `od`, `hp`, `bpm`, `sr`/`stars` at active rate, `length`, `objects`, `tag:`), sorting (`F3`), collapsible grouping (`F4`), random chart selection (`F2` / `Shift+F2`), Favorites, and Practice Lists.
-- **Themes and Settings:** native Design System with built-in presets (Nullscent dark, Light, Slate, Custom), live preview/rollback, `theme.json` import/export, icon sidebar, and live search in Settings (`Ctrl+O`).
-- **Audio:** perceptual volume curve, balanced hitsound headroom, and a 3-channel interactive quick volume mixer (`MST` / `MUS` / `SFX`).
-- **DXGI presentation & telemetry:** selectable Direct3D 11 presentation backends (**Flip Model**, **Hybrid DXGI**, **Legacy DXGI**) with controlled restart, CLI overrides (`--legacy-dxgi`, `--experimental-exclusive-flip`), startup crash-loop guard, and an expandable `F11` performance overlay (frametime, P50/P95/P99, 1% Low, Update/Draw/Present breakdown, and GC).
+### Library, UI, audio, Discord, and presentation
+- **Advanced Library System & Song Select:** incremental binary cache v2, instant read-only listing from osu!stable's `osu!.db` (strict structural and concurrent-modification validation) and `collection.db`, read-only detection of osu!lazer installations (metadata/database import from `client.realm` is currently deferred), asynchronous search/filter engine (`keys`, `od`, `hp`, `bpm`, `sr`/`stars` at active rate, `length`, `objects`, `tag:`), sorting (`F3`), collapsible grouping (`F4`), random chart selection (`F2` / `Shift+F2`), Favorites, and Practice Lists.
+- **Adaptive UI, Themes, and Settings:** responsive 4:3 (`800×600`) to ultrawide layouts, native Design System with built-in presets (Nullscent dark, Light, Slate, Custom), live preview/rollback, `theme.json` import/export, icon sidebar, live search in Settings (`Ctrl+O`), cursor size scaling (`0.10×–2.00×`), and direct access to the logs folder.
+- **Audio, Hitsounds & SFX:** osu!-compatible hitsound and skin SFX resolution with a built-in procedural `DefaultSoundBank`, chord coalescing, perceptual volume curve, independent hitsound volume control, and a 3-channel interactive quick volume mixer (`MST` / `MUS` / `SFX`).
+- **Discord Rich Presence (optional):** native zero-dependency IPC client (`discord-ipc-0..9`) disabled by default, with hot-swappable privacy modes (**Ajustes → Controles**: `Desactivado`, `Básico`, `Detallado`), 11 contextual states, and automatic cleanup on disable or exit. See [docs/DISCORD_RICH_PRESENCE.md](docs/DISCORD_RICH_PRESENCE.md).
+- **DXGI presentation & telemetry:** selectable Direct3D 11 presentation backends (**Flip Model**, **Hybrid DXGI**, **Legacy DXGI**) with controlled restart, in-place Exclusive Fullscreen recovery, CLI overrides (`--legacy-dxgi`, `--experimental-exclusive-flip`), startup crash-loop guard, and an expandable `F11` performance overlay (frametime, P50/P95/P99, 1% Low, Update/Draw/Present breakdown, and GC).
 
 ---
 
@@ -56,7 +59,8 @@ See [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md) for full details on channels, s
 - **Platform:** Windows x64 only (Direct3D 11 / MonoGame WindowsDX, Win32 Raw Input, BASS).
 - **Skins:** built-in `Bars` and `Circles` families plus a partial osu!mania legacy adapter are functional, but legacy compatibility is a documented subset — beatmap skins, barlines, split stages, and some osu!stable quirks are not implemented. See [docs/Skinning.md](docs/Skinning.md).
 - **Mods:** some visual/gameplay edge cases in mods (such as Hidden fade and Flashlight behavior) remain under refinement and are not guaranteed to match osu!stable pixel-for-pixel.
-- **Exclusive Fullscreen:** hot resolution changes in `ExclusiveFullscreen` under Flip Model can trigger MonoGame's internal `ResizeBuffers(2, ...)` conflict and fall back safely to `Sequential` until mode change or restart. See [docs/architecture/DXGI_PRESENTATION.md](docs/architecture/DXGI_PRESENTATION.md).
+- **osu!lazer libraries:** Nullscent detects osu!lazer installations in read-only mode, but direct `client.realm` database reading is not implemented yet.
+- **Exclusive Fullscreen:** hot resolution changes in `ExclusiveFullscreen` under Flip Model can trigger MonoGame's internal `ResizeBuffers(2, ...)` conflict and fall back safely to `Sequential` until mode change or restart; Windows Snipping Tool (`Win+Shift+S`) cannot capture an active D3D11 exclusive fullscreen surface (known Windows/DXGI limitation). See [docs/architecture/DXGI_PRESENTATION.md](docs/architecture/DXGI_PRESENTATION.md).
 - **Scope:** offline singleplayer only; no online services, score submission, storyboards, or beatmap editor.
 
 ---
@@ -91,6 +95,7 @@ dotnet run --project Nullscent/Nullscent.csproj -c Release --no-build
 
 - [CHANGELOG.md](CHANGELOG.md) — Version history and unreleased changes.
 - [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md) — Installation, Velopack channels, storage directories, portable/custom modes, and reproducible packaging.
+- [docs/DISCORD_RICH_PRESENCE.md](docs/DISCORD_RICH_PRESENCE.md) — Optional Discord Rich Presence privacy modes, data boundaries, and IPC architecture.
 - [docs/Skinning.md](docs/Skinning.md) — Skin installation, native format, osu!mania legacy compatibility matrix, architecture, and validation commands.
 - [docs/architecture/DXGI_PRESENTATION.md](docs/architecture/DXGI_PRESENTATION.md) — Direct3D 11 / DXGI presentation backends, lifecycle, fallback, and known limitations.
 - [docs/benchmarks/DXGI.md](docs/benchmarks/DXGI.md) — Recorded PresentMon measurements on Intel Iris Xe and NVIDIA RTX 4060 with methodology and caveats.

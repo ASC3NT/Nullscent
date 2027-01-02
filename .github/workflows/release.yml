@@ -23,6 +23,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   pack-and-publish:
     runs-on: windows-latest
@@ -63,15 +67,40 @@ jobs:
           "channel_id=$channelId" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "prerelease=$isPre" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
+      - name: Check existing published release (idempotency guard)
+        id: exists
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ steps.meta.outputs.tag }}"
+          $chId = "${{ steps.meta.outputs.channel_id }}"
+          $skip = "false"
+          $existingRaw = gh release view $tag --repo "${{ github.repository }}" --json isDraft,assets 2>$null
+          if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($existingRaw)) {
+            $rel = $existingRaw | ConvertFrom-Json
+            $hasManifest = @($rel.assets | Where-Object { $_.name -eq "releases.$chId.json" }).Count -gt 0
+            if (-not $rel.isDraft -and $hasManifest) {
+              Write-Host "Release '$tag' ya está publicada con manifiesto releases.$chId.json. Se omite empaquetado duplicado sin sobrescribir." -ForegroundColor Yellow
+              $skip = "true"
+            } elseif (-not $rel.isDraft) {
+              throw "La release '$tag' ya existe publicada sin manifiesto releases.$chId.json. Intervención manual requerida para no sobrescribir."
+            }
+          }
+          "skip=$skip" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
       - name: Download previous channel release for delta generation
+        if: steps.exists.outputs.skip != 'true'
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           New-Item -ItemType Directory -Force -Path "${{ runner.temp }}\prev-release" | Out-Null
           $chId = "${{ steps.meta.outputs.channel_id }}"
-          $releases = gh release list --repo "${{ github.repository }}" --limit 50 --json tagName,isPrerelease | ConvertFrom-Json
+          $targetTag = "${{ steps.meta.outputs.tag }}"
+          $releases = gh release list --repo "${{ github.repository }}" --limit 50 --json tagName,isPrerelease,isDraft | ConvertFrom-Json
           foreach ($rel in $releases) {
+            if ($rel.isDraft -or $rel.tagName -eq $targetTag) { continue }
             $assets = (gh release view $rel.tagName --repo "${{ github.repository }}" --json assets | ConvertFrom-Json).assets
             if ($assets | Where-Object { $_.name -eq "releases.$chId.json" }) {
               gh release download $rel.tagName --repo "${{ github.repository }}" --dir "${{ runner.temp }}\prev-release" --pattern "*.nupkg" --pattern "releases.$chId.json"
@@ -80,6 +109,7 @@ jobs:
           }
 
       - name: Package release via scripts/pack-release.ps1
+        if: steps.exists.outputs.skip != 'true'
         shell: pwsh
         env:
           SIGNPATH_ENABLED: ${{ vars.SIGNPATH_ENABLED }}
@@ -96,6 +126,7 @@ jobs:
           .\scripts\pack-release.ps1 @argsList
 
       - name: Publish GitHub Release (binaries in draft first, manifest last)
+        if: steps.exists.outputs.skip != 'true'
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

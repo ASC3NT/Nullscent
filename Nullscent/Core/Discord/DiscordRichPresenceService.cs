@@ -259,6 +259,15 @@ namespace Nullscent.Core.Discord
                         }
                     }
 
+                    // Si recién se configuró sin contexto inicial y no hay limpieza explícita pendiente,
+                    // esperar a que el cliente publique un contexto real en lugar de emitir SET_ACTIVITY(null)
+                    // y consumir innecesariamente la ventana de rate-limit.
+                    if (!clearReq && ctx == null && !_hasLastSent)
+                    {
+                        WaitForWake(400, ct);
+                        continue;
+                    }
+
                     // Formatear actividad objetivo
                     RichPresenceActivity? target = clearReq || ctx == null
                         ? null

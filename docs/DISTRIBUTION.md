@@ -20,8 +20,8 @@ Todas las rutas persistentes se centralizan en `Nullscent/Core/NullscentPaths.cs
 | **Portable** | Carpeta portable | Carpeta portable | `<Portable>\Cache` | Carpeta portable |
 | **Custom** | Carpeta de ejecución | `<ruta>` | `<ruta>\Cache` | `<ruta>\Logs` |
 
-- Las instalaciones externas de **osu!stable** vinculadas en Ajustes son estrictamente de **solo lectura**.
-- Los datos persistentes (`settings.json`, `scores.json`, `practice-collections.json`, `theme.json`, `Songs`, `Skins`, `Replays`, `Screenshots`) permanecen separados de los binarios de instalación para preservar la configuración y récords del usuario entre actualizaciones.
+- Las instalaciones externas de **osu!stable** (y detecciones de **osu!lazer**) vinculadas en Ajustes son estrictamente de **solo lectura**.
+- Los datos persistentes del usuario (`settings.json`, `scores.json`, `play_history.jsonl`, `hud-layout.json`, `practice-collections.json`, `theme.json`, `Profiles`, `HudPresets`, `Songs`, `Skins`, `Replays`, `Screenshots`, `Cache`, `Logs`) permanecen completamente separados de los binarios de instalación y nunca se empaquetan ni se suben a repositorios públicos.
 
 ---
 
@@ -69,10 +69,18 @@ El empaquetado local y de CI comparte una única fuente de verdad: `scripts/pack
 # Empaquetado únicamente portable (sin requerir vpk)
 .\scripts\pack-release.ps1 -Version 0.1.4-alpha -Channel Alpha -SkipVelopack
 
-# Pruebas automatizadas de la lógica de retención
+# Pruebas automatizadas de la lógica de retención y de limpieza del empaquetado
 .\scripts\test-retention.ps1
+.\scripts\test-packaging.ps1
 ```
+
+### Validaciones de seguridad e integridad del empaquetado
+`scripts/pack-release.ps1` aplica controles deterministas antes y después de generar los paquetes:
+- **Aislamiento de salida:** rechaza directorios `-OutputDir` reutilizados que contengan archivos de compilaciones anteriores y crea un staging único por ejecución.
+- **Validación de staging (`Assert-CleanDistributionTree`):** verifica archivos requeridos, rechaza symlinks/junctions, bloquea carpetas y archivos de usuario (`settings.json`, `scores.json`, `play_history.jsonl`, `hud-layout.json`, `Profiles`, `HudPresets`, `Logs`, `Cache`, `Replays`, `osu!.db`, `*.pdb`, `*.log`, `*.pfx`, `.env*`, etc.) y permite únicamente las familias de skins integradas `Bars` y `Circles`.
+- **Inspección de artefactos finales (`Assert-CleanArchive`):** revisa las entradas reales de los archivos `.zip`, `*-full.nupkg` y `*-delta.nupkg` (bloqueando path traversal y archivos prohibidos), valida la cabecera PE (`MZ`) de `Setup.exe` y comprueba la coherencia SHA-256 contra `releases.<channel>.json` y `SHA256SUMS.txt`.
+- **Coordinación de CI/Release:** `.github/workflows/release.yml` verifica si una release publicada con manifiesto ya existe antes de compilar y excluye la propia versión objetivo al buscar la release previa para deltas.
 
 ### Notas sobre scripts auxiliares y firma de código
 - **`scripts/publish-tester.ps1 -DryRun`:** no realiza mutaciones remotas (no crea drafts, no sube paquetes ni elimina releases/tags), pero **no es completamente offline** — si `gh` está autenticado, consulta releases existentes, verifica permisos en el repositorio, consulta tags y puede descargar la última compilación Tester para calcular deltas locales.
-- **Firma de código (`scripts/sign-signpath.ps1`):** es actualmente una **integración preliminar (stub)** preparada para una futura integración con SignPath Foundation. Por defecto (`SIGNPATH_ENABLED != "true"`) se omite limpiamente; activar `SIGNPATH_ENABLED=true` lanza una excepción porque la invocación de firma aún no está implementada.
+- **Firma de código Authenticode (`scripts/sign-signpath.ps1`):** es actualmente una **integración preliminar (stub)** preparada para SignPath Foundation. Por defecto (`SIGNPATH_ENABLED != "true"`) se omite limpiamente sin introducir certificados autofirmados ni claves privadas. Para habilitar firma real en el futuro se requiere aprobación de proyecto en SignPath Foundation, configurar los secretos/variables de GitHub Actions (`SIGNPATH_API_TOKEN`, `SIGNPATH_ORG_ID`, `SIGNPATH_PROJECT_SLUG`, `SIGNPATH_SIGNING_POLICY`, `SIGNPATH_ENABLED=true`) y conectar la invocación oficial de `Submit-SigningRequest`.

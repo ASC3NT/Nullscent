@@ -2,27 +2,45 @@
 
 ## [Unreleased]
 
+### Mejorado
+- Endurecimiento de `.gitignore` con reglas ancladas para datos locales de usuario (`play_history.jsonl`, `hud-layout.json`, `Profiles`, `HudPresets`, cachés, bases de datos externas de osu!, secretos y dumps) preservando código fuente y skins integradas (`Bars`, `Circles`).
+- Endurecimiento del empaquetado en `scripts/pack-release.ps1` con rechazo de directorios de salida reutilizados no vacíos, validación estricta de staging limpio (sin datos personales, logs, PDB, symlinks ni skins externas), inspección real del contenido de `.zip` y `.nupkg`, verificación de cabecera PE en `Setup.exe`, coherencia SHA-256 con el manifiesto Velopack y suite de pruebas positivas/negativas `scripts/test-packaging.ps1`.
+- Fijada la versión exacta de `MonoGame.Content.Builder.Task` (`3.8.6.1`) para compilaciones reproducibles.
+- Documentación pública actualizada (`README.md`, `docs/DISTRIBUTION.md`, `docs/Skinning.md`, `docs/architecture/DXGI_PRESENTATION.md`, `docs/DISCORD_RICH_PRESENCE.md`, `ThirdPartyNotices.md`).
+
+### Corregido
+- Eliminada condición de carrera al inicializar `DiscordRichPresenceService` sin contexto previo (evita emitir `SET_ACTIVITY(null)` espurio antes del primer estado) y estabilizadas las pruebas deterministas de `Phase8DiscordRpcSelfTests` en CI.
+- Coordinación e idempotencia en `.github/workflows/release.yml` para evitar colisiones de empaquetado duplicado cuando una release ya fue publicada y excluir la misma versión como origen de deltas Velopack.
+
+## [0.1.3-tester.13] — 2027-01-02 (Canal Tester)
+
 ### Añadido
-- Infraestructura de distribución y actualizaciones automáticas con Velopack y GitHub Releases, con canales independientes (`Stable`, `Alpha`, `Tester`), notificaciones de progreso en `ClientNotifications`, bloqueo total del actualizador durante gameplay/preparación de mapas y validación de compatibilidad ante downgrades.
-- Centralización y aislamiento de rutas (`NullscentPaths`): separación entre binarios de instalación (`%LocalAppData%\Nullscent\current`), datos de producción (`%LocalAppData%\Nullscent.Data`), desarrollo (`%LocalAppData%\Nullscent.Dev`), modo `Portable` y modo `Custom` (`--data-dir`), con migración segura, reanudable y verificada por archivo (`UserDataMigration`).
-- Presentación moderna DXGI `FlipDiscard` (`3` buffers, `AllowTearing` en Ventana/Sin bordes, `AllowModeSwitch` en Exclusivo, `MaximumFrameLatency = 2` sin VSync / `1` con VSync) y selector **Backend de presentación** en Ajustes (`Flip Model`, `Hybrid DXGI`, `Legacy DXGI`) con reinicio controlado, overrides CLI (`--legacy-dxgi`, `--experimental-exclusive-flip`), diagnóstico bajo demanda (`--dxgi-diag`, desactivado por defecto) y guardia anti crash-loop.
-- Opción en Ajustes para bloquear las teclas Windows izquierda y derecha exclusivamente durante gameplay activo (`WindowsKeyBlocker`).
-- Opción en Ajustes (**Skin y efectos → Tamaño del cursor**, `0,10×–2,00×`) para escalar en vivo el cursor actual cargado (skin o interno) y su estela, y acceso directo **Biblioteca → Carpeta de logs** para abrir los registros de diagnóstico.
-- Insignia de versión y canal activo en el menú principal.
-- Integración del ícono oficial de Nullscent (`Icon.ico`) en el ejecutable, ventana e instalador Velopack.
 - **Fase 5 — Analítica avanzada del jugador (`PlayerAnalyticsOverlay`):** panel histórico con tendencias, desglose por beatmap/intento/sesión/columna, histogramas de timing, mapas de calor de errores, análisis de Tap / LN Head / LN Tail, comparación de intentos, persistencia compacta `CompactTimingSnapshot` v1, integración con Results y exportación CSV/JSON.
-- **Fase 6 — Sistema avanzado de bibliotecas:** caché binaria v2 incremental, lectura de colecciones `collection.db`, detección en solo lectura de `osu!lazer`, motor de búsqueda/filtros asíncrono y publicación instantánea desde `osu!.db` (`>= 20191107`) con validación estructural/concurrente estricta.
+- **Fase 6 — Sistema avanzado de bibliotecas:** caché binaria v2 incremental, lectura de colecciones `collection.db`, detección en solo lectura de `osu!lazer`, motor de búsqueda/filtros asíncrono y publicación instantánea desde `osu!.db` (`>= 20191107`) con validación estructural y de modificación concurrente estricta.
 - **Fase 7 — Replay System 2.0 y Ghost Replay:** formato `.nsr` v2 (`NSR2`) retrocompatible con `NSR1`, navegación temporal determinista (`←`/`→`, `Space`, `,`/`.`, `F6`/`F7` en pasos exactos `0,25×–2,00×`, `N`/`P` entre marcadores, barra interactiva `ReplayTimelineBar`), reconstrucción exacta por checkpoints compactos `O(N + C×A)` + resimulación acotada y **Ghost Replay** (`G: Jugar vs Ghost`) con línea temporal precalculada de 0 asignaciones en gameplay.
 - **Fase 8 — Discord Rich Presence:** cliente IPC nativo de 0 dependencias sobre Named Pipes (`discord-ipc-0..9`) con Application ID oficial (`1588772215770325126`), niveles de privacidad configurables en caliente en **Ajustes → Controles** (`Desactivado`, `Básico`, `Detallado`), 11 estados contextuales, reconexión con backoff exponencial, coalescencia/rate-limit, soporte opcional de imágenes HTTPS externas y limpieza explícita al desactivar o cerrar.
+
+### Corregido
+- Conservación de ancho de texturas LN hasta `16384 px` por eje en `HiDef`, fallback TIFF-como-PNG, aceptación de pares `@2x` y fallback legacy `mania-note`.
+- Recuperación in-place de `ExclusiveFullscreen` tras oclusión o eyección DWM sin cambiar automáticamente el modo de pantalla del usuario a `Borderless`.
+
+## [0.1.3-tester.12] — 2027-01-01 (Canal Tester)
+
+### Añadido
+- **Fase 1 — Key Overlay y HUD modular:** Key Overlay (`Flujo`/`Compacto` + KPS), infraestructura de widgets HUD, indicador dinámico de progreso del mapa, contadores de práctica y panel de estadísticas en vivo.
+- **Fase 2 — Player Data Foundation:** historial persistente `play_history.jsonl`, índices de práctica y muestras extendidas de timing.
+- **Fase 3 — Adaptive UI:** soporte adaptable 4:3 (`800×600`) a ultrawide en Song Select, HUD y resultados.
+- **Fase 4 — Practice Profiles y HUD Editor:** perfiles de práctica separados de configuración global, presets HUD y editor visual interactivo de HUD con soporte de teclado y ratón.
+- **Hitsounds y SFX compatibles con osu!:** resolución de bancos de skin y beatmap, `DefaultSoundBank` procedural y coalescencia de acordes.
+- Infraestructura de distribución y actualizaciones automáticas con Velopack y GitHub Releases (`Stable`, `Alpha`, `Tester`), aislamiento de rutas (`NullscentPaths`), presentación moderna DXGI `FlipDiscard` (`Flip Model`, `Hybrid DXGI`, `Legacy DXGI`), bloqueador de tecla Windows en gameplay (`WindowsKeyBlocker`), tamaño de cursor (`0,10×–2,00×`), acceso a carpeta de logs e ícono oficial (`Icon.ico`).
 
 ### Mejorado
 - Eliminación del boxing por frame en `DxgiFlipPresentation.TryPresent` mediante delegado compilado (`Expression.Compile`) para `_currentRenderTargetCount`, con fallback automático a reflexión.
 - Documentación reorganizada en `README.md`, `docs/DISTRIBUTION.md`, `docs/Skinning.md`, `docs/architecture/DXGI_PRESENTATION.md`, `docs/benchmarks/DXGI.md` y `ThirdPartyNotices.md`.
 
 ### Corregido
-- Ajuste automático de resoluciones recortadas por la barra de tareas al pasar a `ExclusiveFullscreen` y endurecimiento de la comprobación de ventana activa en `WindowsKeyBlocker`.
-- Recuperación robusta ante errores DXGI (`DXGI_ERROR_NOT_CURRENTLY_AVAILABLE`, `E_ACCESSDENIED`), `_switchingFullScreen` de WinForms y pérdida de dispositivo D3D11.
-- Endurecimiento diagnóstico del sistema de presentación DXGI: rechazo de persistencia cuando falla la consulta del SwapChain, reemplazo atómico `FlipDiscard -> Sequential` ante errores recuperables de `TryPresent()`, bloqueo de `base.EndDraw()` en `DeviceLost`, revalidación de foco/minimización al finalizar el fundido (`FadeOut`), preservación de solicitudes más recientes del usuario, consistencia de `DxgiLifecycleState` y enumeración de resoluciones diferenciada por modo de pantalla (pendiente de validación en hardware externo del tester afectado).
+- Independencia del volumen de hitsounds de skin/predeterminados frente a `TimingPoint` con volumen bajo del beatmap.
+- Ajuste automático de resoluciones recortadas por la barra de tareas al pasar a `ExclusiveFullscreen`, endurecimiento de `WindowsKeyBlocker` y endurecimiento diagnóstico del sistema DXGI (`v0.1.3-tester.11`).
 
 ## [0.1.3-Alpha]
 

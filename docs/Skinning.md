@@ -105,7 +105,7 @@ Status legend:
 - **Legacy LN masking:** while held, the head freezes at the hit position while body and tail clip on the approach side; body UVs/tile phase remain tied to chart endpoints across SV changes. Body overlaps halfway beneath head and tail caps (adapted from osu! `DrawableHoldNote`, not verified against live osu!stable internals).
 - **LN body clock:** `StableLegacy` uses `FreezeAtRelease` (holds frame on release/break); `LazerLegacy` uses `ResetToInitialFrame`.
 - **Animation cadence exceptions:** Mania notes/heads/tails and lighting do not inherit `AnimationFramerate`; Nullscent uses 60 FPS for notes/heads/tails/lighting and 30 FPS for LN bodies as explicit approximations in `StableLegacy`.
-- **`@2x` handling:** when a `1x` companion exists, `@2x` is accepted only if both axes are exactly 2× the `1x` dimensions (mismatched pairs are diagnosed and ignored). Oversized textures exceeding GPU limits (`HiDef` 8192 / `Reach` 2048) are downsampled uniformly on CPU before upload without changing `LogicalSize`.
+- **`@2x`, image formats, and GPU limits:** when a `1x` companion exists, `@2x` is accepted when dimensions match the `2×` ratio (mismatched pairs are diagnosed and ignored). Oversized textures exceeding Direct3D 11 per-axis GPU limits (**`HiDef` `16384 px`** / **`Reach` `2048 px`**, evaluated independently on width and height) are downsampled uniformly on CPU before upload without changing `LogicalSize`, preserving sharp LN headers and tall LN bodies. Legacy skins containing TIFF-encoded images saved with a `.png` extension are decoded via a safe TIFF-as-PNG fallback, and missing explicit `NoteImage#` entries fall back cleanly to conventional `mania-note` assets before falling back to built-in `Bars`.
 
 ---
 

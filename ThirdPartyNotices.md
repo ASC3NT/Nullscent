@@ -25,6 +25,10 @@ Framework [Reference Source](https://github.com/microsoft/referencesource/blob/m
 
 Copyright (c) Microsoft Corporation. Licensed under the MIT License (full text in Section 5).
 
+### LZMA1 specification (`LzmaDecoder.cs`)
+
+`Nullscent/Rulesets/Mania/Replays/LzmaDecoder.cs` is an independent bounded pure-C# decoder implementing the public LZMA1 stream specification originally published in the LZMA SDK by Igor Pavlov (Public Domain), used solely to read legacy `.osr` replay streams without adding external NuGet dependencies.
+
 ---
 
 ## 2. Bundled font resource (`Nullscent/fuente.otf`)

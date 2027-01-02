@@ -17,10 +17,24 @@ x64/
 /Nullscent/settings.json
 /scores.json
 /Nullscent/scores.json
+/play_history.jsonl
+/Nullscent/play_history.jsonl
+/hud-layout.json
+/Nullscent/hud-layout.json
 /practice-collections.json
 /Nullscent/practice-collections.json
 /theme.json
 /Nullscent/theme.json
+/timing_snapshots.bin
+/Nullscent/timing_snapshots.bin
+/library-cache-v2.bin
+/Nullscent/library-cache-v2.bin
+/Profiles/
+/Nullscent/Profiles/
+/HudPresets/
+/Nullscent/HudPresets/
+/Analytics/
+/Nullscent/Analytics/
 /Replays/
 /Nullscent/Replays/
 /Cache/
@@ -40,6 +54,30 @@ nullscent_log.txt
 *.osk
 *.osz
 
+# External osu! databases (strictly read-only, never commit)
+osu!.db
+collection.db
+scores.db
+client.realm
+client.realm.lock
+
+# Secrets, private keys, certificates, backups & crash dumps
+.env
+.env.*
+!.env.example
+*.pfx
+*.p12
+*.pem
+*.key
+*.cer
+*.crt
+*.snk
+*.dmp
+*.hdmp
+*.mdmp
+*.bak
+*.bundle
+
 # Temporary/cache
 *.cache
 *.tmp
@@ -56,6 +94,8 @@ nullscent_log.txt
 /presentmon_*.csv
 /gpu_*.csv
 /Nullscent-DxgiDiag-*.zip
+/_stage/
+/artifacts/
 
 # Beatmaps (local library)
 /Songs/
@@ -75,7 +115,15 @@ nullscent_log.txt
 Thumbs.db
 Desktop.ini
 
-# Dev scratch / local notes / private maintainer docs (anchored)
+# Dev scratch / local notes / private maintainer & agent docs (anchored)
 /.internal/
 /scratch/
 /ultimos_logs/
+/AGENTS.md
+/GEMINI.md
+/CLAUDE.md
+/roadmap_progress.md
+/docs/ui/RELEVO.md
+/docs/ui/BORRADOR_TEMAS.md
+/docs/ui/PLAN.md
+/docs/ui/VALIDACION.md

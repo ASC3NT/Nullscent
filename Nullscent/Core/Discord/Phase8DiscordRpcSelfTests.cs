@@ -101,14 +101,13 @@ namespace Nullscent.Core.Discord
             {
                 svc.Configure(DiscordPrivacyMode.Detailed, string.Empty);
                 svc.SetContext(new RichPresenceContext(RichPresenceStateKind.MainMenu));
-                Check(SpinWait.SpinUntil(() => svc.SentCount >= 1, 2000), "default app id sends activity");
+                Check(SpinWait.SpinUntil(() => HasMatchingFrame(transportDefault, 1, "\"SET_ACTIVITY\"", "\"En el men"), 2000),
+                    "default app id sends MainMenu SET_ACTIVITY");
             }
-            bool sawHandshakeWithOfficialId = false;
+            bool sawHandshakeWithOfficialId = HasMatchingFrame(transportDefault, 0, "1588772215770325126");
             bool sawActivityWithoutAssets = false;
             foreach (var f in transportDefault.SentFrames)
             {
-                if (f.Opcode == 0 && f.JsonPayload.Contains("1588772215770325126", StringComparison.Ordinal))
-                    sawHandshakeWithOfficialId = true;
                 if (f.Opcode == 1 && f.JsonPayload.Contains("\"SET_ACTIVITY\"", StringComparison.Ordinal) &&
                     !f.JsonPayload.Contains("\"activity\":null", StringComparison.Ordinal) &&
                     !f.JsonPayload.Contains("\"assets\"", StringComparison.Ordinal))
@@ -125,15 +124,30 @@ namespace Nullscent.Core.Discord
             {
                 svc.Configure(DiscordPrivacyMode.Detailed, "1588772215770325126");
                 svc.SetContext(new RichPresenceContext(RichPresenceStateKind.MainMenu));
-                Check(SpinWait.SpinUntil(() => svc.SentCount >= 1, 2000), "external HTTPS asset sends activity");
+                Check(SpinWait.SpinUntil(() => HasMatchingFrame(transportExternal, 1, "https://cdn.example.com/nullscent/logo.png"), 2000),
+                    "external HTTPS asset sends SET_ACTIVITY with configured URL");
             }
-            bool sawExternalHttpsUrl = false;
-            foreach (var f in transportExternal.SentFrames)
+            Check(HasMatchingFrame(transportExternal, 1, "https://cdn.example.com/nullscent/logo.png"),
+                "optional external HTTPS URL emitted cleanly in SET_ACTIVITY assets");
+        }
+
+        private static bool HasMatchingFrame(FakeDiscordIpcTransport transport, int opcode, params string[] requiredSubstrings)
+        {
+            foreach (var f in transport.SentFrames)
             {
-                if (f.Opcode == 1 && f.JsonPayload.Contains("https://cdn.example.com/nullscent/logo.png", StringComparison.Ordinal))
-                    sawExternalHttpsUrl = true;
+                if (f.Opcode != opcode) continue;
+                bool allMatch = true;
+                for (int i = 0; i < requiredSubstrings.Length; i++)
+                {
+                    if (!f.JsonPayload.Contains(requiredSubstrings[i], StringComparison.Ordinal))
+                    {
+                        allMatch = false;
+                        break;
+                    }
+                }
+                if (allMatch) return true;
             }
-            Check(sawExternalHttpsUrl, "optional external HTTPS URL emitted cleanly in SET_ACTIVITY assets");
+            return false;
         }
 
         private static void TestAllStatesPrivacyAndUnicodeSanitization()

@@ -28,5 +28,26 @@ jobs:
       - name: Run deterministic self-tests
         run: dotnet run --project Nullscent/Nullscent.csproj -c Debug --no-build -- --skin-tests
 
+      - name: Verify no private or forbidden files are tracked
+        shell: pwsh
+        run: |
+          $tracked = @(git ls-files)
+          $forbidden = @($tracked | Where-Object {
+            $_ -match '(?i)(^|/)(AGENTS|GEMINI|CLAUDE)\.md$' -or
+            $_ -match '(?i)(^|/)(settings|scores|hud-layout|practice-collections|theme)\.json$' -or
+            $_ -match '(?i)(^|/)play_history\.jsonl$' -or
+            $_ -match '(?i)(^|/)(osu!|collection|scores)\.db$' -or
+            $_ -match '(?i)\.(pfx|p12|pem|key|env|nsr|osr|log|dmp)$'
+          })
+          if ($forbidden.Count -gt 0) {
+            throw ("Archivos privados o prohibidos rastreados en Git: " + ($forbidden -join ", "))
+          }
+
+      - name: Run packaging and retention safety tests
+        shell: pwsh
+        run: |
+          .\scripts\test-retention.ps1
+          .\scripts\test-packaging.ps1
+
       - name: Build Release
         run: dotnet build Nullscent/Nullscent.csproj -c Release --no-restore

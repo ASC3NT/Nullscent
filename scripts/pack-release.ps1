@@ -45,6 +45,112 @@ function Resolve-VpkCommand() {
     return $null
 }
 
+function Test-ProhibitedRelativePath([string]$relPath, [bool]$allowPortableMarker) {
+    $norm = ($relPath -replace '\\', '/').TrimStart('/')
+    if ([string]::IsNullOrWhiteSpace($norm)) { return $null }
+
+    # Path traversal o rutas absolutas dentro de archivos comprimidos
+    if ($norm.StartsWith("/") -or $norm -match '^[A-Za-z]:' -or $norm -match '(^|/)\.\.(/|$)') {
+        return "Ruta insegura / path traversal: $norm"
+    }
+
+    $segments = $norm.Split('/')
+    $topDir = if ($segments.Length -gt 1) { $segments[0] } else { "" }
+    $fileName = $segments[$segments.Length - 1]
+    $ext = [System.IO.Path]::GetExtension($fileName).ToLowerInvariant()
+
+    # Para paquetes Velopack (.nupkg), los binarios viven bajo lib/net8.0-windows/ o lib/app/
+    $effectiveRel = $norm
+    if ($segments.Length -ge 3 -and $segments[0].Equals("lib", [System.StringComparison]::OrdinalIgnoreCase)) {
+        $effectiveRel = ($segments[2..($segments.Length - 1)] -join '/')
+    } elseif ($segments.Length -ge 2 -and $segments[0] -like "Nullscent-*-portable") {
+        $effectiveRel = ($segments[1..($segments.Length - 1)] -join '/')
+    }
+    $effSegments = $effectiveRel.Split('/')
+    $effTop = if ($effSegments.Length -gt 1) { $effSegments[0] } else { "" }
+
+    $prohibitedDirs = @("Logs", "Cache", "Replays", "Screenshots", "Songs", "Profiles", "HudPresets", "Analytics", ".internal", "scratch", "ultimos_logs")
+    foreach ($d in $prohibitedDirs) {
+        if ($effTop.Equals($d, [System.StringComparison]::OrdinalIgnoreCase)) {
+            return "Directorio de datos/privado prohibido: $norm"
+        }
+    }
+
+    if ($effTop.Equals("Skins", [System.StringComparison]::OrdinalIgnoreCase) -and $effSegments.Length -ge 2) {
+        $skinFamily = $effSegments[1]
+        if (-not ($skinFamily.Equals("Bars", [System.StringComparison]::OrdinalIgnoreCase) -or $skinFamily.Equals("Circles", [System.StringComparison]::OrdinalIgnoreCase))) {
+            return "Skin no integrada prohibida en distribución: $norm"
+        }
+    }
+
+    $prohibitedNames = @(
+        "settings.json", "scores.json", "play_history.jsonl", "hud-layout.json",
+        "practice-collections.json", "theme.json", "beatmap-cache.json",
+        "library-cache-v2.bin", "timing_snapshots.bin",
+        "osu!.db", "collection.db", "scores.db", "client.realm", "client.realm.lock",
+        "nullscent_log.txt", "nullscent-errors.log", "nullscent-tests.log",
+        "AGENTS.md", "GEMINI.md", "CLAUDE.md", "roadmap_progress.md", ".env"
+    )
+    foreach ($fn in $prohibitedNames) {
+        if ($fileName.Equals($fn, [System.StringComparison]::OrdinalIgnoreCase)) {
+            return "Archivo privado o de datos de usuario prohibido: $norm"
+        }
+    }
+    if (-not $allowPortableMarker -and ($fileName.Equals("portable.txt", [System.StringComparison]::OrdinalIgnoreCase) -or $fileName.Equals(".portable", [System.StringComparison]::OrdinalIgnoreCase))) {
+        return "Marcador portable inesperado en esta etapa: $norm"
+    }
+    if ($fileName -like ".env.*") {
+        return "Archivo de entorno privado prohibido: $norm"
+    }
+
+    $prohibitedExts = @(".pdb", ".log", ".nsr", ".osr", ".osz", ".osk", ".dmp", ".hdmp", ".mdmp", ".pfx", ".p12", ".key", ".pem", ".cer", ".crt", ".snk", ".bak")
+    if ($prohibitedExts -contains $ext) {
+        return "Extensión prohibida en distribución ($ext): $norm"
+    }
+
+    return $null
+}
+
+function Assert-CleanDistributionTree([string]$rootDir, [bool]$allowPortableMarker) {
+    $fullRoot = [System.IO.Path]::GetFullPath($rootDir).TrimEnd('\', '/')
+    $violations = New-Object System.Collections.Generic.List[string]
+
+    foreach ($item in (Get-ChildItem -Path $fullRoot -Recurse -Force)) {
+        if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+            $violations.Add("Symlink o junction prohibido en staging: $($item.FullName)")
+            continue
+        }
+        if ($item.PSIsContainer) { continue }
+        $rel = $item.FullName.Substring($fullRoot.Length).TrimStart('\', '/')
+        $reason = Test-ProhibitedRelativePath $rel $allowPortableMarker
+        if ($null -ne $reason) { $violations.Add($reason) }
+    }
+
+    if ($violations.Count -gt 0) {
+        $msg = "Validación de empaquetado BLOQUEADA ($($violations.Count) hallazgos):`n  - " + ($violations -join "`n  - ")
+        throw $msg
+    }
+}
+
+function Assert-CleanArchive([string]$archivePath, [bool]$allowPortableMarker) {
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $violations = New-Object System.Collections.Generic.List[string]
+    $zip = [System.IO.Compression.ZipFile]::OpenRead($archivePath)
+    try {
+        foreach ($entry in $zip.Entries) {
+            if ([string]::IsNullOrEmpty($entry.Name)) { continue }
+            $reason = Test-ProhibitedRelativePath $entry.FullName $allowPortableMarker
+            if ($null -ne $reason) { $violations.Add($reason) }
+        }
+    } finally {
+        $zip.Dispose()
+    }
+    if ($violations.Count -gt 0) {
+        $msg = "Contenido prohibido detectado dentro de '$([System.IO.Path]::GetFileName($archivePath))':`n  - " + ($violations -join "`n  - ")
+        throw $msg
+    }
+}
+
 # 1. Resolver versión SemVer2 y metadatos reales de Git (incluyendo estado dirty)
 if ([string]::IsNullOrWhiteSpace($Version)) {
     $Version = Get-CsprojVersion $csprojPath
@@ -74,7 +180,14 @@ if ([string]::IsNullOrWhiteSpace($OutputDir)) {
     $OutputDir = Join-Path $env:TEMP ("Nullscent-pack-$Version-" + [Guid]::NewGuid().ToString("N").Substring(0, 6))
 }
 $OutputDir = [System.IO.Path]::GetFullPath($OutputDir)
-$stageDir = Join-Path $OutputDir "_stage"
+if (Test-Path $OutputDir) {
+    $existingItems = @(Get-ChildItem -Path $OutputDir -Force -ErrorAction SilentlyContinue)
+    if ($existingItems.Count -gt 0) {
+        throw "OutputDir '$OutputDir' ya existe y no está vacío ($($existingItems.Count) entradas). Usa un directorio limpio para evitar mezclar artefactos de compilaciones anteriores."
+    }
+}
+$runNonce = [Guid]::NewGuid().ToString("N").Substring(0, 8)
+$stageDir = Join-Path $OutputDir ("_stage_" + $runNonce)
 $publishDir = Join-Path $stageDir "publish"
 $portableStageDir = Join-Path $stageDir "portable"
 $artifactsDir = Join-Path $OutputDir "artifacts"
@@ -125,13 +238,15 @@ dotnet publish $csprojPath `
     --nologo -v minimal
 if ($LASTEXITCODE -ne 0) { throw "Falló dotnet publish Release." }
 
-# Verificar artefactos esenciales y ausencia de .pdb o datos personales
+# Verificar artefactos esenciales y eliminar .pdb antes de auditar limpieza total del staging
 foreach ($req in @("Nullscent.exe", "bass.dll", "bassmix.dll", "fuente.otf", "ThirdPartyNotices.md", "Skins\Bars\NullscentSkin.json", "Skins\Circles\NullscentSkin.json")) {
     if (-not (Test-Path (Join-Path $publishDir $req))) {
         throw "Falta archivo requerido en publish: $req"
     }
 }
 Get-ChildItem -Path $publishDir -Recurse -Filter "*.pdb" | Remove-Item -Force -ErrorAction SilentlyContinue
+Assert-CleanDistributionTree -rootDir $publishDir -allowPortableMarker $false
+Write-Host "Validación de staging limpio OK (sin datos personales, logs, PDB ni skins externas)." -ForegroundColor Green
 
 # Etapa modular opcional de firma (lista para SignPath) sobre binarios antes de empaquetar
 if (-not [string]::IsNullOrWhiteSpace($SignScript)) {
@@ -191,14 +306,38 @@ if (-not $SkipVelopack) {
         throw "El manifiesto $manifestPath no contiene un paquete Full válido para $Version."
     }
 
-    # Copiar a artifacts los archivos de esta versión + manifiesto + Setup
+    # Copiar a artifacts los archivos de esta versión + manifiesto + Setup y validar su contenido real
     Get-ChildItem -Path $vpkOut -File | Where-Object {
         $_.Name -eq "releases.$channelId.json" -or
         $_.Name -like "*Setup.exe" -or
         $_.Name -like "*-$Version-*.nupkg"
     } | ForEach-Object {
-        Copy-Item -Path $_.FullName -Destination (Join-Path $artifactsDir $_.Name) -Force
+        $dest = Join-Path $artifactsDir $_.Name
+        Copy-Item -Path $_.FullName -Destination $dest -Force
+        if ($_.Name -like "*.nupkg") {
+            Assert-CleanArchive -archivePath $dest -allowPortableMarker $false
+        } elseif ($_.Name -like "*Setup.exe") {
+            if ($_.Length -lt 65536) { throw "Instalador inválido (tamaño insuficiente): $($_.Name)" }
+            $hdr = [System.IO.File]::ReadAllBytes($dest)
+            if ($hdr.Length -lt 2 -or $hdr[0] -ne 0x4D -or $hdr[1] -ne 0x5A) {
+                throw "Instalador sin cabecera PE válida (MZ): $($_.Name)"
+            }
+        }
         $velopackProduced += $_.Name
+    }
+
+    # Verificar coherencia SHA-256 entre el manifiesto Velopack y los .nupkg generados para esta versión
+    foreach ($asset in ($manifestJson.Assets | Where-Object { $_.Version -eq $Version })) {
+        $nupkgPath = Join-Path $artifactsDir $asset.FileName
+        if (-not (Test-Path $nupkgPath)) {
+            throw "Incoherencia de manifiesto: falta el paquete '$($asset.FileName)' en artifacts."
+        }
+        if ($asset.PSObject.Properties["SHA256"] -and -not [string]::IsNullOrWhiteSpace($asset.SHA256)) {
+            $actualSha = (Get-FileHash -Path $nupkgPath -Algorithm SHA256).Hash
+            if (-not $actualSha.Equals($asset.SHA256, [System.StringComparison]::OrdinalIgnoreCase)) {
+                throw "SHA-256 de '$($asset.FileName)' no coincide con el manifiesto Velopack."
+            }
+        }
     }
 
     $sw.Stop()
@@ -217,10 +356,12 @@ if (-not $SkipPortable) {
     # Marcador explícito que activa NullscentRuntimeMode.Portable en NullscentPaths
     $markerContent = "Nullscent Portable Mode ($Version, commit $commitTag)`r`nDelete this file only if you want to switch to standard LocalAppData storage.`r`n"
     [System.IO.File]::WriteAllText((Join-Path $portableRoot "portable.txt"), $markerContent, [System.Text.UTF8Encoding]::new($false))
+    Assert-CleanDistributionTree -rootDir $portableRoot -allowPortableMarker $true
 
     $portableZipPath = Join-Path $artifactsDir $portableZipName
     if (Test-Path $portableZipPath) { Remove-Item -Force $portableZipPath }
     Compress-Archive -Path $portableRoot -DestinationPath $portableZipPath -CompressionLevel Optimal
+    Assert-CleanArchive -archivePath $portableZipPath -allowPortableMarker $true
     $sw.Stop()
     $timings["PortableSeconds"] = [Math]::Round($sw.Elapsed.TotalSeconds, 2)
 }

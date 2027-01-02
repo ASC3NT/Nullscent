@@ -53,8 +53,13 @@ namespace Nullscent.Gameplay
         private LoadingScreen? _loadingScreen;
         private GameplayClock? _gameplayClock;
         private ManiaReplayPlayer? _replayPlayer;
+        private ReplayPlaybackController? _replayController;
+        private DeterministicManiaSimulator? _replaySimulator;
+        private GhostReplayTimeline? _ghostTimeline;
+        private MouseState _prevReplayMouse;
         private readonly ManiaReplayRecorder _replayRecorder = new();
         internal ManiaReplay? ExternalReplay { get; set; }
+        internal ManiaReplay? ExternalGhostReplay { get; set; }
         private KeyOverlayTracker? _keyOverlayTracker;
         private ManiaKeyOverlayRenderer? _keyOverlayRenderer;
         private HudWidgetHost? _hudWidgetHost;
@@ -171,6 +176,8 @@ namespace Nullscent.Gameplay
             _fullMapEndTime = _maniaBeatmap.HitObjects.Count > 0
                 ? _maniaBeatmap.HitObjects.Max(h => h is Rulesets.Mania.Objects.HoldNote hold ? Math.Max(hold.StartTime, hold.EndTime) : h.StartTime)
                 : 0.0;
+            if (_replayPlayer != null)
+                _replayController = new ReplayPlaybackController(_replayPlayer.Replay, _fullMapEndTime, speedMultiplier);
             IReadOnlyList<Rulesets.Mania.Objects.ManiaHitObject> activeObjects = PracticeSection?.IsActive == true
                 ? PracticeSection.FilterObjects(_maniaBeatmap.HitObjects)
                 : _maniaBeatmap.HitObjects;
@@ -188,6 +195,28 @@ namespace Nullscent.Gameplay
                 isScoreV2: useSeparateHoldJudgements,
                 ruleset: gameplayRuleset
             );
+
+            // Fase 7B: construir checkpoints compactos una sola vez si estamos en modo Replay
+            if (_replayPlayer != null)
+            {
+                _replaySimulator = new DeterministicManiaSimulator(
+                    activeObjects, _maniaBeatmap.KeyCount, _originalBeatmap.OverallDifficulty,
+                    _originalBeatmap.HPDrainRate, _settings.HealthDrainEnabled, _activeMods,
+                    gameplayRuleset, speedMultiplier, difficultyMultiplier, _replayPlayer.Replay);
+                double cpMs = _replaySimulator.BuildCheckpoints();
+                Console.WriteLine($"[Replay7B] Checkpoints built: {_replaySimulator.CheckpointCount} ({_replaySimulator.EstimateCheckpointMemoryBytes() / 1024.0:F1} KiB) in {cpMs:F1}ms");
+            }
+
+            // Fase 7C: precalcular Ghost Replay compacto una sola vez si se solicitó (0 coste cuando es null)
+            if (ExternalGhostReplay != null && _replayPlayer == null)
+            {
+                _ghostTimeline = GhostReplayTimeline.Build(
+                    ExternalGhostReplay, activeObjects, _originalBeatmap.Hash, _maniaBeatmap.KeyCount,
+                    _originalBeatmap.OverallDifficulty, _originalBeatmap.HPDrainRate, _activeMods,
+                    gameplayRuleset, speedMultiplier, difficultyMultiplier);
+                if (_ghostTimeline != null && !_ghostTimeline.Compatibility.IsFullyComparable)
+                    Console.WriteLine($"[GhostReplay] Warnings: {string.Join(" | ", _ghostTimeline.Compatibility.Warnings)}");
+            }
 
             // Initialize loading screen
             _loadingScreen = new LoadingScreen(_graphicsDevice, _spriteBatch, _game.FontRenderer, 150);
@@ -580,22 +609,9 @@ namespace Nullscent.Gameplay
             if (_replayPlayer != null)
             {
                 _rawKeyboardInput?.ClearPending();
-                if (keyboardState.IsKeyDown(Keys.Right) && _previousKeyboardState.IsKeyUp(Keys.Right) && _gameplayClock != null)
-                {
-                    double target = Math.Min(_lastObjectEndTime, _currentTime + 5000.0);
-                    _gameplayClock.Seek(target);
-                    _currentTime = _gameplayClock.CurrentTime;
-                    _keyOverlayTracker?.OnTimeDiscontinuity(_currentTime);
-                }
-                else if (keyboardState.IsKeyDown(Keys.F6) && _previousKeyboardState.IsKeyUp(Keys.F6))
-                {
-                    _audioEngine.RateMultiplier = Math.Clamp(_audioEngine.RateMultiplier - 0.10, 0.50, 2.00);
-                }
-                else if (keyboardState.IsKeyDown(Keys.F7) && _previousKeyboardState.IsKeyUp(Keys.F7))
-                {
-                    _audioEngine.RateMultiplier = Math.Clamp(_audioEngine.RateMultiplier + 0.10, 0.50, 2.00);
-                }
-                _replayPlayer.Advance(_currentTime, HandleReplayInput);
+                UpdateReplayControls(keyboardState);
+                if (_replayController?.IsPaused != true)
+                    _replayPlayer.Advance(_currentTime, HandleReplayInput);
             }
             else if (!skippedThisFrame)
             {
@@ -905,6 +921,14 @@ namespace Nullscent.Gameplay
             }
 
 
+            if (_ghostTimeline != null && _scoreProcessor != null && _fontRenderer != null)
+            {
+                _spriteBatch.Begin(SpriteSortMode.Deferred, BlendState.NonPremultiplied);
+                GhostReplayHud.Draw(_game.Ui, _spriteBatch, _ghostTimeline, _currentTime,
+                    _scoreProcessor.Score, _scoreProcessor.AccuracyPercent, _scoreProcessor.Combo, _game.WindowWidth);
+                _spriteBatch.End();
+            }
+
             if ((PracticeSection?.IsActive == true || _replayPlayer != null) && _fontRenderer != null)
             {
                 _spriteBatch.Begin(SpriteSortMode.Deferred, BlendState.NonPremultiplied);
@@ -920,6 +944,8 @@ namespace Nullscent.Gameplay
                 _fontRenderer.DrawBox(badgeRect, pUi.Theme.Colors.Panel * 0.88f);
                 _fontRenderer.DrawBoxBorder(badgeRect, pUi.Theme.Colors.Accent * 0.85f, 1);
                 _fontRenderer.DrawText(_fontRenderer.FitText(badge, badgeRect.Width - 14), badgeRect.X + 9, badgeRect.Y + 5, pUi.Theme.Colors.AccentText);
+                if (_replayPlayer != null && _replayController != null)
+                    ReplayTimelineBar.Draw(pUi, _spriteBatch, _replayController, _currentTime, _game.WindowWidth, _game.WindowHeight);
                 _spriteBatch.End();
             }
 
@@ -1093,6 +1119,85 @@ namespace Nullscent.Gameplay
                 _hitSoundPlayer, _settings
             );
             _stateManager.ChangeState(GameState.SongSelect, songSelect);
+        }
+
+        private void UpdateReplayControls(KeyboardState kb)
+        {
+            if (_replayPlayer == null || _replayController == null || _gameplayClock == null)
+                return;
+
+            bool Pressed(Keys k) => kb.IsKeyDown(k) && _previousKeyboardState.IsKeyUp(k);
+            bool shift = kb.IsKeyDown(Keys.LeftShift) || kb.IsKeyDown(Keys.RightShift);
+            double stepMs = shift ? 1000.0 : 5000.0;
+
+            if (Pressed(Keys.Space))
+            {
+                bool paused = _replayController.TogglePause();
+                if (paused) _gameplayClock.Pause();
+                else _gameplayClock.Resume();
+            }
+            else if (Pressed(Keys.Right))
+            {
+                PerformReplaySeek(_replayController.ComputeRelativeSeek(_currentTime, stepMs));
+            }
+            else if (Pressed(Keys.Left))
+            {
+                PerformReplaySeek(_replayController.ComputeRelativeSeek(_currentTime, -stepMs));
+            }
+            else if (_replayController.IsPaused && Pressed(Keys.OemPeriod))
+            {
+                PerformReplaySeek(_replayController.ComputeFrameStep(_currentTime, +1));
+            }
+            else if (_replayController.IsPaused && Pressed(Keys.OemComma))
+            {
+                PerformReplaySeek(_replayController.ComputeFrameStep(_currentTime, -1));
+            }
+            else if (Pressed(Keys.N))
+            {
+                if (_replayController.FindNextMarkerTime(_currentTime) is double nextT)
+                    PerformReplaySeek(nextT);
+            }
+            else if (Pressed(Keys.P))
+            {
+                if (_replayController.FindPreviousMarkerTime(_currentTime) is double prevT)
+                    PerformReplaySeek(prevT);
+            }
+            else if (Pressed(Keys.F6))
+            {
+                double next = shift ? 1.0 : _replayController.AdjustSpeed(-0.10);
+                _audioEngine.RateMultiplier = next;
+                _replayController.SetSpeed(_audioEngine.RateMultiplier);
+            }
+            else if (Pressed(Keys.F7))
+            {
+                double next = _replayController.AdjustSpeed(+0.10);
+                _audioEngine.RateMultiplier = next;
+                _replayController.SetSpeed(_audioEngine.RateMultiplier);
+            }
+
+            var mouse = _game.GetUiMouseState();
+            if (mouse.LeftButton == ButtonState.Pressed && _prevReplayMouse.LeftButton == ButtonState.Released)
+            {
+                var barRect = ReplayTimelineBar.ComputeBarRect(_game.WindowWidth, _game.WindowHeight);
+                if (ReplayTimelineBar.TryHitSeek(barRect, mouse.Position, _replayController.DurationMs, out double clickTarget))
+                    PerformReplaySeek(clickTarget);
+            }
+            _prevReplayMouse = mouse;
+        }
+
+        private void PerformReplaySeek(double targetTimeMs)
+        {
+            if (_replayPlayer == null || _gameplayClock == null) return;
+            if (_replaySimulator != null && _playfield != null && _scoreProcessor != null)
+            {
+                _replaySimulator.SeekTo(targetTimeMs);
+                _replaySimulator.ApplyToLiveGameplay(_playfield, _scoreProcessor, _hitErrorSamples, _liveStatsTracker);
+                _isFailed = _replaySimulator.HasFailed;
+            }
+            _replayPlayer.SeekTo(targetTimeMs);
+            _gameplayClock.Seek(targetTimeMs);
+            _currentTime = _gameplayClock.CurrentTime;
+            _keyOverlayTracker?.OnTimeDiscontinuity(_currentTime);
         }
 
         private void HandleReplayInput(int column, double time, bool pressed)

@@ -51,6 +51,24 @@ namespace Nullscent.Rulesets.Mania.UI.Drawables
             _longNote = longNote;
         }
 
+        public override void ResetState()
+        {
+            base.ResetState();
+            IsHeadApplied = false;
+            AppliedHoldBreakCount = 0;
+            IsTailApplied = false;
+        }
+
+        public void RestoreLongNoteDrawableState(bool isJudged, HitResult? result, bool isHeadApplied, int appliedHoldBreakCount, bool isTailApplied, in LongNote.StateSnapshot lnState)
+        {
+            IsJudged = isJudged;
+            Result = result;
+            IsHeadApplied = isHeadApplied;
+            AppliedHoldBreakCount = appliedHoldBreakCount;
+            IsTailApplied = isTailApplied;
+            _longNote.RestoreState(in lnState);
+        }
+
         private double VisualHeadTime => _longNote.TailReleaseTime > 0
             ? Math.Max(_longNote.StartTime, _longNote.TailReleaseTime) : _longNote.StartTime;
 

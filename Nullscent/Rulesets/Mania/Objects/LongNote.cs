@@ -69,6 +69,60 @@ namespace Nullscent.Rulesets.Mania.Objects
                 throw new ArgumentException("EndTime must be after StartTime");
         }
 
+        public readonly record struct StateSnapshot(
+            bool IsJudged,
+            HitResult HitResult,
+            LongNoteState State,
+            bool HeadJudged,
+            HitResult HeadResult,
+            double HeadHitTime,
+            bool TailJudged,
+            HitResult TailResult,
+            double TailReleaseTime,
+            int HoldBreakCount,
+            bool WasBroken,
+            double HoldSegmentStart,
+            int AwardedSegmentTicks);
+
+        public StateSnapshot CaptureState() => new(
+            IsJudged, HitResult, State,
+            HeadJudged, HeadResult, HeadHitTime,
+            TailJudged, TailResult, TailReleaseTime,
+            HoldBreakCount, _wasBroken, _holdSegmentStart, _awardedSegmentTicks);
+
+        public void RestoreState(in StateSnapshot s)
+        {
+            IsJudged = s.IsJudged;
+            HitResult = s.HitResult;
+            State = s.State;
+            HeadJudged = s.HeadJudged;
+            HeadResult = s.HeadResult;
+            HeadHitTime = s.HeadHitTime;
+            TailJudged = s.TailJudged;
+            TailResult = s.TailResult;
+            TailReleaseTime = s.TailReleaseTime;
+            HoldBreakCount = s.HoldBreakCount;
+            _wasBroken = s.WasBroken;
+            _holdSegmentStart = s.HoldSegmentStart;
+            _awardedSegmentTicks = s.AwardedSegmentTicks;
+        }
+
+        public override void ResetState()
+        {
+            base.ResetState();
+            State = LongNoteState.Idle;
+            HeadJudged = false;
+            HeadResult = HitResult.None;
+            HeadHitTime = 0;
+            TailJudged = false;
+            TailResult = HitResult.None;
+            TailReleaseTime = 0;
+            HoldBreakCount = 0;
+            _wasBroken = false;
+            _holdSegmentStart = 0;
+            _awardedSegmentTicks = 0;
+        }
+
         /// <summary>
         /// Attempt to judge the head when key is pressed.
         /// Returns true if head was successfully hit.

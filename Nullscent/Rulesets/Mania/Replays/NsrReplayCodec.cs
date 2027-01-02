@@ -9,11 +9,13 @@ using System.Text.Json;
 namespace Nullscent.Rulesets.Mania.Replays
 {
     /// <summary>
-    /// Native Nullscent Replay (.nsr) codec: 4-byte magic ("NSR1") + GZip-compressed compact JSON payload.
+    /// Native Nullscent Replay (.nsr) codec: 4-byte magic ("NSR1" v1 o "NSR2" v2) + GZip-compressed compact JSON payload.
+    /// Totalmente retrocompatible con archivos .nsr v1 existentes.
     /// </summary>
     internal static class NsrReplayCodec
     {
-        private static readonly byte[] Magic = Encoding.ASCII.GetBytes("NSR1");
+        private static readonly byte[] MagicV1 = Encoding.ASCII.GetBytes("NSR1");
+        private static readonly byte[] MagicV2 = Encoding.ASCII.GetBytes("NSR2");
         private const int MaxPayloadBytes = 32 * 1024 * 1024;
         private static readonly JsonSerializerOptions CompactJson = new() { WriteIndented = false };
 
@@ -35,7 +37,8 @@ namespace Nullscent.Rulesets.Mania.Replays
             {
                 using (var fs = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 {
-                    fs.Write(Magic, 0, Magic.Length);
+                    byte[] magic = replay.FormatVersion >= 2 ? MagicV2 : MagicV1;
+                    fs.Write(magic, 0, magic.Length);
                     using (var gz = new GZipStream(fs, CompressionLevel.Optimal, leaveOpen: true))
                     {
                         JsonSerializer.Serialize(gz, replay, CompactJson);
@@ -61,7 +64,9 @@ namespace Nullscent.Rulesets.Mania.Replays
         {
             Span<byte> header = stackalloc byte[4];
             int read = stream.Read(header);
-            if (read != 4 || !header.SequenceEqual(Magic))
+            bool isV1 = read == 4 && header.SequenceEqual(MagicV1);
+            bool isV2 = read == 4 && header.SequenceEqual(MagicV2);
+            if (!isV1 && !isV2)
                 throw new InvalidDataException("El archivo no es un replay .nsr válido de Nullscent.");
 
             using var gz = new GZipStream(stream, CompressionMode.Decompress, leaveOpen: true);
@@ -83,6 +88,9 @@ namespace Nullscent.Rulesets.Mania.Replays
                 ?? throw new InvalidDataException("Contenido vacío en el replay .nsr.");
             replay.SourceFormat = "nsr";
             replay.Frames ??= new();
+            replay.Markers ??= new();
+            if (isV1 && replay.FormatVersion <= 0)
+                replay.FormatVersion = 1;
             return replay;
         }
     }

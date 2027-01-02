@@ -18,6 +18,12 @@ namespace Nullscent.Rulesets.Mania.Objects
         // Judgement tracking
         public bool IsJudged { get; set; }
         public Judgements.HitResult HitResult { get; set; } = Judgements.HitResult.None;
+
+        public virtual void ResetState()
+        {
+            IsJudged = false;
+            HitResult = Judgements.HitResult.None;
+        }
     }
 
     /// <summary>

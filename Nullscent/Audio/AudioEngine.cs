@@ -67,7 +67,7 @@ namespace Nullscent.Audio
             get => _rateMultiplier;
             set
             {
-                _rateMultiplier = Math.Clamp(value, 0.5, 2.0);
+                _rateMultiplier = Math.Clamp(value, 0.25, 2.0);
                 if (_currentStream != 0 && _isInitialized)
                     ApplyRate();
             }

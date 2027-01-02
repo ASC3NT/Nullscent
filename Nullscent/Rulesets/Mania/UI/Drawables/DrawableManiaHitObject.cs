@@ -48,6 +48,23 @@ namespace Nullscent.Rulesets.Mania.UI.Drawables
             HitObject = hitObject;
         }
 
+        public virtual void ResetState()
+        {
+            HitObject.ResetState();
+            IsJudged = false;
+            Result = null;
+            _alpha = 0;
+            _isVisible = false;
+        }
+
+        public void RestoreBasicDrawableState(bool isJudged, HitResult? result, bool hitObjJudged, HitResult hitObjResult)
+        {
+            IsJudged = isJudged;
+            Result = result;
+            HitObject.IsJudged = hitObjJudged;
+            HitObject.HitResult = hitObjResult;
+        }
+
         /// <summary>
         /// Updates the drawable state based on current time.
         /// </summary>

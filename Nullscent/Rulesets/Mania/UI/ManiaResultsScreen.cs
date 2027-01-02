@@ -187,6 +187,7 @@ namespace Nullscent.Rulesets.Mania.UI
                 {
                     var replay = new ManiaReplay
                     {
+                        FormatVersion = ManiaReplay.CurrentFormatVersion,
                         SourceFormat = "nsr",
                         BeatmapHash = _beatmap.Hash,
                         BeatmapTitle = _displayTitle,
@@ -195,7 +196,9 @@ namespace Nullscent.Rulesets.Mania.UI
                         KeyCount = _displayKeyCount,
                         PlayerName = "Guest",
                         Mods = modsText,
-                        Rate = ManiaModRate.From(_activeMods),
+                        Rate = effectiveRate,
+                        Ruleset = _settings.GameplayRuleset.ToString(),
+                        OverallDifficulty = _beatmap.OverallDifficulty,
                         IsScoreV1 = _scoreProcessor.UsesScoreV1,
                         Score = _scoreProcessor.Score,
                         MaxCombo = _scoreProcessor.MaxCombo,
@@ -210,7 +213,11 @@ namespace Nullscent.Rulesets.Mania.UI
                         UnstableRate = _timingStats.HasData ? _timingStats.UnstableRate : null,
                         MeanOffsetMs = _timingStats.HasData ? _timingStats.MeanMs : null,
                         PlayedAtUtc = DateTime.UtcNow,
-                        Frames = RecordedReplayFrames
+                        Frames = RecordedReplayFrames,
+                        Markers = ReplayMarkerBuilder.BuildFromSamples(HitErrorSamples, effectiveRate),
+                        TimingSnapshot = HitErrorSamples != null && HitErrorSamples.Count > 0
+                            ? Core.Analytics.CompactTimingSnapshot.FromSamples(Guid.NewGuid(), _beatmap.Hash, HitErrorSamples, _displayKeyCount, effectiveRate)
+                            : null
                     };
                     string fileName = $"{DateTime.UtcNow:yyyyMMdd_HHmmss}_{(_beatmap.Hash.Length >= 8 ? _beatmap.Hash[..8] : "map")}.nsr";
                     replayFilePath = Path.Combine(NsrReplayCodec.GetReplaysDirectory(), fileName);
@@ -274,6 +281,8 @@ namespace Nullscent.Rulesets.Mania.UI
             }
             if (IsKeyPressed(currentKeyboardState, Keys.W))
                 WatchReplay();
+            if (IsKeyPressed(currentKeyboardState, Keys.G))
+                PlayAgainstGhost();
             if (IsKeyPressed(currentKeyboardState, Keys.E))
                 ExportReplay();
             if (IsKeyPressed(currentKeyboardState, Keys.F9))
@@ -522,7 +531,7 @@ namespace Nullscent.Rulesets.Mania.UI
             }
 
             _fontRenderer.SetFontSize(Math.Max(13, (int)MathF.Round(16f * uiScale)));
-            _fontRenderer.DrawTextCentered("Enter/Esc: Volver  |  R: Reintentar  |  W: Ver Replay  |  E: Exportar .nsr  |  F9: Analítica",
+            _fontRenderer.DrawTextCentered("Enter/Esc: Volver  |  R: Reintentar  |  W: Ver Replay  |  G: Jugar vs Ghost  |  E: Exportar .nsr  |  F9: Analítica",
                 screenWidth / 2, screenHeight - (int)MathF.Round(32f * uiScale),
                 WithAlpha(new Color(180, 180, 200), footerAlpha), 1.0f);
 
@@ -635,6 +644,41 @@ namespace Nullscent.Rulesets.Mania.UI
                 catch (Exception ex) { _game.Notify("No se pudo cargar el replay .nsr.", NoticeKind.Warning, ex); }
             }
             return null;
+        }
+
+        private void PlayAgainstGhost()
+        {
+            var ghost = ResolveReplayForPlayback();
+            if (ghost == null)
+            {
+                _game.Notify("No hay un replay guardado para usar como Ghost.", NoticeKind.Warning);
+                return;
+            }
+            string? mapPath = _beatmap?.FilePath ?? _savedBeatmapPath;
+            if (string.IsNullOrWhiteSpace(mapPath) || !File.Exists(mapPath))
+            {
+                _game.Notify("No se encontró el archivo .osu para jugar contra el Ghost.", NoticeKind.Warning);
+                return;
+            }
+            try
+            {
+                var mods = _activeMods.Count > 0
+                    ? _activeMods.Where(m => m is not ManiaModAutoplay).ToList()
+                    : BuildModsFromReplay(ghost);
+                var parsed = Beatmap.BeatmapParser.Parse(mapPath);
+                parsed.UseLegacyTempo = _settings.GameplayRuleset == ManiaGameplayRuleset.Stable;
+                var prepared = SessionMap?.Retry(mods) ?? PreparedManiaMap.From(parsed, mods);
+                var gameplay = new ManiaGameplayScreen(_game, _graphicsDevice, _spriteBatch, _stateManager,
+                    _audioEngine, _inputManager, _game.HitSoundPlayer, _settings, prepared, mods)
+                {
+                    ExternalGhostReplay = ghost
+                };
+                _stateManager.ChangeState(GameState.Gameplay, gameplay);
+            }
+            catch (Exception ex)
+            {
+                _game.Notify("No se pudo iniciar la partida con Ghost Replay.", NoticeKind.Error, ex);
+            }
         }
 
         private void WatchReplay()

@@ -74,6 +74,71 @@ namespace Nullscent.Rulesets.Mania.Scoring
         private double _bonusScoreAccumulated;
         private int _scoreV1Combo;
 
+        public readonly record struct StateSnapshot(
+            long Score,
+            int Combo,
+            int MaxCombo,
+            double Health,
+            double Bonus,
+            double BaseScoreAccumulated,
+            double BonusScoreAccumulated,
+            int ScoreV1Combo,
+            int Perfect,
+            int Great,
+            int Good,
+            int Ok,
+            int Meh,
+            int Miss);
+
+        public StateSnapshot CaptureState() => new(
+            Score,
+            Combo,
+            MaxCombo,
+            Health,
+            _bonus,
+            _baseScoreAccumulated,
+            _bonusScoreAccumulated,
+            _scoreV1Combo,
+            Statistics.GetValueOrDefault(HitResult.Perfect),
+            Statistics.GetValueOrDefault(HitResult.Great),
+            Statistics.GetValueOrDefault(HitResult.Good),
+            Statistics.GetValueOrDefault(HitResult.Ok),
+            Statistics.GetValueOrDefault(HitResult.Meh),
+            Statistics.GetValueOrDefault(HitResult.Miss));
+
+        public void RestoreState(in StateSnapshot s)
+        {
+            Score = s.Score;
+            Combo = s.Combo;
+            MaxCombo = s.MaxCombo;
+            Health = s.Health;
+            _bonus = s.Bonus;
+            _baseScoreAccumulated = s.BaseScoreAccumulated;
+            _bonusScoreAccumulated = s.BonusScoreAccumulated;
+            _scoreV1Combo = s.ScoreV1Combo;
+            Statistics[HitResult.None] = 0;
+            Statistics[HitResult.Perfect] = s.Perfect;
+            Statistics[HitResult.Great] = s.Great;
+            Statistics[HitResult.Good] = s.Good;
+            Statistics[HitResult.Ok] = s.Ok;
+            Statistics[HitResult.Meh] = s.Meh;
+            Statistics[HitResult.Miss] = s.Miss;
+        }
+
+        public void Reset()
+        {
+            Score = 0;
+            Combo = 0;
+            MaxCombo = 0;
+            Health = 1.0;
+            _bonus = ScoreV1InitialBonus;
+            _baseScoreAccumulated = 0;
+            _bonusScoreAccumulated = 0;
+            _scoreV1Combo = 0;
+            foreach (HitResult result in Enum.GetValues(typeof(HitResult)))
+                Statistics[result] = 0;
+        }
+
         public ManiaScoreProcessor(
             int totalNotes,
             int totalHoldNotes,

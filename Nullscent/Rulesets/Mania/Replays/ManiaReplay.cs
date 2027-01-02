@@ -2,6 +2,7 @@
 
 using System;
 using System.Collections.Generic;
+using Nullscent.Core.Analytics;
 using Nullscent.Rulesets.Mania.Objects;
 
 namespace Nullscent.Rulesets.Mania.Replays
@@ -10,7 +11,9 @@ namespace Nullscent.Rulesets.Mania.Replays
 
     public sealed class ManiaReplay
     {
-        public int FormatVersion { get; set; } = 1;
+        public const int CurrentFormatVersion = 2;
+
+        public int FormatVersion { get; set; } = CurrentFormatVersion;
         public string SourceFormat { get; set; } = "nsr";
         public string BeatmapHash { get; set; } = string.Empty;
         public string BeatmapTitle { get; set; } = string.Empty;
@@ -20,6 +23,8 @@ namespace Nullscent.Rulesets.Mania.Replays
         public string PlayerName { get; set; } = "Guest";
         public string Mods { get; set; } = "None";
         public double Rate { get; set; } = 1.0;
+        public string Ruleset { get; set; } = "Lazer";
+        public float OverallDifficulty { get; set; } = 8f;
         public bool IsScoreV1 { get; set; } = true;
         public bool IsAutoplay { get; set; }
         public long Score { get; set; }
@@ -36,6 +41,8 @@ namespace Nullscent.Rulesets.Mania.Replays
         public double? MeanOffsetMs { get; set; }
         public DateTime PlayedAtUtc { get; set; } = DateTime.UtcNow;
         public List<ManiaReplayFrame> Frames { get; set; } = new();
+        public List<ReplayTimelineMarkerContract> Markers { get; set; } = new();
+        public CompactTimingSnapshot? TimingSnapshot { get; set; }
     }
 
     /// <summary>
@@ -92,6 +99,45 @@ namespace Nullscent.Rulesets.Mania.Replays
         {
             _nextIndex = 0;
             _activeMask = 0;
+        }
+
+        /// <summary>
+        /// Seek determinista hacia adelante o hacia atrás en O(log N).
+        /// Libera limpiamente cualquier columna activa para evitar teclas pegadas y reposiciona el cursor exacto.
+        /// </summary>
+        public void SeekTo(double targetTimeMs, Action<int, double, bool>? emitRelease = null)
+        {
+            if (_activeMask != 0 && emitRelease != null)
+            {
+                for (int col = 0; col < _keyCount; col++)
+                {
+                    if ((_activeMask & (1 << col)) != 0)
+                        emitRelease(col, targetTimeMs, false);
+                }
+            }
+
+            _activeMask = 0;
+            if (_frames.Count == 0)
+            {
+                _nextIndex = 0;
+                return;
+            }
+
+            // Búsqueda binaria del primer frame con TimeMs >= targetTimeMs
+            int lo = 0, hi = _frames.Count;
+            while (lo < hi)
+            {
+                int mid = lo + ((hi - lo) >> 1);
+                if (_frames[mid].TimeMs < targetTimeMs) lo = mid + 1;
+                else hi = mid;
+            }
+
+            _nextIndex = lo;
+            if (lo > 0)
+            {
+                int priorMask = _frames[lo - 1].KeyBitmask & ((1 << _keyCount) - 1);
+                _activeMask = priorMask;
+            }
         }
 
         public void Advance(double currentTimeMs, Action<int, double, bool> emitInput)

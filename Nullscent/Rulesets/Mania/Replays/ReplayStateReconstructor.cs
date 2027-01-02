@@ -56,6 +56,7 @@ namespace Nullscent.Rulesets.Mania.Replays
 
         private readonly ManiaHitObject[] _objects;
         private readonly List<int>[] _columnObjects;
+        private readonly int[] _colCursor;
         private readonly int _keyCount;
         private readonly ManiaHitWindows _hitWindows;
         private readonly ManiaScoreProcessor _scoreProcessor;
@@ -111,6 +112,7 @@ namespace Nullscent.Rulesets.Mania.Replays
             _finalNoteStates = new CompactNoteState[sourceObjects.Count];
             Array.Fill(_finalizedAtMs, double.PositiveInfinity);
             _columnObjects = new List<int>[_keyCount];
+            _colCursor = new int[_keyCount];
             for (int c = 0; c < _keyCount; c++)
                 _columnObjects[c] = new List<int>(sourceObjects.Count / _keyCount + 8);
 
@@ -181,7 +183,7 @@ namespace Nullscent.Rulesets.Mania.Replays
             ResetToStart();
 
             double safeInterval = Math.Max(500.0, intervalMs);
-            double endTime = LastObjectEndTime + _hitWindows.WindowFor(HitResult.Miss) + 50.0;
+            double endTime = LastObjectEndTime + _hitWindows.WindowFor(HitResult.Miss) * 1.5 + 50.0;
             _checkpoints.Add(CaptureCheckpoint(0.0));
 
             double nextCheckpoint = safeInterval;
@@ -228,6 +230,58 @@ namespace Nullscent.Rulesets.Mania.Replays
             }
         }
 
+        /// <summary>
+        /// Ejecuta una única pasada lineal O(F + N) hasta el final del mapa para reconstrucción estadística
+        /// (sin construir checkpoints de seek), con cancelación cooperativa y progreso real [0..1].
+        /// </summary>
+        public void SimulateLinearToEnd(System.Threading.CancellationToken ct = default, Action<float>? onProgress = null)
+        {
+            ResetToStart();
+            double endTime = LastObjectEndTime + _hitWindows.WindowFor(HitResult.Miss) * 1.5 + 50.0;
+            int totalFrames = _frames.Count;
+            int lastReported = -1;
+
+            while (_replayIndex < totalFrames && _frames[_replayIndex].TimeMs <= endTime)
+            {
+                if ((_replayIndex & 1023) == 0)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    if (onProgress != null && totalFrames > 0)
+                    {
+                        int pct = (int)((long)_replayIndex * 100 / totalFrames);
+                        if (pct != lastReported)
+                        {
+                            lastReported = pct;
+                            onProgress(_replayIndex / (float)totalFrames);
+                        }
+                    }
+                }
+
+                var frame = _frames[_replayIndex++];
+                AdvanceTimeEffects(frame.TimeMs);
+                ApplyReplayFrameMask(frame.TimeMs, frame.KeyBitmask);
+            }
+
+            ct.ThrowIfCancellationRequested();
+            AdvanceTimeEffects(endTime);
+            _currentTimeMs = endTime;
+            onProgress?.Invoke(1f);
+        }
+
+        private void AdvanceColumnCursor(int col)
+        {
+            var indices = _columnObjects[col];
+            int cur = _colCursor[col];
+            while (cur < indices.Count)
+            {
+                var obj = _objects[indices[cur]];
+                bool done = obj is LongNote ln ? ln.TailJudged : obj.IsJudged;
+                if (!done) break;
+                cur++;
+            }
+            _colCursor[col] = cur;
+        }
+
         public void ResetToStart()
         {
             _replayIndex = 0;
@@ -236,6 +290,7 @@ namespace Nullscent.Rulesets.Mania.Replays
             _hasFailed = false;
             _samples.Clear();
             _scoreProcessor.Reset();
+            Array.Clear(_colCursor, 0, _colCursor.Length);
             for (int i = 0; i < _objects.Length; i++)
                 _objects[i].ResetState();
         }
@@ -434,10 +489,14 @@ namespace Nullscent.Rulesets.Mania.Replays
 
         private void ProcessColumnPress(int col, double timeMs)
         {
+            AdvanceColumnCursor(col);
             var indices = _columnObjects[col];
-            for (int i = 0; i < indices.Count; i++)
+            double missWindow = _hitWindows.WindowFor(HitResult.Miss);
+            for (int i = _colCursor[col]; i < indices.Count; i++)
             {
                 var obj = _objects[indices[i]];
+                if (obj.StartTime > timeMs + missWindow)
+                    break;
                 if (obj is LongNote ln)
                 {
                     if (ln.TailJudged) continue;
@@ -448,7 +507,7 @@ namespace Nullscent.Rulesets.Mania.Replays
                         ApplyLongNoteHeadJudgement(ln, col);
                         return;
                     }
-                    if (ln.HeadJudged && !ln.TailJudged && ln.State == LongNoteState.Broken && ln.HeadResult == HitResult.Miss && Math.Abs(timeMs - ln.StartTime) <= _hitWindows.WindowFor(HitResult.Miss))
+                    if (ln.HeadJudged && !ln.TailJudged && ln.State == LongNoteState.Broken && ln.HeadResult == HitResult.Miss && Math.Abs(timeMs - ln.StartTime) <= missWindow)
                     {
                         ApplyLongNoteHeadJudgement(ln, col);
                         return;
@@ -472,10 +531,15 @@ namespace Nullscent.Rulesets.Mania.Replays
 
         private void ProcessColumnRelease(int col, double timeMs)
         {
+            AdvanceColumnCursor(col);
             var indices = _columnObjects[col];
-            for (int i = 0; i < indices.Count; i++)
+            double missWindow = _hitWindows.WindowFor(HitResult.Miss);
+            for (int i = _colCursor[col]; i < indices.Count; i++)
             {
-                if (_objects[indices[i]] is not LongNote ln || ln.TailJudged || !ln.HeadJudged)
+                var obj = _objects[indices[i]];
+                if (obj.StartTime > timeMs + missWindow)
+                    break;
+                if (obj is not LongNote ln || ln.TailJudged || !ln.HeadJudged)
                     continue;
                 if (ln.State == LongNoteState.Holding)
                 {
@@ -498,14 +562,16 @@ namespace Nullscent.Rulesets.Mania.Replays
 
         private void AdvanceTimeEffects(double timeMs)
         {
+            double missWindow = _hitWindows.WindowFor(HitResult.Miss);
             for (int c = 0; c < _keyCount; c++)
             {
+                AdvanceColumnCursor(c);
                 bool held = (_pressedMask & (1 << c)) != 0;
                 var indices = _columnObjects[c];
-                for (int i = 0; i < indices.Count; i++)
+                for (int i = _colCursor[c]; i < indices.Count; i++)
                 {
                     var obj = _objects[indices[i]];
-                    if (obj.StartTime > timeMs + _hitWindows.WindowFor(HitResult.Miss))
+                    if (obj.StartTime > timeMs + missWindow)
                         break;
 
                     if (obj is LongNote ln)
@@ -529,12 +595,12 @@ namespace Nullscent.Rulesets.Mania.Replays
                         if (ln.TailJudged)
                             ApplyLongNoteTailJudgement(ln, c);
                     }
-                    else if (!obj.IsJudged && timeMs > obj.StartTime + _hitWindows.WindowFor(HitResult.Miss))
+                    else if (!obj.IsJudged && _hitWindows.IsPastAutoMissWindow(timeMs - obj.StartTime))
                     {
                         obj.IsJudged = true;
                         obj.HitResult = HitResult.Miss;
                         _scoreProcessor.ApplyResult(HitResult.Miss);
-                        _samples.Add(new HitErrorSample(obj.StartTime + _hitWindows.WindowFor(HitResult.Miss), double.NaN, HitResult.Miss, c, HitNoteKind.Tap));
+                        _samples.Add(new HitErrorSample(obj.StartTime + _hitWindows.AutoMissWindow, double.NaN, HitResult.Miss, c, HitNoteKind.Tap));
                         CheckFail();
                     }
                 }
@@ -554,27 +620,29 @@ namespace Nullscent.Rulesets.Mania.Replays
             {
                 _scoreProcessor.ApplyHoldBreak();
             }
+            else
+            {
+                // osu!stable ScoreV1: golpear el LN Head incrementa el combo en +1 (idéntico a ManiaPlayfield.cs:905).
+                _scoreProcessor.ApplyHoldComboTicks(1);
+            }
         }
 
         private void ApplyLongNoteTailJudgement(LongNote ln, int col)
         {
-            HitResult applied = _scoreProcessor.UsesScoreV1
-                ? CombineClassicResult(ln.HeadResult, ln.TailResult, ln.HasHeldContinuously)
-                : ln.TailResult;
+            // Fuente única de verdad compartida con ManiaPlayfield: LongNote.TryJudgeTail y
+            // LongNote.CheckTailAutoMiss ya calculan el juicio combinado exacto de ScoreV1
+            // (o el juicio de cola independiente de Lazer/ScoreV2). No re-combinar aquí.
+            HitResult applied = ln.TailResult;
             ln.IsJudged = true;
             ln.HitResult = applied;
-            _scoreProcessor.ApplyResult(applied, isHoldPart: !_scoreProcessor.UsesScoreV1);
+            _scoreProcessor.ApplyResult(
+                applied,
+                isHoldPart: !_scoreProcessor.UsesScoreV1,
+                incrementCombo: ln.ShouldIncrementComboOnTail(_scoreProcessor.UsesScoreV1));
             double eventT = ln.TailReleaseTime > 0 ? ln.TailReleaseTime : ln.EndTime;
             double offset = applied == HitResult.Miss ? double.NaN : (eventT - ln.EndTime);
             _samples.Add(new HitErrorSample(eventT, offset, applied, col, HitNoteKind.LongNoteTail));
             CheckFail();
-        }
-
-        private static HitResult CombineClassicResult(HitResult head, HitResult tail, bool heldContinuously)
-        {
-            if (tail == HitResult.Miss) return HitResult.Miss;
-            if (!heldContinuously || head == HitResult.Miss) return (HitResult)Math.Min((int)tail, (int)HitResult.Good);
-            return (HitResult)Math.Min((int)head, (int)tail);
         }
 
         private void CheckFail()
@@ -647,6 +715,11 @@ namespace Nullscent.Rulesets.Mania.Replays
                 if (s.IsLongNote && _objects[s.ObjectIndex] is LongNote ln)
                     ln.RestoreState(s.LongNoteState);
             }
+
+            // Re-sincronizar cursores de columna con el estado restaurado
+            Array.Clear(_colCursor, 0, _colCursor.Length);
+            for (int c = 0; c < _keyCount; c++)
+                AdvanceColumnCursor(c);
 
             _samples.Clear();
             if (cp.HitErrorSampleCount > 0 && _fullLinearSamples.Count >= cp.HitErrorSampleCount)

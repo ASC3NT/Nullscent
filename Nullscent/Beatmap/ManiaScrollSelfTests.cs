@@ -18,7 +18,8 @@ namespace Nullscent.Beatmap
             CheckParsedProjectionAndPreference();
             CheckPlaybackRateScrollConsistency();
             CheckExtremeLegacyTempo();
-            Console.WriteLine("[ScrollTests] 5 deterministic BPM/SV checks passed.");
+            CheckOsuManiaScrollSpeedEquivalence();
+            Console.WriteLine("[ScrollTests] 6 deterministic BPM/SV & osu!mania scroll checks passed.");
         }
 
         private static void CheckExtremeLegacyTempo()
@@ -151,6 +152,26 @@ namespace Nullscent.Beatmap
                 Near(nmY, dtY, $"DT visual scroll position matches NM ({(down ? "down" : "up")})");
                 Near(nmY, htY, $"HT visual scroll position matches NM ({(down ? "down" : "up")})");
             }
+        }
+
+        private static void CheckOsuManiaScrollSpeedEquivalence()
+        {
+            // Fórmula exacta de osu!lazer (DrawableManiaRuleset.ComputeScrollTime = 11485 / scrollSpeed)
+            Near(11485.0 / 28.0, DrawableManiaHitObject.CalculateScrollTime(28, 1.0), "ScrollSpeed 28 matches osu!mania TimeRange (410.18ms)");
+            Near(11485.0 / 20.0, DrawableManiaHitObject.CalculateScrollTime(20, 1.0), "ScrollSpeed 20 matches osu!mania TimeRange (574.25ms)");
+            Near(11485.0 / 40.0, DrawableManiaHitObject.CalculateScrollTime(40, 1.0), "ScrollSpeed 40 matches osu!mania TimeRange (287.125ms)");
+
+            // Velocidad física constante en píxeles/ms ante cambios de HitPosition (como updateTimeRange de osu!lazer)
+            var note = new LongNote(3000, 3500, 0);
+            var probe = new ProjectionProbe(note);
+            const double speed = 28.0;
+            const double dtMs = 200.0;
+            int yDefaultHitPos = probe.ProjectAtRate(3000, 3000 - dtMs, speed, 603, true, 1.0); // 402/480 * 720 = 603
+            int yHighHitPos = probe.ProjectAtRate(3000, 3000 - dtMs, speed, 540, true, 1.0);    // 360/480 * 720 = 540
+            int distDefault = 603 - yDefaultHitPos;
+            int distHigh = 540 - yHighHitPos;
+            if (Math.Abs(distDefault - distHigh) > 1)
+                throw new InvalidOperationException($"Scroll physical speed must be invariant to HitPosition: default={distDefault}px vs high={distHigh}px");
         }
 
         private static TimingPoint Red(double time, double length) => new() { Offset = time, BeatLength = length, Uninherited = true };

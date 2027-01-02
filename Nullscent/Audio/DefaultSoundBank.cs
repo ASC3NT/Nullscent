@@ -173,6 +173,19 @@ namespace Nullscent.Audio
 
                 // SFX Gameplay
                 "combobreak" => SynthComboBreak(),
+
+                // Metrónomo y Countdown (Fase 9G / 9I — precargados en RAM, 0 I/O en gameplay)
+                "metronome-click-accent" => SynthHitNormal(baseFreq: 1650f, clickFreq: 3200f, decayMs: 22f, gain: 0.62f),
+                "metronome-click-beat" => SynthHitNormal(baseFreq: 1120f, clickFreq: 2400f, decayMs: 20f, gain: 0.48f),
+                "metronome-click-sub" => SynthHitNormal(baseFreq: 860f, clickFreq: 1900f, decayMs: 16f, gain: 0.34f),
+                "metronome-wood-accent" => SynthToneBurst(freqStart: 1220f, freqEnd: 1180f, durationMs: 28f, gain: 0.60f),
+                "metronome-wood-beat" => SynthToneBurst(freqStart: 880f, freqEnd: 850f, durationMs: 24f, gain: 0.46f),
+                "metronome-wood-sub" => SynthToneBurst(freqStart: 660f, freqEnd: 640f, durationMs: 18f, gain: 0.32f),
+                "metronome-beep-accent" => SynthToneBurst(freqStart: 1046f, freqEnd: 1046f, durationMs: 36f, gain: 0.50f),
+                "metronome-beep-beat" => SynthToneBurst(freqStart: 784f, freqEnd: 784f, durationMs: 32f, gain: 0.40f),
+                "metronome-beep-sub" => SynthToneBurst(freqStart: 587f, freqEnd: 587f, durationMs: 22f, gain: 0.28f),
+                "countdown-tick" => SynthToneBurst(freqStart: 740f, freqEnd: 740f, durationMs: 55f, gain: 0.48f),
+                "countdown-go" => SynthToneBurst(freqStart: 1175f, freqEnd: 1220f, durationMs: 90f, gain: 0.56f),
                 "failsound" => SynthFailSound(),
                 "applause" => SynthApplause(),
 

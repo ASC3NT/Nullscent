@@ -71,6 +71,14 @@ namespace Nullscent.Gameplay
         private bool _attemptPersisted;
         private bool _wasWindowActive = true;
 
+        // Fase 9: Advanced Practice System (coste nulo cuando están desactivados)
+        private Core.Practice.MetronomeEngine? _metronomeEngine;
+        private readonly Core.Practice.CountdownTracker _countdownTracker = new();
+        private Core.Practice.SmartAutoRetryGuard? _smartRetryGuard;
+        internal Core.Practice.ProgressiveRateSession? ProgressiveRateSession { get; set; }
+        private bool _isModifiedColumnPractice;
+        private double _gameplayWallMs;
+
         // Recurso optimizado para primitivas 2D
         private Texture2D? _whitePixel;
         private Texture2D? _bgTexture;
@@ -166,7 +174,10 @@ namespace Nullscent.Gameplay
             // Ensure active keymode textures are ready before the first Draw frame (no lazy decode in Draw).
             _game.SkinManager.GetResolvedKeymode(_maniaBeatmap.KeyCount);
 
-            var gameplayRuleset = _settings.GameplayRuleset;
+            // Un replay externo conserva su ruleset original independientemente del perfil global del usuario (F9N-B).
+            var gameplayRuleset = activeReplay != null && !activeReplay.IsAutoplay
+                ? (activeReplay.IsScoreV1 ? ManiaGameplayRuleset.Stable : ManiaGameplayRuleset.Lazer)
+                : _settings.GameplayRuleset;
             bool useSeparateHoldJudgements = gameplayRuleset == ManiaGameplayRuleset.Lazer;
             double speedMultiplier = ManiaModRate.From(_activeMods);
             double difficultyMultiplier = _activeMods.Any(m => m is ManiaModHardRock)
@@ -181,6 +192,35 @@ namespace Nullscent.Gameplay
             IReadOnlyList<Rulesets.Mania.Objects.ManiaHitObject> activeObjects = PracticeSection?.IsActive == true
                 ? PracticeSection.FilterObjects(_maniaBeatmap.HitObjects)
                 : _maniaBeatmap.HitObjects;
+
+            // Fase 9H: si Column Practice tiene ExcludeFromEvaluation activo en gameplay humano, filtrar columnas excluidas
+            _isModifiedColumnPractice = _replayPlayer == null && _settings.ColumnPractice.IsModifiedGameplayRules(_maniaBeatmap.KeyCount);
+            if (_isModifiedColumnPractice)
+            {
+                ulong activeMask = _settings.ColumnPractice.ResolveActiveMask(_maniaBeatmap.KeyCount);
+                var filteredCols = new List<Rulesets.Mania.Objects.ManiaHitObject>(activeObjects.Count);
+                for (int i = 0; i < activeObjects.Count; i++)
+                {
+                    if ((activeMask & (1UL << activeObjects[i].Column)) != 0)
+                        filteredCols.Add(activeObjects[i]);
+                }
+                activeObjects = filteredCols;
+            }
+
+            // Fase 9I / 9E / 9G / 9D: inicializar motores opcionales de práctica fuera del hot path
+            _metronomeEngine = new Core.Practice.MetronomeEngine(_originalBeatmap.TimingPoints);
+            if (_settings.SmartAutoRetry.Enabled && _replayPlayer == null)
+                _smartRetryGuard = new Core.Practice.SmartAutoRetryGuard(_settings.SmartAutoRetry);
+            if (_settings.ProgressiveRate.Enabled && _replayPlayer == null)
+            {
+                ProgressiveRateSession ??= PracticeSection?.ProgressiveSession
+                    ?? new Core.Practice.ProgressiveRateSession(_settings.ProgressiveRate);
+                if (PracticeSection != null)
+                    PracticeSection.ProgressiveSession = ProgressiveRateSession;
+            }
+            if (_settings.Countdown.DurationSeconds > 0 && _replayPlayer == null &&
+                (PracticeSection?.IsActive == true || _settings.Countdown.ShowOnSegmentStart))
+                _countdownTracker.Start(_settings.Countdown.DurationSeconds * 1000.0);
             int activeHoldCount = 0;
             for (int i = 0; i < activeObjects.Count; i++)
                 if (activeObjects[i] is Rulesets.Mania.Objects.HoldNote) activeHoldCount++;
@@ -312,11 +352,14 @@ namespace Nullscent.Gameplay
             double leadIn = CalculateLeadIn(_originalBeatmap.Metadata.AudioLeadIn, _firstNoteTime,
                 ManiaModRate.From(_activeMods), _audioEngine.GlobalOffsetMs);
             _gameplayClock = new GameplayClock(_audioEngine, leadIn);
-            _gameplayClock.Start();
+            if (!_countdownTracker.IsActive)
+                _gameplayClock.Start();
             if (PracticeSection?.StartTimeMs is double sectionStart && sectionStart > 0)
             {
                 double preRoll = PracticeSectionConfig.PreRollRealMs * speedMultiplier;
                 _gameplayClock.Seek(Math.Max(0.0, sectionStart - preRoll));
+                if (_countdownTracker.IsActive)
+                    _gameplayClock.Pause();
             }
             _currentTime = _gameplayClock.CurrentTime;
 
@@ -346,7 +389,9 @@ namespace Nullscent.Gameplay
 
         private void ApplyRateMods()
         {
-            _audioEngine.RateMultiplier = ManiaModRate.From(_activeMods);
+            _audioEngine.RateMultiplier = ProgressiveRateSession != null
+                ? ProgressiveRateSession.CurrentRate
+                : ManiaModRate.From(_activeMods);
         }
 
         private void SetupColumnBindings(int keyCount)
@@ -474,6 +519,56 @@ namespace Nullscent.Gameplay
                     _previousKeyboardState = keyboardState;
                     return;
                 }
+
+                // Fase 9B / 9I / 9E: atajos rápidos de práctica (Ctrl+B bookmark, Alt+Izq/Der navegar, Shift+M metrónomo, Alt+R cancelar auto-retry)
+                bool ctrl = keyboardState.IsKeyDown(Keys.LeftControl) || keyboardState.IsKeyDown(Keys.RightControl);
+                bool alt = keyboardState.IsKeyDown(Keys.LeftAlt) || keyboardState.IsKeyDown(Keys.RightAlt);
+                bool shiftMod = keyboardState.IsKeyDown(Keys.LeftShift) || keyboardState.IsKeyDown(Keys.RightShift);
+                bool bPressed = keyboardState.IsKeyDown(Keys.B) && _previousKeyboardState.IsKeyUp(Keys.B);
+                bool mPressed = keyboardState.IsKeyDown(Keys.M) && _previousKeyboardState.IsKeyUp(Keys.M);
+                bool rPressed = keyboardState.IsKeyDown(Keys.R) && _previousKeyboardState.IsKeyUp(Keys.R);
+                bool leftPressed = keyboardState.IsKeyDown(Keys.Left) && _previousKeyboardState.IsKeyUp(Keys.Left);
+                bool rightPressed = keyboardState.IsKeyDown(Keys.Right) && _previousKeyboardState.IsKeyUp(Keys.Right);
+
+                if (ctrl && bPressed && _originalBeatmap != null && !string.IsNullOrWhiteSpace(_originalBeatmap.Hash))
+                {
+                    double bmTime = Math.Max(0.0, _currentTime);
+                    string bmLabel = $"Bookmark {TimeSpan.FromMilliseconds(bmTime):m\\:ss}";
+                    _game.PracticeDataStore.AddOrUpdateBookmark(
+                        _originalBeatmap.Hash,
+                        new Core.Practice.BeatmapBookmark { TimeMs = bmTime, Label = bmLabel },
+                        _originalBeatmap.Metadata.Title,
+                        _originalBeatmap.Metadata.Version);
+                    _game.Notify($"Bookmark guardado en {TimeSpan.FromMilliseconds(bmTime):m\\:ss}");
+                }
+                else if (alt && (leftPressed || rightPressed) && _originalBeatmap != null && !string.IsNullOrWhiteSpace(_originalBeatmap.Hash))
+                {
+                    var bm = _game.PracticeDataStore.NavigateBookmark(_originalBeatmap.Hash, _currentTime, forward: rightPressed);
+                    if (bm != null)
+                    {
+                        if (_replayPlayer != null)
+                        {
+                            PerformReplaySeek(bm.TimeMs);
+                            _game.Notify($"Bookmark: {bm.Label}");
+                        }
+                        else
+                        {
+                            PracticeSection = PracticeSectionConfig.Normalize(bm.TimeMs, PracticeSection?.EndTimeMs, _fullMapEndTime, loopEnabled: true, _settings.AbLoop.BoundaryPolicy);
+                            _game.Notify($"Punto A movido a bookmark: {bm.Label}");
+                        }
+                    }
+                }
+                else if (shiftMod && mPressed)
+                {
+                    _settings.Metronome.Enabled = !_settings.Metronome.Enabled;
+                    _metronomeEngine?.ResetAt(_currentTime, _settings.Metronome.Subdivision);
+                    _game.Notify(_settings.Metronome.Enabled ? "Metrónomo activado" : "Metrónomo desactivado");
+                }
+                else if (alt && rPressed && _smartRetryGuard != null)
+                {
+                    _smartRetryGuard.CancelManually();
+                    _game.Notify("Smart Auto Retry cancelado para esta partida");
+                }
             }
 
             bool escapePressed = keyboardState.IsKeyDown(Keys.Escape);
@@ -520,6 +615,28 @@ namespace Nullscent.Gameplay
                 return;
             }
             if (_settingsSuspended) return;
+
+            // Fase 9G: mientras el Countdown está activo, mantener reloj/audio en espera sin drift
+            if (_countdownTracker.IsActive)
+            {
+                int tick = _countdownTracker.Update(gameTime.ElapsedGameTime.TotalMilliseconds);
+                if (tick > 0 && _settings.Countdown.PlaySound)
+                    _hitSoundPlayer.PlayCountdownTick(isFinalGo: false, _settings.Countdown.Volume);
+                else if (!_countdownTracker.IsActive)
+                {
+                    if (_settings.Countdown.PlaySound)
+                        _hitSoundPlayer.PlayCountdownTick(isFinalGo: true, _settings.Countdown.Volume);
+                    if (_gameplayClock != null)
+                    {
+                        if (PracticeSection?.StartTimeMs is double s && s > 0) _gameplayClock.Resume();
+                        else _gameplayClock.Start();
+                        _currentTime = _gameplayClock.CurrentTime;
+                    }
+                    _metronomeEngine?.ResetAt(_currentTime, _settings.Metronome.Subdivision);
+                }
+                _previousKeyboardState = keyboardState;
+                return;
+            }
 
             _gameplayClock?.Update(gameTime.ElapsedGameTime.TotalMilliseconds);
             _currentTime = _gameplayClock?.CurrentTime ?? 0;
@@ -631,6 +748,48 @@ namespace Nullscent.Gameplay
             _playfield.Update(_currentTime, _scoreProcessor, _maniaConfig.ScrollSpeed, receptorPositionOverride, EffectiveDownScroll,
                 _settings.SkinNoteHeightScale, _settings.SkinReceptorHeightScale, _game.WindowWidth, _game.WindowHeight, playbackRate);
 
+            // Fase 9I / 9E: actualización de sistemas opcionales de práctica (0 coste cuando están desactivados)
+            _gameplayWallMs += gameTime.ElapsedGameTime.TotalMilliseconds;
+            if (_metronomeEngine != null && _settings.Metronome.Enabled && !_isPaused && !_isFailed)
+            {
+                var metroTick = _metronomeEngine.Update(_currentTime, _settings.Metronome, _firstNoteTime);
+                if (metroTick != Core.Practice.MetronomeTickKind.None)
+                    _hitSoundPlayer.PlayMetronomeTick(_settings.Metronome.SoundStyle, metroTick, _settings.Metronome.Volume);
+            }
+            if (_smartRetryGuard != null && _settings.SmartAutoRetry.Enabled && IsActiveGameplay)
+            {
+                var sp = _scoreProcessor;
+                int pCnt = sp.Statistics.GetValueOrDefault(HitResult.Perfect);
+                int gCnt = sp.Statistics.GetValueOrDefault(HitResult.Great);
+                int gdCnt = sp.Statistics.GetValueOrDefault(HitResult.Good);
+                int okCnt = sp.Statistics.GetValueOrDefault(HitResult.Ok);
+                int mCnt = sp.Statistics.GetValueOrDefault(HitResult.Meh);
+                int missCnt = sp.Statistics.GetValueOrDefault(HitResult.Miss);
+                int rem = Math.Max(0, sp.TotalHitObjects - sp.TotalJudgements);
+                double? liveUr = _liveStatsTracker != null && _liveStatsTracker.SampleCount > 1
+                    ? _liveStatsTracker.GetAccumulatedUnstableRate(playbackRate) : null;
+                double? liveMaPa = gCnt > 0 ? pCnt / (double)gCnt : null;
+                var liveSnap = new Core.Practice.SmartRetryLiveSnapshot(
+                    ElapsedRealMs: _gameplayWallMs,
+                    TotalJudgements: sp.TotalJudgements,
+                    Accuracy: sp.AccuracyPercent,
+                    MaxAchievableAccuracy: LiveGameplayStatsTracker.ComputeMaxAchievableAccuracy(
+                        pCnt, gCnt, gdCnt, okCnt, mCnt, missCnt, rem, _settings.GameplayRuleset),
+                    Misses: missCnt,
+                    ComboBreaks: SessionCounters?.ComboBreaks ?? 0,
+                    UnstableRate: liveUr,
+                    MaPaRatio: liveMaPa,
+                    HasFailed: sp.HasFailed);
+                var retryDecision = _smartRetryGuard.Evaluate(in liveSnap, _gameplayWallMs);
+                if (retryDecision.ShouldRetry)
+                {
+                    _game.Notify($"Auto-retry: {retryDecision.Reason}");
+                    Retry();
+                    _previousKeyboardState = keyboardState;
+                    return;
+                }
+            }
+
             if (_scrollNotificationTimer > 0)
             {
                 _scrollNotificationTimer -= gameTime.ElapsedGameTime.TotalMilliseconds;
@@ -649,8 +808,42 @@ namespace Nullscent.Gameplay
                 _scoreProcessor.TotalJudgements, _scoreProcessor.TotalHitObjects,
                 _currentTime, _lastObjectEndTime, audioFinished);
 
-            if (PracticeSection != null && PracticeSection.ShouldLoopAt(_currentTime, _lastObjectEndTime) && !_isPaused && !_isFailed && _retry == null)
+            if (PracticeSection != null && _scoreProcessor != null && PracticeSection.ShouldLoopAt(_currentTime, _lastObjectEndTime) && !_isPaused && !_isFailed && _retry == null)
             {
+                PracticeSection.CompletedRepetitions++;
+                int repPerfect = _scoreProcessor.Statistics.GetValueOrDefault(HitResult.Perfect);
+                int repGreat = _scoreProcessor.Statistics.GetValueOrDefault(HitResult.Great);
+                int repMiss = _scoreProcessor.Statistics.GetValueOrDefault(HitResult.Miss);
+                int repCb = SessionCounters?.ComboBreaks ?? 0;
+                double? repUr = _liveStatsTracker != null && _liveStatsTracker.SampleCount > 1
+                    ? _liveStatsTracker.GetAccumulatedUnstableRate(_audioEngine.RateMultiplier) : null;
+                double? repMaPa = repGreat > 0 ? repPerfect / (double)repGreat : null;
+
+                PracticeSection.RepetitionHistory.Add(new Core.Practice.AbLoopRepetitionStats(
+                    PracticeSection.CompletedRepetitions,
+                    _audioEngine.RateMultiplier,
+                    _scoreProcessor.AccuracyPercent,
+                    _scoreProcessor.Score,
+                    _scoreProcessor.MaxCombo,
+                    repMiss,
+                    repCb,
+                    repUr,
+                    repMaPa,
+                    DateTimeOffset.UtcNow));
+
+                if (PracticeSection.ProgressiveSession != null)
+                {
+                    var pDec = PracticeSection.ProgressiveSession.EvaluateCompletedAttempt(
+                        new Core.Practice.ProgressiveRateAttemptMetrics(
+                            _scoreProcessor.AccuracyPercent,
+                            repMiss,
+                            repCb,
+                            repUr,
+                            repMaPa,
+                            _scoreProcessor.HasFailed));
+                    _game.Notify(pDec.Summary);
+                }
+
                 Retry();
                 _previousKeyboardState = keyboardState;
                 return;
@@ -916,6 +1109,30 @@ namespace Nullscent.Gameplay
                 _spriteBatch.End();
             }
 
+            if (_countdownTracker.IsActive && _fontRenderer != null && _whitePixel != null && !_isPaused)
+            {
+                var cdUi = _game.Ui;
+                int sec = Math.Max(1, _countdownTracker.CurrentDisplaySecond);
+                int boxW = 220;
+                int boxH = 128;
+                int boxX = (_game.WindowWidth - boxW) / 2;
+                int boxY = (_game.WindowHeight - boxH) / 2 - 20;
+
+                _spriteBatch.Begin(SpriteSortMode.Deferred, BlendState.NonPremultiplied);
+                _fontRenderer.DrawBox(new Rectangle(boxX, boxY, boxW, boxH), cdUi.Theme.Colors.Panel * 0.92f);
+                _fontRenderer.DrawBoxBorder(new Rectangle(boxX, boxY, boxW, boxH), cdUi.Theme.Colors.Accent, 2);
+                _fontRenderer.SetFontSize(56);
+                _fontRenderer.DrawTextCentered(sec.ToString(), boxX + boxW / 2, boxY + 46, cdUi.Theme.Colors.AccentText);
+                cdUi.Use(UiType.Label);
+                _fontRenderer.DrawTextCentered("Cuenta regresiva", boxX + boxW / 2, boxY + 90, cdUi.Theme.Colors.Secondary);
+                int barW = boxW - 36;
+                int fillW = (int)Math.Round(barW * _countdownTracker.Progress01);
+                _spriteBatch.Draw(_whitePixel, new Rectangle(boxX + 18, boxY + boxH - 18, barW, 6), cdUi.Theme.Colors.Secondary * 0.35f);
+                if (fillW > 0)
+                    _spriteBatch.Draw(_whitePixel, new Rectangle(boxX + 18, boxY + boxH - 18, fillW, 6), cdUi.Theme.Colors.Accent);
+                _spriteBatch.End();
+            }
+
             if (_isPaused && _pauseOverlay != null)
             {
                 _pauseOverlay.Draw(gameTime);
@@ -1100,6 +1317,7 @@ namespace Nullscent.Gameplay
                     _inputManager, _hitSoundPlayer, _settings, retry.GetAwaiter().GetResult(), _activeMods)
                 {
                     PracticeSection = PracticeSection?.Clone(),
+                    ProgressiveRateSession = ProgressiveRateSession,
                     ExternalReplay = ExternalReplay,
                     SessionCounters = SessionCounters
                 };
@@ -1221,9 +1439,11 @@ namespace Nullscent.Gameplay
             double rate = _audioEngine.RateMultiplier;
             double remaining = Math.Max(0.0, _lastObjectEndTime - _currentTime);
             string mods = _activeMods.Count > 0 ? string.Join(",", _activeMods.Select(m => m.Acronym)) : "None";
-            var practiceMode = PracticeSection?.IsActive == true
-                ? Core.Discord.PracticePresenceMode.AbLoop
-                : Core.Discord.PracticePresenceMode.None;
+            var practiceMode = (ProgressiveRateSession != null || PracticeSection?.ProgressiveSession != null)
+                ? Core.Discord.PracticePresenceMode.ProgressiveRate
+                : PracticeSection?.IsActive == true
+                    ? (PracticeSection.LoopEnabled ? Core.Discord.PracticePresenceMode.AbLoop : Core.Discord.PracticePresenceMode.SegmentPractice)
+                    : Core.Discord.PracticePresenceMode.None;
 
             _game.UpdateScreenRichPresence(new Core.Discord.RichPresenceContext(
                 kind,
@@ -1403,6 +1623,8 @@ namespace Nullscent.Gameplay
             resultsScreen.HitErrorSamples = _hitErrorSamples;
             if (PracticeSection?.IsActive == true)
                 resultsScreen.NonScoringNotice = "Modo Práctica A–B · no guardado en récords";
+            else if (_isModifiedColumnPractice)
+                resultsScreen.NonScoringNotice = "Práctica por columnas (reglas modificadas) · no guardado en récords";
             else if (_replayPlayer != null)
             {
                 resultsScreen.NonScoringNotice = _replayPlayer.Replay.IsAutoplay

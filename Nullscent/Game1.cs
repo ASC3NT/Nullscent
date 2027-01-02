@@ -86,6 +86,9 @@ namespace Nullscent
         private HudEditorOverlay? _hudEditorOverlay;
         private Core.Analytics.AnalyticsQueryService? _analyticsQueryService;
         private PlayerAnalyticsOverlay? _analyticsOverlay;
+        private OffsetCalibrationOverlay? _offsetCalibrationOverlay;
+        private Core.Analytics.PracticeRecommendationEngine? _practiceRecommendationEngine;
+        private UnifiedScoreHistoryOverlay? _unifiedScoreHistoryOverlay;
         private Core.Discord.IRichPresenceService _richPresence = Core.Discord.NullRichPresenceService.Instance;
         private Core.Discord.RichPresenceContext _screenPresenceContext = new(Core.Discord.RichPresenceStateKind.MainMenu);
         private Core.Discord.RichPresenceStateKind? _activeOverlayPresenceKind;
@@ -121,6 +124,7 @@ namespace Nullscent
         private bool _deviceLostNotified;
 
         public PresentationBackend ActivePresentationBackend => _presentationResolution.EffectiveBackend;
+        internal Core.Practice.PracticeDataStore PracticeDataStore { get; } = new();
         public bool HasPresentationBackendCliOverride => _presentationResolution.HasCliOverride;
         public bool PresentationBackendRestartRequired =>
             !_presentationResolution.HasCliOverride && _settings.PresentationBackend != _presentationResolution.EffectiveBackend;
@@ -186,6 +190,9 @@ namespace Nullscent
         internal HudPresetManager HudPresetManager => _hudPresetManager!;
         internal bool IsHudEditorOpen => _hudEditorOverlay?.IsOpen == true;
         internal bool IsAnalyticsOverlayOpen => _analyticsOverlay?.IsOpen == true;
+        internal bool IsOffsetCalibrationOpen => _offsetCalibrationOverlay?.IsOpen == true;
+        internal bool IsUnifiedScoreHistoryOpen => _unifiedScoreHistoryOverlay?.IsOpen == true;
+        internal Core.Analytics.PracticeRecommendationEngine RecommendationEngine => _practiceRecommendationEngine!;
         internal Core.Discord.IRichPresenceService RichPresence => _richPresence;
         internal void InvalidateAnalyticsCache() => _analyticsQueryService?.Invalidate();
 
@@ -311,6 +318,7 @@ namespace Nullscent
                     // Linking an existing library after an update can reuse its index.
                     // Explicit refresh and package imports still request disk discovery.
                     RefreshLibrary(rescanDisk: false);
+                    RefreshExternalScoreSyncConfig();
                     Notify(candidate == null ? "Biblioteca de osu!stable desconectada." :
                         "Biblioteca de osu!stable conectada · solo lectura.");
                 }
@@ -767,6 +775,10 @@ namespace Nullscent
                 Core.PlayerData.PlayerHistoryService.Instance,
                 NullscentPaths.Current.PlayerHistoryFilePath);
             _analyticsOverlay = new PlayerAnalyticsOverlay(this, _analyticsQueryService);
+            _offsetCalibrationOverlay = new OffsetCalibrationOverlay(this);
+            _practiceRecommendationEngine = new Core.Analytics.PracticeRecommendationEngine();
+            _unifiedScoreHistoryOverlay = new UnifiedScoreHistoryOverlay(this, _practiceRecommendationEngine);
+            RefreshExternalScoreSyncConfig();
             _richPresence = new Core.Discord.DiscordRichPresenceService();
             ConfigureDiscordRichPresence();
 
@@ -951,6 +963,25 @@ namespace Nullscent
                     base.Update(gameTime);
                     return;
                 }
+
+                if (_offsetCalibrationOverlay?.IsOpen == true)
+                {
+                    _offsetCalibrationOverlay.Update(gameTime);
+                    _audioEngine?.Update();
+                    base.Update(gameTime);
+                    return;
+                }
+
+                if (_unifiedScoreHistoryOverlay?.IsOpen == true)
+                {
+                    _unifiedScoreHistoryOverlay.Update(gameTime);
+                    _audioEngine?.Update();
+                    base.Update(gameTime);
+                    return;
+                }
+
+                // Pausar sincronización externa de disco durante gameplay activo
+                Core.Scores.UnifiedScoreLibraryService.Instance.SetGameplayActive(_stateManager?.CurrentScreen is ManiaGameplayScreen);
 
                 bool modalBeforeUpdate = SettingsOwnInput;
                 _settingsOverlay?.Update(gameTime);
@@ -1151,6 +1182,14 @@ namespace Nullscent
                 if (_analyticsOverlay?.IsOpen == true && _spriteBatch != null)
                     _analyticsOverlay.Draw(_spriteBatch);
 
+                // Dibujar asistente de calibración de offset si está abierto (0 coste cuando está cerrado)
+                if (_offsetCalibrationOverlay?.IsOpen == true && _spriteBatch != null)
+                    _offsetCalibrationOverlay.Draw(_spriteBatch);
+
+                // Dibujar historial unificado ampliado si está abierto (0 coste cuando está cerrado)
+                if (_unifiedScoreHistoryOverlay?.IsOpen == true && _spriteBatch != null)
+                    _unifiedScoreHistoryOverlay.Draw(_spriteBatch);
+
                 // Dibujar transición de fundido
                 if (_transitionAlpha > 0 && _fadeTexture != null && _spriteBatch != null)
                 {
@@ -1344,6 +1383,55 @@ namespace Nullscent
             if (_hudEditorOverlay?.IsOpen == true)
                 _hudEditorOverlay.CloseWithoutSaving();
             _analyticsOverlay?.Open(beatmapKey, liveSamples, keyCount, rate, contextLabel, initialTab);
+        }
+
+        internal void OpenOffsetCalibration()
+        {
+            if (_stateManager?.CurrentScreen is ManiaGameplayScreen)
+            {
+                Notify("Cierra o pausa la partida para abrir el asistente de calibración de offset.");
+                return;
+            }
+            if (_settingsOverlay?.IsOpen == true)
+                _settingsOverlay.Toggle();
+            if (_hudEditorOverlay?.IsOpen == true)
+                _hudEditorOverlay.CloseWithoutSaving();
+            if (_analyticsOverlay?.IsOpen == true)
+                _analyticsOverlay.Close();
+            _offsetCalibrationOverlay?.Open();
+        }
+
+        internal void RefreshExternalScoreSyncConfig()
+        {
+            string? stableDir = _stableLibrary?.Root ?? _settings.StableLibraryPath;
+            string? lazerDir = string.IsNullOrWhiteSpace(_settings.OsuLazerExportsPath) ? null : _settings.OsuLazerExportsPath;
+            Core.Scores.UnifiedScoreLibraryService.Instance.Configure(_settings.EnableExternalScoreSync, stableDir, lazerDir);
+        }
+
+        internal void OpenUnifiedScoreHistory(
+            BeatmapDifficulty? difficulty,
+            double currentRate,
+            System.Collections.Generic.IReadOnlyList<BeatmapDifficulty>? libraryCandidates,
+            Core.Scores.UnifiedScoreEntry? preselectScore = null,
+            UnifiedScoreHistoryOverlay.OverlayTab initialTab = UnifiedScoreHistoryOverlay.OverlayTab.History,
+            Action<Core.Scores.UnifiedScoreEntry>? onPlayReplay = null,
+            Action<double>? onApplyRate = null,
+            Action<string>? onSelectBeatmapPath = null)
+        {
+            if (_stateManager?.CurrentScreen is ManiaGameplayScreen)
+            {
+                Notify("Sal de la partida para abrir el historial unificado.");
+                return;
+            }
+            if (_settingsOverlay?.IsOpen == true)
+                _settingsOverlay.Toggle();
+            if (_hudEditorOverlay?.IsOpen == true)
+                _hudEditorOverlay.CloseWithoutSaving();
+            if (_analyticsOverlay?.IsOpen == true)
+                _analyticsOverlay.Close();
+            if (_offsetCalibrationOverlay?.IsOpen == true)
+                _offsetCalibrationOverlay.Close();
+            _unifiedScoreHistoryOverlay?.Open(difficulty, currentRate, libraryCandidates, preselectScore, initialTab, onPlayReplay, onApplyRate, onSelectBeatmapPath);
         }
 
         internal void ApplyHudPreset(string presetName)

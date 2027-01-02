@@ -44,6 +44,8 @@ namespace Nullscent.UI
         public double BPM { get; set; }
         public int Length { get; set; }
         public int ObjectCount { get; set; }
+        public int? TapNoteCount { get; set; }
+        public int? LongNoteCount { get; set; }
         public int BeatmapID { get; set; }
         public string AudioFilename { get; set; } = string.Empty;
         public string? BackgroundFilename { get; set; }
@@ -88,6 +90,19 @@ namespace Nullscent.UI
             entry.BPM = map.MostCommonBPM;
             entry.Length = map.TotalLength;
             entry.ObjectCount = map.QuickObjectCount ?? map.HitObjects.Count;
+            if (map.QuickTapCount.HasValue && map.QuickLongNoteCount.HasValue)
+            {
+                entry.TapNoteCount = map.QuickTapCount.Value;
+                entry.LongNoteCount = map.QuickLongNoteCount.Value;
+            }
+            else if (map.HitObjects.Count > 0)
+            {
+                int lnCount = 0;
+                for (int i = 0; i < map.HitObjects.Count; i++)
+                    if (map.HitObjects[i].IsLongNote) lnCount++;
+                entry.LongNoteCount = lnCount;
+                entry.TapNoteCount = map.HitObjects.Count - lnCount;
+            }
             entry.BeatmapID = map.Metadata.BeatmapID;
             entry.AudioFilename = map.Metadata.AudioFilename;
             entry.BackgroundFilename = map.Metadata.BackgroundFilename;

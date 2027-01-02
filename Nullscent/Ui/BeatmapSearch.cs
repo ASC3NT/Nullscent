@@ -12,7 +12,7 @@ namespace Nullscent.UI;
 internal sealed class BeatmapSearch
 {
     private static readonly Regex tokenPattern = new(@"(?:[^\s""]+|""[^""]*"")+", RegexOptions.Compiled);
-    private static readonly Regex filterPattern = new(@"^(keys|key|od|hp|bpm|stars|sr|length|objects|acc|accuracy|attempts|plays)(<=|>=|!=|=|<|>)(.+)$",
+    private static readonly Regex filterPattern = new(@"^(keys|key|od|hp|bpm|stars|sr|length|objects|taps|tap|lns|longnotes|ln|lnratio|acc|accuracy|attempts|plays)(<=|>=|!=|=|<|>)(.+)$",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
     private readonly List<(string Field, string Operator, double Value)> _filters = new();
     private readonly List<(string Field, string Value)> _words = new();
@@ -27,7 +27,8 @@ internal sealed class BeatmapSearch
         {
             string token = match.Value.Replace("\"", "");
             var filter = filterPattern.Match(token);
-            if (filter.Success && double.TryParse(filter.Groups[3].Value.Replace(',', '.'), NumberStyles.Float,
+            string rawNum = filter.Success ? filter.Groups[3].Value.Trim().TrimEnd('%').Replace(',', '.') : string.Empty;
+            if (filter.Success && double.TryParse(rawNum, NumberStyles.Float,
                 CultureInfo.InvariantCulture, out double number) && double.IsFinite(number))
                 _filters.Add((filter.Groups[1].Value.ToLowerInvariant(), filter.Groups[2].Value, number));
             else if (token.StartsWith("tag:", StringComparison.OrdinalIgnoreCase) || token.StartsWith("tag=", StringComparison.OrdinalIgnoreCase))
@@ -117,6 +118,9 @@ internal sealed class BeatmapSearch
                     "bpm" => difficulty.BPM,
                     "length" => difficulty.Length / 1000.0,
                     "objects" => difficulty.ObjectCount,
+                    "taps" or "tap" => difficulty.TapNoteCount.HasValue ? difficulty.TapNoteCount.Value : null,
+                    "lns" or "longnotes" => difficulty.LongNoteCount.HasValue ? difficulty.LongNoteCount.Value : null,
+                    "ln" or "lnratio" => difficulty.LongNoteRatio,
                     _ => difficulty.StarRatings?.AtRate(_rate)
                 };
             }

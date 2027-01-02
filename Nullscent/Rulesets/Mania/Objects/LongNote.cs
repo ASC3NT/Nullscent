@@ -37,6 +37,7 @@ namespace Nullscent.Rulesets.Mania.Objects
         internal int HoldBreakCount { get; private set; }
 
         private bool _wasBroken;
+        private bool _wasBrokenDuringBody;
         private double _holdSegmentStart;
         private int _awardedSegmentTicks;
         private readonly double _overallDifficulty;
@@ -81,6 +82,7 @@ namespace Nullscent.Rulesets.Mania.Objects
             double TailReleaseTime,
             int HoldBreakCount,
             bool WasBroken,
+            bool WasBrokenDuringBody,
             double HoldSegmentStart,
             int AwardedSegmentTicks);
 
@@ -88,7 +90,7 @@ namespace Nullscent.Rulesets.Mania.Objects
             IsJudged, HitResult, State,
             HeadJudged, HeadResult, HeadHitTime,
             TailJudged, TailResult, TailReleaseTime,
-            HoldBreakCount, _wasBroken, _holdSegmentStart, _awardedSegmentTicks);
+            HoldBreakCount, _wasBroken, _wasBrokenDuringBody, _holdSegmentStart, _awardedSegmentTicks);
 
         public void RestoreState(in StateSnapshot s)
         {
@@ -103,6 +105,7 @@ namespace Nullscent.Rulesets.Mania.Objects
             TailReleaseTime = s.TailReleaseTime;
             HoldBreakCount = s.HoldBreakCount;
             _wasBroken = s.WasBroken;
+            _wasBrokenDuringBody = s.WasBrokenDuringBody;
             _holdSegmentStart = s.HoldSegmentStart;
             _awardedSegmentTicks = s.AwardedSegmentTicks;
         }
@@ -119,6 +122,7 @@ namespace Nullscent.Rulesets.Mania.Objects
             TailReleaseTime = 0;
             HoldBreakCount = 0;
             _wasBroken = false;
+            _wasBrokenDuringBody = false;
             _holdSegmentStart = 0;
             _awardedSegmentTicks = 0;
         }
@@ -148,13 +152,17 @@ namespace Nullscent.Rulesets.Mania.Objects
             if (result == HitResult.Miss)
             {
                 // Head missed → transition to Broken, but don't fail tail immediately
-                BreakHold();
+                BreakHold(duringBody: true);
             }
             else
             {
-                // Head hit → enter holding state
+                // Head hit → enter holding state.
+                // In osu!stable ScoreV1, the 100 ms body combo-tick timer starts at the actual
+                // head press timestamp (not clamped to StartTime) and stops at EndTime.
                 State = LongNoteState.Holding;
-                _holdSegmentStart = Math.Max(StartTime, currentTime);
+                _holdSegmentStart = hitWindows.Ruleset == ManiaGameplayRuleset.Stable
+                    ? currentTime
+                    : Math.Max(StartTime, currentTime);
             }
 
             return result != HitResult.Miss;
@@ -166,19 +174,23 @@ namespace Nullscent.Rulesets.Mania.Objects
         public void UpdateHold(bool isKeyHeld)
         {
             if (State == LongNoteState.Holding && !isKeyHeld)
-                BreakHold();
+                BreakHold(duringBody: true);
         }
 
-        private void BreakHold()
+        private void BreakHold(bool duringBody)
         {
             State = LongNoteState.Broken;
             _wasBroken = true;
+            if (duringBody)
+                _wasBrokenDuringBody = true;
             HoldBreakCount++;
         }
 
         internal bool TryResumeStableHold(double currentTime)
         {
-            if (State != LongNoteState.Broken || currentTime < StartTime)
+            // Never resume a broken LN at or after EndTime: otherwise a broken LN waiting
+            // for late tail expiry steals the head press of the next consecutive LN.
+            if (State != LongNoteState.Broken || currentTime < StartTime || currentTime >= EndTime)
                 return false;
 
             State = LongNoteState.Holding;
@@ -192,16 +204,28 @@ namespace Nullscent.Rulesets.Mania.Objects
             if (!IsHolding)
                 return 0;
 
-            // Stable grants combo every 100 ms of holding. Ticks are body-only:
-            // the tail may be scored separately and cannot add a duplicate body tick.
-            double interval = 100 * playbackRate;
+            // osu!stable grants +1 combo every 100 ms in chart time (independent of DT/HT rate)
+            // up to EndTime (inclusive). The head press already granted +1 and the tail judgement
+            // does not add a duplicate combo increment in ScoreV1.
+            _ = playbackRate;
+            const double interval = 100.0;
             double elapsed = Math.Min(currentTime, EndTime) - _holdSegmentStart;
             int due = (int)Math.Floor(Math.Max(0, elapsed) / interval);
-            if (due > 0 && _holdSegmentStart + due * interval >= EndTime)
-                due--;
             int earned = Math.Max(0, due - _awardedSegmentTicks);
             _awardedSegmentTicks += earned;
             return earned;
+        }
+
+        /// <summary>
+        /// Shared rule for both live gameplay (ManiaPlayfield) and headless reconstruction
+        /// (DeterministicManiaSimulator): in ScoreV1 an LN awards +1 combo on head + body ticks,
+        /// so the tail judgement does not add an extra +1 unless the head was missed.
+        /// </summary>
+        internal bool ShouldIncrementComboOnTail(bool usesScoreV1)
+        {
+            if (!usesScoreV1)
+                return true;
+            return !HeadJudged || HeadResult == HitResult.Miss;
         }
 
         /// <summary>
@@ -224,11 +248,29 @@ namespace Nullscent.Rulesets.Mania.Objects
                     return; // A release can only resolve a hold this press was holding.
 
                 TailReleaseTime = currentTime;
-                result = hitWindows.JudgeStableHoldCombined(HeadHitTime - StartTime, rawOffset, _wasBroken);
+                if (_wasBrokenDuringBody)
+                {
+                    result = hitWindows.JudgeStableHoldCombined(HeadHitTime - StartTime, rawOffset, true);
+                }
+                else if (_wasBroken)
+                {
+                    // ScoreV1 (osu-stable-issues #1219): double-press prior to StartTime followed by
+                    // holding through the body causes a hold break and caps the combined result at Good (200).
+                    HitResult rawCombined = hitWindows.JudgeStableHoldCombined(_holdSegmentStart - StartTime, rawOffset, false);
+                    result = rawCombined == HitResult.None || rawCombined == HitResult.Miss
+                        ? rawCombined
+                        : (HitResult)Math.Min((int)rawCombined, (int)HitResult.Good);
+                }
+                else
+                {
+                    result = hitWindows.JudgeStableHoldCombined(HeadHitTime - StartTime, rawOffset, false);
+                }
+
                 if (result == HitResult.None)
                 {
-                    // Released before the tail's early MEH window -> hold break during body.
-                    BreakHold();
+                    // Released before the tail's early MEH window -> hold break.
+                    // Distinguish pre-StartTime release (early double-press) from mid-body release.
+                    BreakHold(duringBody: currentTime >= StartTime);
                     return;
                 }
 
@@ -271,12 +313,16 @@ namespace Nullscent.Rulesets.Mania.Objects
                 HeadJudged = true;
                 HeadResult = HitResult.Miss;
                 // Transition to Broken state so the tail is still playable (osu! behavior)
-                BreakHold();
+                BreakHold(duringBody: true);
             }
         }
 
         /// <summary>
-        /// Auto-miss check for tail (if holding past tail window).
+        /// Auto-expiry check for tail when the late release window passes.
+        /// In osu!stable ScoreV1, overholding while still pressing the key does NOT emit Miss:
+        /// an unbroken hold caps to Good (200, or HeadResult if worse), a mid-body broken hold
+        /// caps to Meh (50), and only a non-held (Broken) LN misses.
+        /// In osu!lazer / ScoreV2, exceeding the 1.5x tail window always emits Miss.
         /// </summary>
         public void CheckTailAutoMiss(double currentTime, ManiaHitWindows hitWindows)
         {
@@ -291,11 +337,24 @@ namespace Nullscent.Rulesets.Mania.Objects
 
             if (pastLateWindow)
             {
-                // Holding past the late tail window without releasing (or never re-holding into tail)
-                // is a Miss in both osu!stable and osu!lazer (never a free Perfect).
                 TailJudged = true;
-                TailResult = HitResult.Miss;
                 TailReleaseTime = currentTime;
+                if (hitWindows.Ruleset == ManiaGameplayRuleset.Stable && State == LongNoteState.Holding)
+                {
+                    // Evaluate ScoreV1 overhold through the official combined judgement at the Meh boundary
+                    // (experimentally verified via EXP-M2 Overhold and 656-replay corpus): small head error ->
+                    // Good (200), larger head error -> Ok (100), mid-body broken hold -> Meh (50). Never Miss while held.
+                    HitResult combined = hitWindows.JudgeStableHoldCombined(
+                        HeadHitTime - StartTime,
+                        tailOffset: 0,
+                        wasBroken: _wasBrokenDuringBody,
+                        isOverhold: true);
+                    TailResult = combined is HitResult.None or HitResult.Miss ? HitResult.Meh : combined;
+                }
+                else
+                {
+                    TailResult = HitResult.Miss;
+                }
                 State = LongNoteState.Finished;
             }
         }

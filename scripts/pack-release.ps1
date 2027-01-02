@@ -85,7 +85,7 @@ function Test-ProhibitedRelativePath([string]$relPath, [bool]$allowPortableMarke
 
     $prohibitedNames = @(
         "settings.json", "scores.json", "play_history.jsonl", "hud-layout.json",
-        "practice-collections.json", "theme.json", "beatmap-cache.json",
+        "practice-collections.json", "practice-data.json", "unified-scores-cache.json", "theme.json", "beatmap-cache.json",
         "library-cache-v2.bin", "timing_snapshots.bin",
         "osu!.db", "collection.db", "scores.db", "client.realm", "client.realm.lock",
         "nullscent_log.txt", "nullscent-errors.log", "nullscent-tests.log",

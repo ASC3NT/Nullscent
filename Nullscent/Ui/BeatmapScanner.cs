@@ -87,7 +87,7 @@ namespace Nullscent.UI
                     (published && clock.Elapsed - lastPublish < TimeSpan.FromSeconds(2))))
                     return;
 
-                worker.Run(() => latest = BuildSetsFromEntries(entries, availableAudio, external, stableCollections), cancellation);
+                worker.Run(() => latest = BuildSetsFromEntries(entries, availableAudio, local, external, stableCollections), cancellation);
                 if (!force && latest!.Count == 0)
                     return;
                 if (!published)
@@ -201,7 +201,7 @@ namespace Nullscent.UI
 
                             if (dbPreview.Count > 0)
                             {
-                                latest = BuildSetsFromEntries(dbPreview, availableAudio, external, stableCollections);
+                                latest = BuildSetsFromEntries(dbPreview, availableAudio, local, external, stableCollections);
                                 if (latest.Count > 0)
                                 {
                                     timeToUsableMs = clock.Elapsed.TotalMilliseconds;
@@ -425,8 +425,8 @@ namespace Nullscent.UI
             entry.Mode == 3 && (entry.Tags == null || entry.KeyCount is >= 1 and <= 18 &&
             !entry.RatingChecked && !entry.ToStarRatings().HasValue);
 
-        private static List<BeatmapSet> BuildSetsFromEntries(List<CachedBeatmapEntry> entries,
-            Dictionary<string, bool> availableAudio, string? external,
+        internal static List<BeatmapSet> BuildSetsFromEntries(List<CachedBeatmapEntry> entries,
+            Dictionary<string, bool> availableAudio, string? local, string? external,
             IReadOnlyDictionary<string, List<string>>? stableCollections = null)
         {
             var contents = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
@@ -490,13 +490,11 @@ namespace Nullscent.UI
             for (int i = 0; i < maniaEntries.Count; i++)
                 indexed.Add((maniaEntries[i], locationsByIndex[i]));
 
+            string normLocal = BeatmapSetGroupingPolicy.NormalizeDirectory(local);
+            string normExternal = BeatmapSetGroupingPolicy.NormalizeDirectory(external);
+
             var groupedBeatmaps = indexed
-                .GroupBy(item => (
-                    item.Entry.BeatmapSetID,
-                    Folder: item.Entry.BeatmapSetID > 0 ? "" : item.Entry.Directory.ToUpperInvariant(),
-                    Artist: item.Entry.Artist.Trim().ToUpperInvariant(),
-                    Title: item.Entry.Title.Trim().ToUpperInvariant(),
-                    MissingTitle: string.IsNullOrWhiteSpace(item.Entry.Title) ? item.Entry.FilePath : ""))
+                .GroupBy(item => BeatmapSetGroupingPolicy.ComputeGroupKey(item.Entry, normLocal, normExternal), StringComparer.OrdinalIgnoreCase)
                 .ToList();
 
             Console.WriteLine($"[BeatmapScanner] Found {groupedBeatmaps.Count} beatmap sets");
@@ -504,17 +502,18 @@ namespace Nullscent.UI
             var beatmapSets = new List<BeatmapSet>(groupedBeatmaps.Count);
             foreach (var group in groupedBeatmaps)
             {
-                var first = group.First().Entry;
+                var canonical = BeatmapSetGroupingPolicy.SelectCanonicalEntry(group.Select(g => g.Entry));
+                int resolvedSetId = BeatmapSetGroupingPolicy.ResolveSetId(group.Select(g => g.Entry));
                 var set = new BeatmapSet
                 {
-                    BeatmapSetID = first.BeatmapSetID,
-                    GroupKey = $"{group.Key.Folder}\0{group.Key.BeatmapSetID}\0{group.Key.Artist}\0{group.Key.Title}\0{group.Key.MissingTitle}",
-                    Directory = first.Directory,
-                    Title = first.Title,
-                    TitleUnicode = first.TitleUnicode,
-                    Artist = first.Artist,
-                    ArtistUnicode = first.ArtistUnicode,
-                    Creator = first.Creator
+                    BeatmapSetID = resolvedSetId > 0 ? resolvedSetId : canonical.BeatmapSetID,
+                    GroupKey = group.Key,
+                    Directory = canonical.Directory,
+                    Title = canonical.Title,
+                    TitleUnicode = canonical.TitleUnicode,
+                    Artist = canonical.Artist,
+                    ArtistUnicode = canonical.ArtistUnicode,
+                    Creator = canonical.Creator
                 };
 
                 foreach (var (entry, locs) in group)
@@ -535,6 +534,8 @@ namespace Nullscent.UI
                         BPM = entry.BPM,
                         Length = entry.Length,
                         ObjectCount = entry.ObjectCount,
+                        TapNoteCount = entry.TapNoteCount,
+                        LongNoteCount = entry.LongNoteCount,
                         BeatmapID = entry.BeatmapID,
                         AudioFilename = entry.AudioFilename,
                         BackgroundFilename = entry.BackgroundFilename,

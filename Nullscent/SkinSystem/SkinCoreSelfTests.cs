@@ -236,8 +236,8 @@ namespace Nullscent.Skin
                 int receptor = down ? 600 : 120;
                 probe.Update(1000, 42, 0.8f, down, 720, receptor);
                 int direction = down ? -1 : 1;
-                // Travel = 600 px / 155 ms of integrated scroll distance.
-                int Expected(double distance) => receptor + direction * (int)(distance / 155 * 600);
+                double expectedScrollTime = Nullscent.Rulesets.Mania.UI.Drawables.DrawableManiaHitObject.CalculateEffectiveScrollTime(42, 1.0, 600, 720);
+                int Expected(double distance) => receptor + direction * (int)(distance / expectedScrollTime * 600);
                 Assert(probe.Project(1150, 1049, down) == Expected(251)
                     && probe.Project(1150, 1050, down) == Expected(250)
                     && probe.Project(1150, 1051, down) == Expected(246)
@@ -245,7 +245,7 @@ namespace Nullscent.Skin
                     "The projected tail must preserve position at the SV boundary and change only its slope.");
                 int head = probe.Project(1000, 1075, down);
                 int tail = probe.Project(1150, 1075, down);
-                Assert(Math.Abs(Math.Abs(head - tail) - (int)(300d / 155 * 600)) <= 1
+                Assert(Math.Abs(Math.Abs(head - tail) - (int)(300d / expectedScrollTime * 600)) <= 1
                     && (down ? head > receptor && tail < receptor : head < receptor && tail > receptor),
                     "The chart-space hold length must come from both integrated endpoints, even while straddling the receptor.");
             }

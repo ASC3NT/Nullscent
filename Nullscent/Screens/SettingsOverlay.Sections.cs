@@ -93,6 +93,34 @@ namespace Nullscent.Screens
                 },
                 () => "Abrir…"));
 
+            _settingItems.Add(OverlaySettingItem.CreateToggle(
+                "Sincronizar puntuaciones externas (osu!)",
+                () => _settings.EnableExternalScoreSync,
+                () =>
+                {
+                    _settings.EnableExternalScoreSync = !_settings.EnableExternalScoreSync;
+                    _settings.Save();
+                    _game.RefreshExternalScoreSyncConfig();
+                }
+            ));
+
+            _settingItems.Add(OverlaySettingItem.CreateToggle(
+                "Recomendaciones de práctica",
+                () => _settings.EnablePracticeRecommendations,
+                () =>
+                {
+                    _settings.EnablePracticeRecommendations = !_settings.EnablePracticeRecommendations;
+                    _settings.Save();
+                }
+            ));
+
+            _settingItems.Add(OverlaySettingItem.CreateToggle(
+                "Asistente de conexión con osu!",
+                () => _game.IsUnifiedScoreHistoryOpen,
+                () => _game.OpenUnifiedScoreHistory(null, 1.0, null, initialTab: UnifiedScoreHistoryOverlay.OverlayTab.ConnectOsu),
+                () => "Abrir…"
+            ));
+
             // --- CATEGORÍA: GAMEPLAY ---
         }
 
@@ -359,6 +387,11 @@ namespace Nullscent.Screens
                     _settings.DisableWindowsKeyInGameplay = value;
                     _settings.Save();
                 });
+        }
+
+        private void AddIntegrationsSettings()
+        {
+            AddSection("INTEGRACIONES", "RPC");
 
             AddSelector(
                 "Discord Rich Presence",
@@ -380,9 +413,9 @@ namespace Nullscent.Screens
             ));
         }
 
-        private void AddGameplaySettings()
+        private void AddHudSettings()
         {
-            _settingItems.Add(OverlaySettingItem.CreateHeader("JUGABILIDAD"));
+            AddSection("HUD");
 
             _settingItems.Add(OverlaySettingItem.CreateSelector(
                 "Barra de precisión",
@@ -579,6 +612,160 @@ namespace Nullscent.Screens
                     }
                 }));
 
+        }
+
+        private void AddPracticeSettings()
+        {
+            AddSection("PRÁCTICA", "PRAC");
+
+            // Metrónomo
+            AddToggle(
+                "Metrónomo (Shift+M)",
+                () => _settings.Metronome.Enabled,
+                val => { _settings.Metronome.Enabled = val; _settings.Save(); });
+
+            AddSelector(
+                "Sonido metrónomo",
+                new[] { "Click", "Woodblock", "Beep" },
+                () => (int)_settings.Metronome.SoundStyle,
+                index => { if (index is >= 0 and <= 2) { _settings.Metronome.SoundStyle = (Core.Practice.MetronomeSoundStyle)index; _settings.Save(); } });
+
+            AddSelector(
+                "Subdivisión",
+                new[] { "1/1 (Negras)", "1/2 (Corcheas)", "1/4 (Semicorcheas)" },
+                () => _settings.Metronome.Subdivision switch { 2 => 1, 4 => 2, _ => 0 },
+                index => { _settings.Metronome.Subdivision = index switch { 1 => 2, 2 => 4, _ => 1 }; _settings.Save(); });
+
+            AddSlider(
+                "Volumen metrónomo",
+                0f, 1f,
+                () => _settings.Metronome.Volume,
+                val => _settings.Metronome.Volume = Math.Clamp(val, 0f, 1f),
+                val => $"{(int)MathF.Round(val * 100f)}%");
+
+            // Cuenta regresiva
+            AddSelector(
+                "Cuenta regresiva",
+                new[] { "Desactivada", "1 s", "2 s", "3 s", "4 s", "5 s" },
+                () => Math.Clamp(_settings.Countdown.DurationSeconds, 0, 5),
+                index => { _settings.Countdown.DurationSeconds = Math.Clamp(index, 0, 5); _settings.Save(); });
+
+            AddToggle(
+                "Sonido cuenta reg.",
+                () => _settings.Countdown.PlaySound,
+                val => { _settings.Countdown.PlaySound = val; _settings.Save(); });
+
+            // Smart Auto Retry (con umbrales configurables en UI)
+            AddToggle(
+                "Auto Retry (Alt+R)",
+                () => _settings.SmartAutoRetry.Enabled,
+                val => { _settings.SmartAutoRetry.Enabled = val; _settings.Save(); });
+
+            double?[] retryAccValues = { null, 90.0, 93.0, 95.0, 96.0, 97.0, 98.0, 99.0 };
+            AddSelector(
+                "Retry: Precisión mín.",
+                new[] { "Desactivado", "90%", "93%", "95%", "96%", "97%", "98%", "99%" },
+                () =>
+                {
+                    if (!_settings.SmartAutoRetry.MinAccuracy.HasValue) return 0;
+                    for (int i = 1; i < retryAccValues.Length; i++)
+                        if (Math.Abs(retryAccValues[i]!.Value - _settings.SmartAutoRetry.MinAccuracy.Value) < 0.5) return i;
+                    return 0;
+                },
+                index => { if (index >= 0 && index < retryAccValues.Length) { _settings.SmartAutoRetry.MinAccuracy = retryAccValues[index]; _settings.Save(); } });
+
+            int?[] retryMissValues = { null, 0, 1, 2, 3, 5, 10 };
+            AddSelector(
+                "Retry: Misses máx.",
+                new[] { "Desactivado", "0 (FC)", "1", "2", "3", "5", "10" },
+                () =>
+                {
+                    if (!_settings.SmartAutoRetry.MaxMisses.HasValue) return 0;
+                    for (int i = 1; i < retryMissValues.Length; i++)
+                        if (retryMissValues[i]!.Value == _settings.SmartAutoRetry.MaxMisses.Value) return i;
+                    return 0;
+                },
+                index => { if (index >= 0 && index < retryMissValues.Length) { _settings.SmartAutoRetry.MaxMisses = retryMissValues[index]; _settings.Save(); } });
+
+            AddToggle(
+                "Retry: Al fallar",
+                () => _settings.SmartAutoRetry.RetryOnFail,
+                val => { _settings.SmartAutoRetry.RetryOnFail = val; _settings.Save(); });
+
+            // Velocidad progresiva (Progressive Rate Training)
+            AddToggle(
+                "Velocidad progresiva",
+                () => _settings.ProgressiveRate.Enabled,
+                val => { _settings.ProgressiveRate.Enabled = val; _settings.Save(); });
+
+            double[] progInitRates = { 0.70, 0.75, 0.80, 0.85, 0.90, 0.95, 1.00, 1.10 };
+            AddSelector(
+                "Progresiva: Inicio",
+                new[] { "0.70x", "0.75x", "0.80x", "0.85x", "0.90x", "0.95x", "1.00x", "1.10x" },
+                () =>
+                {
+                    for (int i = 0; i < progInitRates.Length; i++)
+                        if (Math.Abs(progInitRates[i] - _settings.ProgressiveRate.InitialRate) < 0.025) return i;
+                    return 2;
+                },
+                index => { if (index >= 0 && index < progInitRates.Length) { _settings.ProgressiveRate.InitialRate = progInitRates[index]; _settings.ProgressiveRate.Validate(); _settings.Save(); } });
+
+            double[] progTargetRates = { 0.85, 0.90, 0.95, 1.00, 1.10, 1.20, 1.30, 1.50 };
+            AddSelector(
+                "Progresiva: Objetivo",
+                new[] { "0.85x", "0.90x", "0.95x", "1.00x", "1.10x", "1.20x", "1.30x", "1.50x" },
+                () =>
+                {
+                    for (int i = 0; i < progTargetRates.Length; i++)
+                        if (Math.Abs(progTargetRates[i] - _settings.ProgressiveRate.TargetRate) < 0.025) return i;
+                    return 3;
+                },
+                index => { if (index >= 0 && index < progTargetRates.Length) { _settings.ProgressiveRate.TargetRate = progTargetRates[index]; _settings.ProgressiveRate.Validate(); _settings.Save(); } });
+
+            AddSelector(
+                "Progresiva: Paso",
+                new[] { "+0.05x", "+0.10x" },
+                () => _settings.ProgressiveRate.StepUp >= 0.08 ? 1 : 0,
+                index => { _settings.ProgressiveRate.StepUp = index == 1 ? 0.10 : 0.05; _settings.Save(); });
+
+            double[] progAccs = { 92.0, 94.0, 95.0, 96.0, 97.0, 98.0, 99.0 };
+            AddSelector(
+                "Progresiva: Precisión",
+                new[] { "92%", "94%", "95%", "96%", "97%", "98%", "99%" },
+                () =>
+                {
+                    for (int i = 0; i < progAccs.Length; i++)
+                        if (Math.Abs(progAccs[i] - _settings.ProgressiveRate.MinAccuracy) < 0.5) return i;
+                    return 3;
+                },
+                index => { if (index >= 0 && index < progAccs.Length) { _settings.ProgressiveRate.MinAccuracy = progAccs[index]; _settings.Save(); } });
+
+            // Práctica por columnas
+            AddSelector(
+                "Columnas activas",
+                new[] { "Todas", "Mano izquierda", "Mano derecha" },
+                () => _settings.ColumnPractice.Preset switch
+                {
+                    Core.Practice.ColumnPracticePreset.LeftHand => 1,
+                    Core.Practice.ColumnPracticePreset.RightHand => 2,
+                    _ => 0
+                },
+                index =>
+                {
+                    _settings.ColumnPractice.Preset = index switch
+                    {
+                        1 => Core.Practice.ColumnPracticePreset.LeftHand,
+                        2 => Core.Practice.ColumnPracticePreset.RightHand,
+                        _ => Core.Practice.ColumnPracticePreset.All
+                    };
+                    _settings.Save();
+                });
+
+            AddToggle(
+                "Excluir columnas",
+                () => _settings.ColumnPractice.ExcludeFromEvaluation,
+                val => { _settings.ColumnPractice.ExcludeFromEvaluation = val; _settings.Save(); });
+
             OverlaySettingItem? profileSelector = null;
             string[] BuildProfileOptions()
             {
@@ -699,6 +886,11 @@ namespace Nullscent.Screens
                         _game.Notify(ex.Message, NoticeKind.Warning, ex);
                     }
                 }));
+        }
+
+        private void AddGameplaySettings()
+        {
+            AddSection("JUGABILIDAD", "JUEGO");
 
             _settingItems.Add(OverlaySettingItem.CreateSlider(
                 "Velocidad de desplazamiento",
@@ -709,7 +901,11 @@ namespace Nullscent.Screens
 
                     Core.SettingsService.Instance.ScrollSpeed = (double)intVal;
                 },
-                () => _settings.ScrollSpeed.ToString()
+                () =>
+                {
+                    double ms = Rulesets.Mania.UI.Drawables.DrawableManiaHitObject.CalculateScrollTime(_settings.ScrollSpeed, 1.0);
+                    return $"{_settings.ScrollSpeed} ({ms:F0} ms)";
+                }
             ));
 
             _settingItems.Add(OverlaySettingItem.CreateToggle(
@@ -836,6 +1032,12 @@ namespace Nullscent.Screens
                     Core.SettingsService.Instance.GlobalOffsetMs = (int)Math.Round(val);
                 },
                 () => $"{_settings.GlobalAudioOffset:F0}ms"
+            ));
+            _settingItems.Add(OverlaySettingItem.CreateToggle(
+                "Asistente de calibración de offset",
+                () => _game.IsOffsetCalibrationOpen,
+                () => _game.OpenOffsetCalibration(),
+                () => "Calibrar…"
             ));
             _settingItems.Add(OverlaySettingItem.CreateToggle(
                 "Priorizar hitsounds de la skin",

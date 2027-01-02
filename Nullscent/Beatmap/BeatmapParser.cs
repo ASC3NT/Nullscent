@@ -475,6 +475,8 @@ namespace Nullscent.Beatmap
             int formatVersion = 14;
 
             int hitObjectCount = 0;
+            int tapNoteCount = 0;
+            int longNoteCount = 0;
             string? lastHitObjectLine = null;
             double lastPlayableTime = double.NegativeInfinity;
             var difficultyLines = cached.Found ? null : new List<string>();
@@ -546,6 +548,10 @@ namespace Nullscent.Beatmap
 
                     case "HitObjects":
                         hitObjectCount++;
+                        if (IsLongNoteHitObjectLine(line))
+                            longNoteCount++;
+                        else
+                            tapNoteCount++;
                         lastHitObjectLine = line;
                         lastPlayableTime = Math.Max(lastPlayableTime, ReadPlayableEndTime(line));
                         difficultyLines?.Add(line);
@@ -578,6 +584,14 @@ namespace Nullscent.Beatmap
                     beatmap.QuickTotalLength = lastEndTime + 188;
                 }
                 beatmap.QuickObjectCount = hitObjectCount;
+                beatmap.QuickTapCount = tapNoteCount;
+                beatmap.QuickLongNoteCount = longNoteCount;
+            }
+            else
+            {
+                beatmap.QuickObjectCount = 0;
+                beatmap.QuickTapCount = 0;
+                beatmap.QuickLongNoteCount = 0;
             }
 
             ManiaStarRatings? stars = cached.Stars;
@@ -641,6 +655,15 @@ namespace Nullscent.Beatmap
         private static bool TryParseStrainTime(ReadOnlySpan<char> value, out double time) =>
             double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out time)
             && Math.Abs(time) <= int.MaxValue;
+
+        private static bool IsLongNoteHitObjectLine(ReadOnlySpan<char> line)
+        {
+            Span<Range> fields = stackalloc Range[5];
+            int count = line.Split(fields, ',');
+            return count >= 4 &&
+                int.TryParse(line[fields[3]], NumberStyles.Integer, CultureInfo.InvariantCulture, out int type) &&
+                (type & 128) != 0;
+        }
 
         private static double ReadPlayableEndTime(ReadOnlySpan<char> line)
         {

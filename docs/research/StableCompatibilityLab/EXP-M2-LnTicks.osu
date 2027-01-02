@@ -1,0 +1,48 @@
+osu file format v14
+
+[General]
+AudioFilename: silence.wav
+AudioLeadIn: 2000
+PreviewTime: 0
+Countdown: 0
+SampleSet: Normal
+StackLeniency: 0.7
+Mode: 3
+LetterboxInBreaks: 0
+SpecialStyle: 0
+WidescreenStoryboard: 0
+
+[Metadata]
+Title: StableCompatibilityLab
+TitleUnicode: StableCompatibilityLab
+Artist: NullscentLab
+ArtistUnicode: NullscentLab
+Creator: NullscentLab
+Version: EXP-M2 LN Ticks Boundaries (4K)
+Source:
+Tags: nullscent lab compatibility
+BeatmapID: 0
+BeatmapSetID: -1
+
+[Difficulty]
+HPDrainRate: 1
+CircleSize: 4
+OverallDifficulty: 8
+ApproachRate: 5
+SliderMultiplier: 1.4
+SliderTickRate: 1
+
+[TimingPoints]
+0,400,4,1,0,100,1,0
+
+[HitObjects]
+64,192,2000,128,0,2099:0:0:0:0:
+64,192,3500,128,0,3600:0:0:0:0:
+64,192,5000,128,0,5101:0:0:0:0:
+64,192,6500,128,0,6700:0:0:0:0:
+64,192,8000,128,0,8300:0:0:0:0:
+64,192,9800,128,0,9899:0:0:0:0:
+64,192,11300,128,0,11400:0:0:0:0:
+64,192,12800,128,0,12901:0:0:0:0:
+64,192,14300,128,0,14500:0:0:0:0:
+64,192,15800,128,0,16100:0:0:0:0:

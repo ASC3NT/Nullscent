@@ -209,7 +209,7 @@ namespace Nullscent.Rulesets.Mania.Scoring
         /// <summary>
         /// Applies a judgement result to score, combo, accuracy, and health.
         /// </summary>
-        public void ApplyResult(HitResult result, bool isHoldPart = false)
+        public void ApplyResult(HitResult result, bool isHoldPart = false, bool incrementCombo = true)
         {
             if (result == HitResult.None)
                 return;
@@ -219,8 +219,11 @@ namespace Nullscent.Rulesets.Mania.Scoring
             // Update combo: in osu!mania (both Stable and Lazer), only Miss breaks combo.
             if (result != HitResult.Miss)
             {
-                Combo++;
-                MaxCombo = Math.Max(MaxCombo, Combo);
+                if (incrementCombo)
+                {
+                    Combo++;
+                    MaxCombo = Math.Max(MaxCombo, Combo);
+                }
             }
             else
             {

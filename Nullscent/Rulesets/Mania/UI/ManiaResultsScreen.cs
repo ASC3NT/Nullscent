@@ -150,10 +150,14 @@ namespace Nullscent.Rulesets.Mania.UI
                 var tail = _noteKindBreakdown.LongNoteTail;
                 if (head.HitCount + head.MissCount + tail.HitCount + tail.MissCount > 0)
                 {
+                    static string FormatKind(string label, Core.Analytics.NoteKindTimingEntry e)
+                    {
+                        if (e.HitCount <= 0) return $"{label} N/A";
+                        string urPart = e.HitCount >= 2 ? $"UR {e.UnstableRate:F0}" : "UR N/A";
+                        return $"{label} {e.MeanOffsetMs:+0.0;-0.0;0.0}ms ({urPart})";
+                    }
                     _noteKindSummaryLine =
-                        $"Tap {tap.MeanOffsetMs:+0.0;-0.0;0.0}ms (UR {tap.UnstableRate:F0})  ·  " +
-                        $"LN Head {head.MeanOffsetMs:+0.0;-0.0;0.0}ms (UR {head.UnstableRate:F0})  ·  " +
-                        $"LN Tail {tail.MeanOffsetMs:+0.0;-0.0;0.0}ms (UR {tail.UnstableRate:F0})";
+                        $"{FormatKind("Tap", tap)}  ·  {FormatKind("LN Head", head)}  ·  {FormatKind("LN Tail", tail)}";
                 }
             }
 

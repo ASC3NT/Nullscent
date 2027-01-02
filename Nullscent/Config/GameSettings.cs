@@ -235,6 +235,19 @@ namespace Nullscent.Config
         /// </summary>
         public string DiscordApplicationId { get; set; } = string.Empty;
 
+        // === ADVANCED PRACTICE SYSTEM (FASE 9) ===
+
+        public Core.Practice.AbLoopConfig AbLoop { get; set; } = new();
+        public Core.Practice.ProgressiveRateConfig ProgressiveRate { get; set; } = new();
+        public Core.Practice.SmartAutoRetryConfig SmartAutoRetry { get; set; } = new();
+        public Core.Practice.CountdownConfig Countdown { get; set; } = new();
+        public Core.Practice.ColumnPracticeConfig ColumnPractice { get; set; } = new();
+        public Core.Practice.MetronomeConfig Metronome { get; set; } = new();
+
+        // === SETTINGS DISCOVERY (FASE 9L) ===
+        public System.Collections.Generic.List<string> FavoriteSettingIds { get; set; } = new();
+        public System.Collections.Generic.List<string> RecentSettingIds { get; set; } = new();
+
         // === VIDEO ===
 
         /// <summary>
@@ -278,6 +291,15 @@ namespace Nullscent.Config
         /// Escala la velocidad base entre mapas según su BPM principal, tomando 120 BPM como referencia.
         /// </summary>
         public bool ScaleScrollSpeedWithBPM { get; set; } = false;
+
+        /// <summary>Habilita la sincronización solo-lectura de puntuaciones externas (osu!stable scores.db y replays .osr).</summary>
+        public bool EnableExternalScoreSync { get; set; } = true;
+
+        /// <summary>Carpeta opcional de replays .osr exportados desde osu!lazer (solo lectura).</summary>
+        public string OsuLazerExportsPath { get; set; } = string.Empty;
+
+        /// <summary>Habilita las recomendaciones locales de práctica en Song Select y Analítica.</summary>
+        public bool EnablePracticeRecommendations { get; set; } = true;
 
         /// <summary>
         /// Límite de FPS (0 = sin límite).

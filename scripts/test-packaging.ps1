@@ -50,6 +50,8 @@ try {
     $forbiddenCases = @(
         @{ Rel = "settings.json";                Desc = "settings.json de usuario" },
         @{ Rel = "play_history.jsonl";           Desc = "play_history.jsonl de usuario" },
+        @{ Rel = "practice-data.json";           Desc = "practice-data.json de usuario" },
+        @{ Rel = "unified-scores-cache.json";    Desc = "unified-scores-cache.json de usuario" },
         @{ Rel = "scores.json";                  Desc = "scores.json de usuario" },
         @{ Rel = "nullscent_log.txt";            Desc = "log de ejecución" },
         @{ Rel = "Logs\session.log";             Desc = "carpeta Logs" },

@@ -75,6 +75,7 @@ namespace Nullscent.Screens
         private List<BeatmapAnalyticsSummary> _beatmaps = new();
         private List<SessionAnalyticsSummary> _sessions = new();
         private List<ColumnAnalyticsSummary> _columns = new();
+        private List<ColumnAnalyticsSummary> _liveColumns = new();
         private List<PlayAttemptRecord> _filteredAttempts = new();
         private Task<(PlayerDashboardSummary Dashboard, List<BeatmapAnalyticsSummary> Beatmaps, List<SessionAnalyticsSummary> Sessions, List<ColumnAnalyticsSummary> Columns, List<PlayAttemptRecord> Filtered)>? _pendingTask;
 
@@ -122,6 +123,7 @@ namespace Nullscent.Screens
                 _liveHistogram = PlayerAnalyticsEngine.ComputeTimingHistogram(liveSamples, rate);
                 _liveHeatmap = PlayerAnalyticsEngine.ComputeErrorHeatmap(liveSamples, keyCount, rate, timeBuckets: 24);
                 _liveNoteKinds = PlayerAnalyticsEngine.ComputeNoteKindBreakdown(liveSamples, rate);
+                _liveColumns = PlayerAnalyticsEngine.ComputeColumnSummariesFromSamples(liveSamples, keyCount, rate);
                 _activeTab = initialTab ?? AnalyticsTab.ColumnsAndTiming;
             }
             else
@@ -130,6 +132,7 @@ namespace Nullscent.Screens
                 _liveHistogram = null;
                 _liveHeatmap = null;
                 _liveNoteKinds = null;
+                _liveColumns = new List<ColumnAnalyticsSummary>();
                 _activeTab = initialTab ?? AnalyticsTab.Dashboard;
             }
 
@@ -473,7 +476,11 @@ namespace Nullscent.Screens
 
             // Footer
             font.SetFontSize(layout.Compact ? 11 : 12);
-            string status = _isLoading ? "Actualizando..." : $"{_dashboard.TotalAttempts} intentos filtrados · {_dashboard.UniqueBeatmaps} mapas";
+            string status = _isLoading
+                ? "Actualizando..."
+                : (_dashboard.TotalAttempts == 0 && _hasExplicitLiveContext
+                    ? "1 partida reconstruida (origen externo) · 0 intentos nativos en este filtro"
+                    : $"{_dashboard.TotalAttempts} intentos filtrados · {_dashboard.UniqueBeatmaps} mapas");
             string help = "Esc / F9: Cerrar  |  1-4 / Tab: Pestañas  |  Rueda/↑↓: Desplazar";
             font.DrawText(status, new Vector2(layout.Footer.X + 4, layout.Footer.Y + 6), p.Muted);
             var helpSize = font.MeasureText(help);
@@ -653,13 +660,18 @@ namespace Nullscent.Screens
             var bottomLeft = new Rectangle(area.X, area.Y + topH + 4, (area.Width - 12) / 2, area.Height - topH - 4);
             var bottomRight = new Rectangle(bottomLeft.Right + 12, bottomLeft.Y, area.Right - (bottomLeft.Right + 12), bottomLeft.Height);
 
-            // 1. Resumen por columna
+            // 1. Resumen por columna (prioriza historial filtrado; si está vacío y hay replay reconstruido, usa _liveColumns)
+            var activeCols = _columns.Count > 0 ? _columns : _liveColumns;
+            bool usingLiveCols = _columns.Count == 0 && _liveColumns.Count > 0;
             font.DrawBox(colRect, p.Canvas * 0.85f);
             font.DrawBoxBorder(colRect, p.Outline * 0.6f, 1);
             font.SetFontSize(13);
-            font.DrawText("Análisis por columna (UR, Offset medio, Miss% y Tap / LN)", new Vector2(colRect.X + 8, colRect.Y + 6), p.AccentText);
+            string colHeader = usingLiveCols
+                ? "Análisis por columna (reconstruido en Nullscent · UR: menor = más estable · Offset: - temprano / + tarde)"
+                : "Análisis por columna (UR: menor = más estable · Offset: - temprano / + tarde · Miss%)";
+            font.DrawText(font.FitText(colHeader, colRect.Width - 16), new Vector2(colRect.X + 8, colRect.Y + 6), p.AccentText);
 
-            if (_columns.Count == 0)
+            if (activeCols.Count == 0)
             {
                 font.SetFontSize(12);
                 font.DrawText("Sin métricas por columna para el filtro actual.", new Vector2(colRect.X + 10, colRect.Y + 32), p.Muted);
@@ -667,11 +679,11 @@ namespace Nullscent.Screens
             else
             {
                 int colGap = 6;
-                int cw = Math.Max(46, (colRect.Width - 16 - colGap * (_columns.Count - 1)) / _columns.Count);
+                int cw = Math.Max(46, (colRect.Width - 16 - colGap * (activeCols.Count - 1)) / activeCols.Count);
                 int ch = Math.Max(40, colRect.Height - 36);
-                for (int i = 0; i < _columns.Count; i++)
+                for (int i = 0; i < activeCols.Count; i++)
                 {
-                    var c = _columns[i];
+                    var c = activeCols[i];
                     var cr = new Rectangle(colRect.X + 8 + i * (cw + colGap), colRect.Y + 28, cw, ch);
                     font.DrawBox(cr, p.Control * 0.85f);
                     font.DrawBoxBorder(cr, p.Outline * 0.5f, 1);
@@ -679,12 +691,12 @@ namespace Nullscent.Screens
                     font.SetFontSize(12);
                     font.DrawText($"Col {c.Column + 1}", new Vector2(cr.X + 6, cr.Y + 4), p.AccentText);
                     font.SetFontSize(11);
-                    font.DrawText($"UR {c.UnstableRate:F1}", new Vector2(cr.X + 6, cr.Y + 22), p.Text);
-                    font.DrawText($"{c.MeanOffsetMs:+0.0;-0.0;0.0} ms", new Vector2(cr.X + 6, cr.Y + 38), p.Text);
+                    font.DrawText(c.HitCount > 1 ? $"UR {c.UnstableRate:F1}" : "UR N/A", new Vector2(cr.X + 6, cr.Y + 22), p.Text);
+                    font.DrawText(c.HitCount > 0 ? $"{c.MeanOffsetMs:+0.0;-0.0;0.0} ms" : "Offset N/A", new Vector2(cr.X + 6, cr.Y + 38), p.Text);
                     font.SetFontSize(10);
                     font.DrawText($"Miss {c.MissRate * 100.0:F1}%", new Vector2(cr.X + 6, cr.Y + 54), c.MissRate > 0.05 ? p.Error : p.Muted);
                     if (ch >= 88)
-                        font.DrawText(font.FitText($"T:{c.TapCount} H:{c.LnHeadCount} E:{c.LnTailCount}", cr.Width - 10), new Vector2(cr.X + 6, cr.Y + 70), p.Muted);
+                        font.DrawText(font.FitText($"Tap:{c.TapCount}  LN-Ini:{c.LnHeadCount}  LN-Fin:{c.LnTailCount}", cr.Width - 10), new Vector2(cr.X + 6, cr.Y + 70), p.Muted);
                 }
             }
 
@@ -694,7 +706,7 @@ namespace Nullscent.Screens
             font.SetFontSize(12);
             string histTitle = string.IsNullOrEmpty(_liveContextLabel)
                 ? "Histograma de timing (±150 ms) y Tap / LN"
-                : $"Histograma · {_liveContextLabel}";
+                : $"Histograma (timing reconstruido en Nullscent) · {_liveContextLabel}";
             font.DrawText(font.FitText(histTitle, bottomLeft.Width - 16), new Vector2(bottomLeft.X + 8, bottomLeft.Y + 6), p.AccentText);
 
             if (_liveHistogram != null && _liveHistogram.TotalSamples > 0)
@@ -716,7 +728,16 @@ namespace Nullscent.Screens
                 if (_liveNoteKinds != null)
                 {
                     font.SetFontSize(10);
-                    string nkLine = $"Tap: {_liveNoteKinds.Tap.MeanOffsetMs:+0.0;-0.0;0.0}ms (UR {_liveNoteKinds.Tap.UnstableRate:F0})  |  LN Head: {_liveNoteKinds.LongNoteHead.MeanOffsetMs:+0.0;-0.0;0.0}ms  |  LN Tail: {_liveNoteKinds.LongNoteTail.MeanOffsetMs:+0.0;-0.0;0.0}ms";
+                    string tapStr = _liveNoteKinds.Tap.HitCount > 0
+                        ? $"Tap: {_liveNoteKinds.Tap.MeanOffsetMs:+0.0;-0.0;0.0}ms (UR {_liveNoteKinds.Tap.UnstableRate:F0})"
+                        : "Tap: N/A";
+                    string headStr = _liveNoteKinds.LongNoteHead.HitCount > 0
+                        ? $"LN Head: {_liveNoteKinds.LongNoteHead.MeanOffsetMs:+0.0;-0.0;0.0}ms"
+                        : "LN Head: N/A";
+                    string tailStr = _liveNoteKinds.LongNoteTail.HitCount > 0
+                        ? $"LN Tail: {_liveNoteKinds.LongNoteTail.MeanOffsetMs:+0.0;-0.0;0.0}ms"
+                        : "LN Tail: N/A";
+                    string nkLine = $"{tapStr}  |  {headStr}  |  {tailStr}";
                     font.DrawText(font.FitText(nkLine, bottomLeft.Width - 16), new Vector2(bottomLeft.X + 8, bottomLeft.Bottom - 20), p.Text);
                 }
             }

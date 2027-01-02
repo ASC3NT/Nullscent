@@ -394,6 +394,23 @@ namespace Nullscent.Rulesets.Mania.UI
                     _layoutResult?.Scale ?? 1f, (int)MathF.Round(_layoutResult?.OffsetY ?? 0), playbackRate);
             }
 
+            // Fase 9H: atenuación visual opcional de columnas excluidas en Column Practice (0 coste cuando Preset == All)
+            var colPrac = Core.SettingsService.Instance.ColumnPractice;
+            if (colPrac.HasExcludedColumns(_columns.Count))
+            {
+                float dimAlpha = Math.Clamp(1.0f - colPrac.ExcludedColumnAlpha, 0.0f, 0.95f);
+                var dimColor = new Color(0f, 0f, 0f, dimAlpha);
+                ulong mask = colPrac.ResolveActiveMask(_columns.Count);
+                for (int i = 0; i < _columns.Count; i++)
+                {
+                    if ((mask & (1UL << i)) == 0)
+                    {
+                        var col = _columns[i];
+                        _spriteBatch.Draw(_whitePixel, new Rectangle(col.X, 0, col.Width, _screenHeight), dimColor);
+                    }
+                }
+            }
+
             DrawStageBottom(downScroll, currentTime);
 
             // Dibujar el desvanecimiento de Flashlight si está activo
@@ -778,7 +795,9 @@ namespace Nullscent.Rulesets.Mania.UI
         public void Update(double currentTime, ManiaScoreProcessor scoreProcessor, double scrollSpeed, float receptorPosition,
             bool downScroll, int receptorY, int scrollTop, int scrollBottom, double playbackRate = 1.0)
         {
-            double scrollTime = DrawableManiaHitObject.CalculateScrollTime(scrollSpeed, playbackRate);
+            double playfieldHeight = scrollBottom > scrollTop ? (scrollBottom - scrollTop) : Math.Max(1, _screenHeight);
+            double travel = Math.Max(1, downScroll ? receptorY - scrollTop : scrollBottom - receptorY);
+            double scrollTime = DrawableManiaHitObject.CalculateEffectiveScrollTime(scrollSpeed, playbackRate, travel, playfieldHeight);
             _isHolding = false;
 
             for (int i = 0; i < _drawableHitObjects.Count; i++)
@@ -897,7 +916,7 @@ namespace Nullscent.Rulesets.Mania.UI
 
                 if (ln.TailJudged && !drawableLN.IsTailApplied)
                 {
-                    scoreProcessor.ApplyResult(ln.TailResult, isHoldPart: false);
+                    scoreProcessor.ApplyResult(ln.TailResult, isHoldPart: false, incrementCombo: ln.ShouldIncrementComboOnTail(scoreProcessor.UsesScoreV1));
                     if (ln.TailResult != HitResult.Miss)
                         AddExplosion(ln.TailResult, eventTime);
 
@@ -1320,7 +1339,9 @@ namespace Nullscent.Rulesets.Mania.UI
             // Local function to draw Notes
             void DrawNotes()
             {
-                double scrollTime = DrawableManiaHitObject.CalculateScrollTime(scrollSpeed, playbackRate);
+                double playfieldHeight = ScrollBottom > ScrollTop ? (ScrollBottom - ScrollTop) : Math.Max(1, _screenHeight);
+                double travel = Math.Max(1, downScroll ? receptorY - ScrollTop : ScrollBottom - receptorY);
+                double scrollTime = DrawableManiaHitObject.CalculateEffectiveScrollTime(scrollSpeed, playbackRate, travel, playfieldHeight);
                 int maxIndex = 0;
                 for (int i = 0; i < _drawableHitObjects.Count; i++)
                 {

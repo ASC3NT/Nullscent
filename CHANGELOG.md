@@ -2,13 +2,34 @@
 
 ## [Unreleased]
 
+## [0.2.0-alpha] — 2027-01-02 (Canal Alpha)
+
+### Añadido
+- **Fase 9 — Sistema de Práctica Avanzada (`Core/Practice/`):**
+  - Marcadores de beatmap (`Ctrl+B`, `Alt+←/→`), segmentos de práctica con políticas de frontera configurables, **A/B Loop** (`F8`/`F9`/`Shift+F8`) con estadísticas por repetición, **Velocidad progresiva**, **Smart Auto Retry** (desactivado por defecto, con periodo de gracia, cooldown, límite consecutivo y cancelación manual `Alt+R`), objetivos de práctica (`PracticeGoal`), **Countdown**, **Práctica por columnas** (`All`/`LeftHand`/`RightHand`/`Custom`) y **Metrónomo** sincronizado con `TimingPoints` (`Shift+M`, `0 B` asignaciones en gameplay).
+  - Estadísticas de composición de beatmaps (`Objects`, `Tap Notes`, `Long Notes`, `LN Ratio`) y filtros en Song Select (`ln>=80%`, `ln=100%`, `taps=0`).
+  - Persistencia atómica versionada `practice-data.json` con recuperación ante corrupción y exportación portable.
+- **Descubrimiento y navegación de Ajustes (`Core/Settings/`):**
+  - Registro centralizado (`SettingsRegistry`), 10 categorías colapsables, favoritos (`@fav`), recientes (`@recent`), búsqueda bilingüe ES/EN por intención y lenguaje cotidiano (con tolerancia ortográfica Damerau-Levenshtein local), ayuda guiada `"¿Qué quieres hacer?"` y tooltips de divulgación progresiva sin asignaciones en `Draw`.
+- **Velocidad de scroll compatible con osu!mania y calibrador de offset:**
+  - Escala efectiva de scroll equivalente a osu!mania (`MAX_TIME_RANGE = 11485 / scrollSpeed`, p. ej. `28 = 410 ms`) con escalado invariante de `HitPosition`.
+  - Asistente interactivo de calibración de offset (`OffsetCalibrationOverlay`) con pulso BASS real, modo Solo Oído y Guía Visual, mediana robusta y ajuste fino manual.
+- **Biblioteca unificada de puntuaciones, Song Select modular y recomendaciones (`Core/Scores/`, `Ui/SongSelect/`):**
+  - Panel izquierdo modular de Song Select con portada adaptable, desglose Tap/LN, historial virtualizado y filtrable de puntuaciones (`Nullscent`, `osu!stable`, `osu!lazer` solo lectura, `.osr`/`.nsr`) y vista ampliada dedicada (`UnifiedScoreHistoryOverlay`).
+  - Sincronización automática de `scores.db` y `Data/r/*.osr` en modo estrictamente de solo lectura, con pausa total durante gameplay, asociación automática de replays, reconstrucción asíncrona de timing (`ReplayAnalysisCoordinator`) y recomendaciones locales deterministas de práctica (`PracticeRecommendationEngine`).
+- **Compatibilidad ampliada con `osu!stable` ScoreV1 (`CurrentAlgorithmVersion = 6`):**
+  - Perfiles explícitos (`ManiaCompatibilityProfile`), soporte determinista de `Mirror (MR)` en keycounts pares e impares, decodificación completa de mods `.osr` y reportes multidimensionales de fidelidad sin sobrescribir datos originales.
+  - Reglas verificadas experimentalmente mediante `StableCompatibilityLab` (`EXP-M1..M4`): overhold mantenido evaluado en la frontera `MehLimit` sin emitir `Miss`, ticks de combo de `100 ms` anclados a `HeadHitTime` en tiempo de mapa (tope `EndTime`), restauración de bonus a combo `384` y consumo de `Early Miss`.
+  - Especificación pública en `docs/COMPATIBILITY_SPEC.md` y documentación de investigación en `docs/research/OSU_MANIA_COMPATIBILITY_RESEARCH.md`.
+
 ### Mejorado
-- Endurecimiento de `.gitignore` con reglas ancladas para datos locales de usuario (`play_history.jsonl`, `hud-layout.json`, `Profiles`, `HudPresets`, cachés, bases de datos externas de osu!, secretos y dumps) preservando código fuente y skins integradas (`Bars`, `Circles`).
+- Endurecimiento de `.gitignore` con reglas ancladas para datos locales de usuario (`play_history.jsonl`, `hud-layout.json`, `practice-data.json`, `unified-scores-cache.json`, `Profiles`, `HudPresets`, cachés, bases de datos externas de osu!, secretos y dumps) preservando código fuente y skins integradas (`Bars`, `Circles`).
 - Endurecimiento del empaquetado en `scripts/pack-release.ps1` con rechazo de directorios de salida reutilizados no vacíos, validación estricta de staging limpio (sin datos personales, logs, PDB, symlinks ni skins externas), inspección real del contenido de `.zip` y `.nupkg`, verificación de cabecera PE en `Setup.exe`, coherencia SHA-256 con el manifiesto Velopack y suite de pruebas positivas/negativas `scripts/test-packaging.ps1`.
 - Fijada la versión exacta de `MonoGame.Content.Builder.Task` (`3.8.6.1`) para compilaciones reproducibles.
 - Documentación pública actualizada (`README.md`, `docs/DISTRIBUTION.md`, `docs/Skinning.md`, `docs/architecture/DXGI_PRESENTATION.md`, `docs/DISCORD_RICH_PRESENCE.md`, `ThirdPartyNotices.md`).
 
 ### Corregido
+- Regresión de agrupación de beatmap sets en Song Select (`BeatmapSetGroupingPolicy`) y sincronización inicial automática de puntuaciones al arrancar.
 - Eliminada condición de carrera al inicializar `DiscordRichPresenceService` sin contexto previo (evita emitir `SET_ACTIVITY(null)` espurio antes del primer estado) y estabilizadas las pruebas deterministas de `Phase8DiscordRpcSelfTests` en CI.
 - Coordinación e idempotencia en `.github/workflows/release.yml` para evitar colisiones de empaquetado duplicado cuando una release ya fue publicada y excluir la misma versión como origen de deltas Velopack.
 

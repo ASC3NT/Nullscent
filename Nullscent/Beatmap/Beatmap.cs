@@ -97,6 +97,8 @@ namespace Nullscent.Beatmap
         /// </summary>
         public int? QuickTotalLength { get; set; }
         public int? QuickObjectCount { get; set; }
+        public int? QuickTapCount { get; set; }
+        public int? QuickLongNoteCount { get; set; }
         internal double? MetadataLastPlayableTime { get; set; }
 
         /// <summary>Tempo that occupies the most time on the map.</summary>

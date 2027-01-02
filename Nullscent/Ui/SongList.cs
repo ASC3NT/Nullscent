@@ -137,9 +137,27 @@ namespace Nullscent.UI
         public int Length { get; set; }
 
         /// <summary>
-        /// Número de objetos (notas).
+        /// Número total de objetos (cada LN cuenta como 1 objeto).
         /// </summary>
         public int ObjectCount { get; set; }
+
+        /// <summary>
+        /// Número de Tap Notes (null = desconocido, 0 = cero real).
+        /// </summary>
+        public int? TapNoteCount { get; set; }
+
+        /// <summary>
+        /// Número de Long Notes (cada LN cuenta como 1 objeto; null = desconocido, 0 = cero real).
+        /// </summary>
+        public int? LongNoteCount { get; set; }
+
+        /// <summary>
+        /// Porcentaje de Long Notes sobre el total de objetos (0..100), o null si la composición es desconocida.
+        /// </summary>
+        public double? LongNoteRatio =>
+            TapNoteCount.HasValue && LongNoteCount.HasValue
+                ? (ObjectCount > 0 ? Math.Clamp(100.0 * LongNoteCount.Value / ObjectCount, 0.0, 100.0) : 0.0)
+                : null;
 
         /// <summary>
         /// Beatmap ID único.

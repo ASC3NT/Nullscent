@@ -36,6 +36,20 @@ namespace Nullscent.Screens
         private List<(string Name, string? Path)> _skins = new();
         private readonly List<int> _sections = new();
         private readonly List<int> _visibleIndices = new();
+        private readonly Core.Settings.SettingsRegistry _registry = new();
+        private readonly HashSet<int> _collapsedHeaders = new();
+        private Core.Settings.SettingsSearchResponse? _lastSearchResponse;
+        private bool _showGuidedDiscovery;
+        private int _focusedSettingIndex = -1;
+        private int _tooltipCandidateIndex = -1;
+        private double _tooltipHoverSeconds;
+        private const double TooltipDelaySeconds = 0.16;
+        private int _cachedTooltipIndex = -1;
+        private int _cachedTooltipWidth = -1;
+        private string? _cachedTooltipReasonKey;
+        private readonly List<string> _cachedTooltipDescLines = new(4);
+        private readonly List<string> _cachedTooltipClarifLines = new(4);
+        private readonly List<string> _cachedTooltipReasonLines = new(3);
         private int _jumpedSection = -1;
         private string _searchQuery = string.Empty;
         private double _caretTimer;
@@ -50,7 +64,13 @@ namespace Nullscent.Screens
             new(left, 0, SidebarWidth, height);
 
         internal static Rectangle SearchBounds(int left) =>
-            new(left + ContentLeftPadding, 62, (int)PANEL_WIDTH - ContentLeftPadding - 16, 30);
+            new(left + ContentLeftPadding, 62, (int)PANEL_WIDTH - ContentLeftPadding - 110, 30);
+
+        internal static Rectangle GuidedButtonBounds(int left)
+        {
+            var s = SearchBounds(left);
+            return new Rectangle(s.Right + 6, s.Y, 88, s.Height);
+        }
 
         internal static Rectangle SearchClearBounds(Rectangle searchRect) =>
             new(searchRect.Right - 26, searchRect.Y + 3, 22, searchRect.Height - 6);
@@ -78,7 +98,7 @@ namespace Nullscent.Screens
         // Animación de deslizamiento
         public bool IsOpen { get; private set; } = false;
         private float _currentX = -PANEL_WIDTH - 30f;
-        private const float PANEL_WIDTH = UiMetrics.PanelWidth;
+        private const float PANEL_WIDTH = 520f;
 
         // Arrastre de sliders
         private int _draggingIndex = -1;
@@ -149,10 +169,45 @@ namespace Nullscent.Screens
             AddSkinSettings();
             AddControlsSettings();
             AddGameplaySettings();
+            AddPracticeSettings();
+            AddHudSettings();
             AddAudioSettings();
+            AddIntegrationsSettings();
             _sections.Clear();
+            _registry.Clear();
+            var currentCategory = Core.Settings.SettingCategoryId.Library;
             for (int i = 0; i < _settingItems.Count; i++)
-                if (_settingItems[i].IsHeader) _sections.Add(i);
+            {
+                var item = _settingItems[i];
+                if (item.IsHeader)
+                {
+                    _sections.Add(i);
+                    currentCategory = ResolveCategoryFromHeader(item.Name);
+                }
+                string stableId = $"{currentCategory.ToString().ToLowerInvariant()}.{Core.Settings.SettingsRegistry.Normalize(item.Name).Replace(' ', '_')}";
+                var kind = item.IsHeader ? Core.Settings.SettingControlKind.Header
+                    : item.IsSlider ? Core.Settings.SettingControlKind.Slider
+                    : item.IsSelector ? Core.Settings.SettingControlKind.Selector
+                    : Core.Settings.SettingControlKind.Toggle;
+                var apply = item.Name.Contains("Backend", StringComparison.OrdinalIgnoreCase)
+                    ? Core.Settings.SettingApplyBehavior.RestartRequired
+                    : Core.Settings.SettingApplyBehavior.Immediate;
+                string kw = Core.Settings.SettingsRegistry.InferDefaultKeywords(item.Name, currentCategory, item.TabLabel ?? "");
+                var semantic = item.IsHeader ? null : Core.Settings.SettingsIntentEngine.BuildSemanticProfile(item.Name, currentCategory);
+                string desc = semantic?.SimpleDescription ?? Core.Settings.SettingsRegistry.InferDescription(item.Name, currentCategory);
+                _registry.Register(new Core.Settings.SettingDescriptor(
+                    Id: stableId,
+                    DisplayName: item.Name,
+                    Category: currentCategory,
+                    Subcategory: item.TabLabel ?? "",
+                    ControlKind: kind,
+                    ApplyBehavior: apply,
+                    ItemIndex: i,
+                    Description: desc,
+                    Keywords: kw,
+                    CanFavorite: !item.IsHeader,
+                    Semantic: semantic));
+            }
             RebuildVisibleIndices();
             if (!_textInputSubscribed)
             {
@@ -209,10 +264,38 @@ namespace Nullscent.Screens
             ApplySearchFilter();
         }
 
+        private static Core.Settings.SettingCategoryId ResolveCategoryFromHeader(string headerName)
+        {
+            string n = Core.Settings.SettingsRegistry.Normalize(headerName);
+            if (n.Contains("biblioteca")) return Core.Settings.SettingCategoryId.Library;
+            if (n.Contains("pantalla")) return Core.Settings.SettingCategoryId.Display;
+            if (n.Contains("apariencia")) return Core.Settings.SettingCategoryId.Appearance;
+            if (n.Contains("skin")) return Core.Settings.SettingCategoryId.Skin;
+            if (n.Contains("control")) return Core.Settings.SettingCategoryId.Controls;
+            if (n.Contains("practica")) return Core.Settings.SettingCategoryId.Practice;
+            if (n.Contains("hud")) return Core.Settings.SettingCategoryId.Hud;
+            if (n.Contains("audio")) return Core.Settings.SettingCategoryId.Audio;
+            if (n.Contains("integracion")) return Core.Settings.SettingCategoryId.Integrations;
+            return Core.Settings.SettingCategoryId.Gameplay;
+        }
+
         private void RebuildVisibleIndices()
         {
             _visibleIndices.Clear();
-            _visibleIndices.AddRange(FilterItemIndices(_settingItems, _searchQuery));
+            if (_registry.Count == _settingItems.Count && _registry.Count > 0)
+            {
+                _lastSearchResponse = _registry.Search(
+                    _searchQuery, _sections, _collapsedHeaders,
+                    _settings.FavoriteSettingIds, _settings.RecentSettingIds);
+                _visibleIndices.AddRange(_lastSearchResponse.VisibleIndices);
+            }
+            else
+            {
+                _lastSearchResponse = null;
+                _visibleIndices.AddRange(FilterItemIndices(_settingItems, _searchQuery));
+            }
+            if (_searchQuery.Length > 0)
+                _showGuidedDiscovery = false;
         }
 
         internal static List<int> FilterItemIndices(IReadOnlyList<OverlaySettingItem> items, string query)
@@ -523,6 +606,54 @@ namespace Nullscent.Screens
             // Procesar Clics del mouse
             if (clicked)
             {
+                var guidedBtn = GuidedButtonBounds((int)_currentX);
+                if (guidedBtn.Contains(currentMouseState.Position))
+                {
+                    _showKeybinds = false;
+                    _showGuidedDiscovery = !_showGuidedDiscovery;
+                    _previousKeyState = currentKeyState;
+                    _prevMouseState = currentMouseState;
+                    return;
+                }
+
+                if (_showGuidedDiscovery && !_showKeybinds)
+                {
+                    int gx = (int)_currentX + ContentLeftPadding;
+                    int gw = (int)PANEL_WIDTH - ContentLeftPadding - 16;
+                    var favChip = new Rectangle(gx, FirstRow + 28, (gw - 8) / 2, 26);
+                    var recChip = new Rectangle(favChip.Right + 8, FirstRow + 28, gw - favChip.Width - 8, 26);
+                    if (favChip.Contains(currentMouseState.Position))
+                    {
+                        _searchQuery = "@fav";
+                        ApplySearchFilter();
+                        _previousKeyState = currentKeyState;
+                        _prevMouseState = currentMouseState;
+                        return;
+                    }
+                    if (recChip.Contains(currentMouseState.Position))
+                    {
+                        _searchQuery = "@recent";
+                        ApplySearchFilter();
+                        _previousKeyState = currentKeyState;
+                        _prevMouseState = currentMouseState;
+                        return;
+                    }
+
+                    var goals = Core.Settings.SettingsIntentEngine.GuidedGoals;
+                    for (int g = 0; g < goals.Length; g++)
+                    {
+                        var gRect = new Rectangle(gx, FirstRow + 66 + g * 38, gw, 32);
+                        if (gRect.Contains(currentMouseState.Position))
+                        {
+                            _searchQuery = goals[g].Query;
+                            ApplySearchFilter();
+                            _previousKeyState = currentKeyState;
+                            _prevMouseState = currentMouseState;
+                            return;
+                        }
+                    }
+                }
+
                 // Barra lateral vertical de íconos (disponible incluso desde Keybinds para saltar directo a cualquier sección)
                 for (int section = 0; section < _sections.Count; section++)
                 {
@@ -533,7 +664,11 @@ namespace Nullscent.Screens
                     if (_searchQuery.Length > 0)
                         ClearSearch();
                     _jumpedSection = _sections[section];
-                    _scrollOffset = Math.Min(_jumpedSection, Math.Max(0, _visibleIndices.Count - maxVisibleItems));
+                    if (_collapsedHeaders.Remove(_jumpedSection))
+                        RebuildVisibleIndices();
+                    int visTarget = _visibleIndices.IndexOf(_jumpedSection);
+                    if (visTarget < 0) visTarget = 0;
+                    _scrollOffset = Math.Min(visTarget, Math.Max(0, _visibleIndices.Count - maxVisibleItems));
                     _previousKeyState = currentKeyState;
                     _prevMouseState = currentMouseState;
                     return;
@@ -639,13 +774,29 @@ namespace Nullscent.Screens
                     {
                         int itemIndex = _visibleIndices[v];
                         var item = _settingItems[itemIndex];
-                        if (item.IsHeader) continue;
 
                         int yPos = FirstRow + (v - _scrollOffset) * ih;
                         var itemRect = new Rectangle(lx, yPos - 5, lw, ih - 6);
 
+                        if (item.IsHeader)
+                        {
+                            if (itemRect.Contains(currentMouseState.X, currentMouseState.Y) && string.IsNullOrEmpty(_searchQuery))
+                            {
+                                if (!_collapsedHeaders.Add(itemIndex))
+                                    _collapsedHeaders.Remove(itemIndex);
+                                RebuildVisibleIndices();
+                                _scrollOffset = Math.Clamp(_scrollOffset, 0, Math.Max(0, _visibleIndices.Count - maxVisibleItems));
+                                _previousKeyState = currentKeyState;
+                                _prevMouseState = currentMouseState;
+                                return;
+                            }
+                            continue;
+                        }
+
                         if (itemRect.Contains(currentMouseState.X, currentMouseState.Y))
                         {
+                            if (_registry.TryGetByItemIndex(itemIndex, out var interactedDesc) && interactedDesc != null && interactedDesc.CanFavorite)
+                                Core.Settings.SettingsDiscoveryStore.RecordRecent(_settings.RecentSettingIds, interactedDesc.Id);
                             if (item.IsSlider)
                             {
                                 var sliderRect = new Rectangle(lx + lw - 166, yPos + 6, 108, 16);
@@ -668,6 +819,51 @@ namespace Nullscent.Screens
                             }
                             break;
                         }
+                    }
+                }
+            }
+
+            // Navegación por teclado para accesibilidad de tooltips (Arriba / Abajo)
+            if (!_showKeybinds && !_isBindingKey && !_showGuidedDiscovery && _visibleIndices.Count > 0)
+            {
+                bool upPressed = IsKeyPressed(currentKeyState, Keys.Up);
+                bool downPressed = IsKeyPressed(currentKeyState, Keys.Down);
+                if (upPressed || downPressed)
+                {
+                    int curVis = _focusedSettingIndex >= 0 ? _visibleIndices.IndexOf(_focusedSettingIndex) : -1;
+                    int dir = downPressed ? 1 : -1;
+                    int nextVis = curVis < 0 ? (downPressed ? 0 : _visibleIndices.Count - 1) : curVis + dir;
+                    while (nextVis >= 0 && nextVis < _visibleIndices.Count && _settingItems[_visibleIndices[nextVis]].IsHeader)
+                        nextVis += dir;
+                    if (nextVis >= 0 && nextVis < _visibleIndices.Count)
+                    {
+                        _focusedSettingIndex = _visibleIndices[nextVis];
+                        _tooltipCandidateIndex = _focusedSettingIndex;
+                        _tooltipHoverSeconds = TooltipDelaySeconds;
+                        if (nextVis < _scrollOffset) _scrollOffset = nextVis;
+                        else if (nextVis >= _scrollOffset + maxVisibleItems) _scrollOffset = nextVis - maxVisibleItems + 1;
+                    }
+                }
+            }
+
+            // Clic derecho sobre cualquier ajuste: marcar/quitar Favorito
+            bool rightClicked = currentMouseState.RightButton == ButtonState.Pressed && _prevMouseState.RightButton == ButtonState.Released;
+            if (rightClicked && !_showKeybinds && !_showGuidedDiscovery)
+            {
+                int startVisR = _scrollOffset;
+                int endVisR = Math.Min(_scrollOffset + maxVisibleItems, _visibleIndices.Count);
+                for (int v = startVisR; v < endVisR; v++)
+                {
+                    int idx = _visibleIndices[v];
+                    if (_settingItems[idx].IsHeader) continue;
+                    int yPos = FirstRow + (v - _scrollOffset) * ih;
+                    var rowR = new Rectangle(lx, yPos - 5, lw, ih - 6);
+                    if (rowR.Contains(currentMouseState.Position) && _registry.TryGetByItemIndex(idx, out var descR) && descR != null && descR.CanFavorite)
+                    {
+                        bool added = Core.Settings.SettingsDiscoveryStore.ToggleFavorite(_settings.FavoriteSettingIds, descR.Id);
+                        _settings.Save();
+                        _game.Notify(added ? $"Añadido a favoritos: {descR.DisplayName}" : $"Quitado de favoritos: {descR.DisplayName}");
+                        break;
                     }
                 }
             }
@@ -757,21 +953,72 @@ namespace Nullscent.Screens
                 }
             }
 
-            // --- 2. RENDERIZAR AJUSTES ESTÁNDAR (FILTRADOS O COMPLETOS) ---
-            int startVis = _scrollOffset;
-            int endVis = Math.Min(_scrollOffset + maxVisibleItems, _visibleIndices.Count);
-
-            if (!_showKeybinds && _visibleIndices.Count == 0 && _searchQuery.Length > 0)
+            // Botón de descubrimiento guiado ("¿Qué quieres hacer?")
+            if (!_showKeybinds)
             {
-                ui.Use(UiType.Body);
-                _fontRenderer.DrawTextCentered(FitSelectorText($"Sin ajustes para «{_searchQuery}»", lw - 20),
-                    lx + lw / 2, FirstRow + 56, Palette.Secondary);
+                var guidedBtn = GuidedButtonBounds((int)_currentX);
+                bool gHov = guidedBtn.Contains(mouseState.Position);
+                _fontRenderer.DrawBox(guidedBtn, _showGuidedDiscovery ? Palette.Accent : (gHov ? Palette.Hover : Palette.Control));
+                _fontRenderer.DrawBoxBorder(guidedBtn, _showGuidedDiscovery || gHov ? Palette.Accent : Palette.Outline * 0.6f, 1);
                 ui.Use(UiType.Label);
-                _fontRenderer.DrawTextCentered("Pulsa Esc o × para limpiar la búsqueda",
-                    lx + lw / 2, FirstRow + 84, Palette.Secondary * 0.75f);
+                _fontRenderer.DrawTextCentered(_showGuidedDiscovery ? "Volver" : "Ayuda ?",
+                    guidedBtn.Center.X, guidedBtn.Center.Y, _showGuidedDiscovery ? Palette.OnAccent : Palette.AccentText);
             }
 
-            for (int v = startVis; !_showKeybinds && v < endVis; v++)
+            // --- 2. RENDERIZAR AJUSTES ESTÁNDAR (FILTRADOS O COMPLETOS) O DESCUBRIMIENTO GUIADO ---
+            int startVis = _scrollOffset;
+            int endVis = Math.Min(_scrollOffset + maxVisibleItems, _visibleIndices.Count);
+            int hoveredSettingIndex = -1;
+            Rectangle hoveredSettingRect = Rectangle.Empty;
+
+            if (!_showKeybinds && _showGuidedDiscovery)
+            {
+                ui.Use(UiType.Section);
+                _fontRenderer.DrawText("¿Qué quieres hacer?", new Vector2(lx, FirstRow), Palette.AccentText, 1.0f);
+
+                var favChip = new Rectangle(lx, FirstRow + 28, (lw - 8) / 2, 26);
+                var recChip = new Rectangle(favChip.Right + 8, FirstRow + 28, lw - favChip.Width - 8, 26);
+                bool fHov = favChip.Contains(mouseState.Position);
+                bool rHov = recChip.Contains(mouseState.Position);
+                _fontRenderer.DrawBox(favChip, fHov ? Palette.Hover : Palette.Control);
+                _fontRenderer.DrawBoxBorder(favChip, fHov ? Palette.Accent : Palette.Outline * 0.5f, 1);
+                _fontRenderer.DrawBox(recChip, rHov ? Palette.Hover : Palette.Control);
+                _fontRenderer.DrawBoxBorder(recChip, rHov ? Palette.Accent : Palette.Outline * 0.5f, 1);
+                ui.Use(UiType.Label);
+                _fontRenderer.DrawTextCentered($"★ Favoritos ({_settings.FavoriteSettingIds.Count})", favChip.Center.X, favChip.Center.Y, Palette.AccentText);
+                _fontRenderer.DrawTextCentered($"Recientes ({_settings.RecentSettingIds.Count})", recChip.Center.X, recChip.Center.Y, Palette.Text);
+
+                var goals = Core.Settings.SettingsIntentEngine.GuidedGoals;
+                for (int g = 0; g < goals.Length; g++)
+                {
+                    var gRect = new Rectangle(lx, FirstRow + 66 + g * 38, lw, 32);
+                    if (gRect.Bottom > _game.WindowHeight - 14) break;
+                    bool gh = gRect.Contains(mouseState.Position);
+                    _fontRenderer.DrawBox(gRect, gh ? Palette.Hover : Palette.Panel);
+                    _fontRenderer.DrawBox(new Rectangle(gRect.X, gRect.Y, 3, gRect.Height), gh ? Palette.Accent : Palette.Accent * 0.45f);
+                    _fontRenderer.DrawBoxBorder(gRect, gh ? Palette.Accent : Palette.Outline * 0.35f, 1);
+                    ui.Use(UiType.Label);
+                    _fontRenderer.DrawText(goals[g].Label, new Vector2(gRect.X + 10, gRect.Y + 3), Palette.Text, 1.0f);
+                    ui.Use(UiType.Micro);
+                    _fontRenderer.DrawText(FitSelectorText(goals[g].Hint, gRect.Width - 18), new Vector2(gRect.X + 10, gRect.Y + 18), Palette.Secondary, 1.0f);
+                }
+            }
+            else if (!_showKeybinds && _visibleIndices.Count == 0 && _searchQuery.Length > 0)
+            {
+                ui.Use(UiType.Body);
+                _fontRenderer.DrawTextCentered(FitSelectorText($"No encontramos ajustes para «{_searchQuery}»", lw - 20),
+                    lx + lw / 2, FirstRow + 44, Palette.Secondary);
+                ui.Use(UiType.Label);
+                string sug = _lastSearchResponse != null && _lastSearchResponse.DidYouMeanSuggestions.Count > 0
+                    ? "Prueba con: " + string.Join(", ", _lastSearchResponse.DidYouMeanSuggestions)
+                    : "Pulsa 'Ayuda ?' arriba para explorar por objetivos cotidianos";
+                _fontRenderer.DrawTextCentered(FitSelectorText(sug, lw - 20),
+                    lx + lw / 2, FirstRow + 74, Palette.AccentText);
+                _fontRenderer.DrawTextCentered("Pulsa Esc o × para limpiar la búsqueda",
+                    lx + lw / 2, FirstRow + 100, Palette.Secondary * 0.75f);
+            }
+
+            for (int v = startVis; !_showKeybinds && !_showGuidedDiscovery && v < endVis; v++)
             {
                 int i = _visibleIndices[v];
                 var item = _settingItems[i];
@@ -779,10 +1026,16 @@ namespace Nullscent.Screens
 
                 if (item.IsHeader)
                 {
+                    bool collapsed = _collapsedHeaders.Contains(i) && string.IsNullOrEmpty(_searchQuery);
                     _fontRenderer.DrawBox(new Rectangle(lx, yPos - 5, lw, ih - 6), Palette.Panel);
                     _fontRenderer.DrawBox(new Rectangle(lx, yPos - 5, 3, ih - 6), Palette.Accent * 0.6f);
                     ui.Use(UiType.Section);
                     _fontRenderer.DrawText(item.Name, new Vector2(lx + 10, yPos + 4), Palette.AccentText, 1.0f);
+                    if (string.IsNullOrEmpty(_searchQuery))
+                    {
+                        ui.Use(UiType.Label);
+                        _fontRenderer.DrawTextRight(collapsed ? "[+]" : "[−]", lx + lw - 10, yPos + 5, Palette.Secondary);
+                    }
                     // Línea decorativa
                     var lineRect = new Rectangle(lx + 10, yPos + 22, lw - 20, 1);
                     _fontRenderer.DrawBox(lineRect, Palette.Text * 0.08f);
@@ -791,6 +1044,11 @@ namespace Nullscent.Screens
 
                 float progress = i < _hoverProgressArray.Length ? _hoverProgressArray[i] : 0.0f;
                 var itemRect = new Rectangle(lx, yPos - 5, lw, ih - 6);
+                if (itemRect.Contains(mouseState.Position))
+                {
+                    hoveredSettingIndex = i;
+                    hoveredSettingRect = itemRect;
+                }
 
                 // Animación hover
                 if (progress > 0.01f)
@@ -813,12 +1071,12 @@ namespace Nullscent.Screens
                     continue;
                 }
 
-                // Nombre
-                int selW = Math.Min(200, Math.Max(140, lw - 180));
-                ui.Use(UiType.Body);
+                // Nombre (reparto optimizado para evitar truncamientos "...")
+                int selW = Math.Min(164, Math.Max(126, lw - 230));
+                ui.Use(UiType.Label);
                 Color textColor = Color.Lerp(Palette.Secondary, Palette.Text, progress);
-                _fontRenderer.DrawText(FitSelectorText(item.Name, item.IsSelector ? lw - selW - 26 : item.IsSlider ? lw - 186 : lw - 156),
-                    new Vector2(lx + 10, yPos), textColor, 1.0f);
+                _fontRenderer.DrawText(FitSelectorText(item.Name, item.IsSelector ? lw - selW - 22 : item.IsSlider ? lw - 180 : lw - 150),
+                    new Vector2(lx + 10, yPos + 2), textColor, 1.0f);
 
                 if (item.IsSlider)
                 {
@@ -1018,6 +1276,35 @@ namespace Nullscent.Screens
                 }
             }
 
+            // Retraso breve anti-parpadeo + soporte de foco por teclado para el tooltip descriptivo estilo osu!
+            int activeTipIdx = hoveredSettingIndex >= 0 ? hoveredSettingIndex : _focusedSettingIndex;
+            if (activeTipIdx >= 0)
+            {
+                if (activeTipIdx != _tooltipCandidateIndex)
+                {
+                    _tooltipCandidateIndex = activeTipIdx;
+                    _tooltipHoverSeconds = 0.0;
+                }
+                else if (_tooltipHoverSeconds < TooltipDelaySeconds)
+                {
+                    _tooltipHoverSeconds += gameTime.ElapsedGameTime.TotalSeconds;
+                }
+            }
+            else
+            {
+                _tooltipCandidateIndex = -1;
+                _tooltipHoverSeconds = 0.0;
+            }
+
+            if (activeOpenSelector == null && !_showKeybinds && !_showGuidedDiscovery &&
+                activeTipIdx >= 0 && _tooltipHoverSeconds >= TooltipDelaySeconds &&
+                _registry.TryGetByItemIndex(activeTipIdx, out var tipDesc) && tipDesc != null &&
+                !string.IsNullOrWhiteSpace(tipDesc.Description))
+            {
+                Rectangle tipAnchor = hoveredSettingIndex >= 0 ? hoveredSettingRect : new Rectangle(lx, FirstRow + 40, lw, ih);
+                DrawSettingTooltip(ui, tipDesc, tipAnchor);
+            }
+
             // Tooltip flotante de la barra lateral de íconos (dibujado encima de las filas)
             if (hoveredSidebarSection >= 0 && hoveredSidebarSection < _sections.Count)
             {
@@ -1036,6 +1323,123 @@ namespace Nullscent.Screens
             ui.Use(UiType.Section);
             _fontRenderer.DrawTextCentered("Cerrar", close.Center.X, close.Center.Y, close.Contains(mouseState.Position) ? Palette.OnAccent : Palette.Text);
             spriteBatch.End();
+        }
+
+        private void DrawSettingTooltip(UiContext ui, Core.Settings.SettingDescriptor desc, Rectangle rowRect)
+        {
+            int panelRight = (int)_currentX + (int)PANEL_WIDTH;
+            int availRight = _game.WindowWidth - panelRight - 18;
+            int tipW = availRight >= 220 ? Math.Min(350, availRight) : Math.Min(350, _game.WindowWidth - 24);
+            int innerW = tipW - 22;
+
+            string? matchReason = null;
+            if (_searchQuery.Length > 0 && _lastSearchResponse != null)
+                _lastSearchResponse.MatchReasons.TryGetValue(desc.ItemIndex, out matchReason);
+
+            // Caché de líneas envueltas: 0 asignaciones en Draw mientras el cursor/foco permanece en el mismo ajuste
+            if (_cachedTooltipIndex != desc.ItemIndex || _cachedTooltipWidth != innerW || !string.Equals(_cachedTooltipReasonKey, matchReason, StringComparison.Ordinal))
+            {
+                _cachedTooltipIndex = desc.ItemIndex;
+                _cachedTooltipWidth = innerW;
+                _cachedTooltipReasonKey = matchReason;
+                ui.Use(UiType.Label);
+                FillWrappedLines(desc.Semantic?.SimpleDescription ?? desc.Description, innerW, _cachedTooltipDescLines);
+                FillWrappedLines(desc.Semantic?.Clarification ?? "", innerW, _cachedTooltipClarifLines);
+                FillWrappedLines(matchReason ?? "", innerW, _cachedTooltipReasonLines);
+            }
+
+            bool needsRestart = desc.ApplyBehavior == Core.Settings.SettingApplyBehavior.RestartRequired;
+            bool modifiesScore = desc.Semantic?.ModifiesScoringRules == true;
+            bool hasPath = !string.IsNullOrWhiteSpace(desc.Semantic?.CategoryPath);
+            int lineH = 18;
+            int tipH = 34
+                + (hasPath ? 16 : 0)
+                + _cachedTooltipDescLines.Count * lineH
+                + (_cachedTooltipClarifLines.Count > 0 ? 6 + _cachedTooltipClarifLines.Count * lineH : 0)
+                + (_cachedTooltipReasonLines.Count > 0 ? 6 + _cachedTooltipReasonLines.Count * lineH : 0)
+                + (needsRestart ? 20 : 0)
+                + (modifiesScore ? 20 : 0)
+                + 12;
+
+            int tipX = availRight >= 220 ? panelRight + 10 : Math.Max(12, _game.WindowWidth - tipW - 12);
+            int tipY = availRight >= 220
+                ? Math.Clamp(rowRect.Y - 4, 14, Math.Max(14, _game.WindowHeight - tipH - 14))
+                : Math.Max(14, _game.WindowHeight - tipH - 14);
+
+            var rect = new Rectangle(tipX, tipY, tipW, tipH);
+            _fontRenderer.DrawBox(rect, Palette.Panel * 0.97f);
+            _fontRenderer.DrawBox(new Rectangle(rect.X, rect.Y, 3, rect.Height), Palette.Accent);
+            _fontRenderer.DrawBoxBorder(rect, Palette.Accent * 0.85f, 1);
+
+            int cy = rect.Y + 8;
+            ui.Use(UiType.Section);
+            _fontRenderer.DrawText(_fontRenderer.FitText(desc.DisplayName, innerW), new Vector2(rect.X + 12, cy), Palette.AccentText, 1.0f);
+            cy += 22;
+
+            if (hasPath)
+            {
+                ui.Use(UiType.Micro);
+                _fontRenderer.DrawText(desc.Semantic!.CategoryPath, new Vector2(rect.X + 12, cy), Palette.Secondary, 1.0f);
+                cy += 16;
+            }
+
+            ui.Use(UiType.Label);
+            for (int i = 0; i < _cachedTooltipDescLines.Count; i++)
+            {
+                _fontRenderer.DrawText(_cachedTooltipDescLines[i], new Vector2(rect.X + 12, cy), Palette.Text * 0.94f, 1.0f);
+                cy += lineH;
+            }
+            if (_cachedTooltipClarifLines.Count > 0)
+            {
+                cy += 5;
+                for (int i = 0; i < _cachedTooltipClarifLines.Count; i++)
+                {
+                    _fontRenderer.DrawText(_cachedTooltipClarifLines[i], new Vector2(rect.X + 12, cy), Palette.Secondary, 1.0f);
+                    cy += lineH;
+                }
+            }
+            if (_cachedTooltipReasonLines.Count > 0)
+            {
+                cy += 5;
+                for (int i = 0; i < _cachedTooltipReasonLines.Count; i++)
+                {
+                    _fontRenderer.DrawText(_cachedTooltipReasonLines[i], new Vector2(rect.X + 12, cy), Palette.AccentText * 0.9f, 1.0f);
+                    cy += lineH;
+                }
+            }
+            if (needsRestart)
+            {
+                _fontRenderer.DrawText("Requiere reiniciar Nullscent para aplicarse.", new Vector2(rect.X + 12, cy + 2), Palette.Warning, 1.0f);
+                cy += 20;
+            }
+            if (modifiesScore)
+            {
+                _fontRenderer.DrawText("Modifica reglas: no cuenta para récords normales.", new Vector2(rect.X + 12, cy + 2), Palette.Warning, 1.0f);
+            }
+        }
+
+        private void FillWrappedLines(string text, int maxWidth, List<string> target)
+        {
+            target.Clear();
+            if (string.IsNullOrWhiteSpace(text) || maxWidth <= 40) return;
+            string[] words = text.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            var current = new StringBuilder(64);
+            for (int i = 0; i < words.Length; i++)
+            {
+                string candidate = current.Length == 0 ? words[i] : $"{current} {words[i]}";
+                if (current.Length > 0 && _fontRenderer.MeasureText(candidate).X > maxWidth)
+                {
+                    target.Add(current.ToString());
+                    current.Clear();
+                    current.Append(words[i]);
+                }
+                else
+                {
+                    if (current.Length > 0) current.Append(' ');
+                    current.Append(words[i]);
+                }
+            }
+            if (current.Length > 0) target.Add(current.ToString());
         }
 
         private void DrawSearchIcon(Rectangle bounds, Color color)
@@ -1103,11 +1507,32 @@ namespace Nullscent.Screens
                     _fontRenderer.DrawBox(new Rectangle(cx + 4, cy - 7, 5, 8), accent * 0.85f);
                     break;
 
-                default: // AUDIO: altavoz geométrico + ondas sonoras
+                case 6: // PRÁCTICA: metrónomo / bucle A-B minimalista
+                    _fontRenderer.DrawBoxBorder(new Rectangle(cx - 8, cy - 8, 16, 16), color, 1);
+                    _fontRenderer.DrawBox(new Rectangle(cx - 5, cy + 4, 10, 2), color);
+                    _fontRenderer.DrawBox(new Rectangle(cx - 1, cy - 6, 2, 10), accent);
+                    _fontRenderer.DrawBox(new Rectangle(cx + 2, cy - 4, 3, 3), accent);
+                    break;
+
+                case 7: // HUD: marco con bloques de widgets
+                    _fontRenderer.DrawBoxBorder(new Rectangle(cx - 10, cy - 8, 20, 16), color, 1);
+                    _fontRenderer.DrawBox(new Rectangle(cx - 8, cy - 6, 6, 4), accent);
+                    _fontRenderer.DrawBox(new Rectangle(cx + 2, cy - 6, 6, 3), color * 0.8f);
+                    _fontRenderer.DrawBox(new Rectangle(cx - 5, cy + 3, 10, 3), accent * 0.85f);
+                    break;
+
+                case 8: // AUDIO: altavoz geométrico + ondas sonoras
                     _fontRenderer.DrawBox(new Rectangle(cx - 9, cy - 3, 4, 6), color);
                     _fontRenderer.DrawBox(new Rectangle(cx - 5, cy - 6, 4, 12), color);
                     _fontRenderer.DrawBox(new Rectangle(cx + 1, cy - 4, 2, 8), accent);
                     _fontRenderer.DrawBox(new Rectangle(cx + 5, cy - 7, 2, 14), accent * 0.75f);
+                    break;
+
+                default: // INTEGRACIONES (Discord / RPC): burbuja de estado conectada
+                    _fontRenderer.DrawBoxBorder(new Rectangle(cx - 9, cy - 7, 18, 12), color, 2);
+                    _fontRenderer.DrawBox(new Rectangle(cx - 5, cy - 3, 3, 3), accent);
+                    _fontRenderer.DrawBox(new Rectangle(cx + 2, cy - 3, 3, 3), accent);
+                    _fontRenderer.DrawBox(new Rectangle(cx - 3, cy + 5, 6, 2), color);
                     break;
             }
         }

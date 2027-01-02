@@ -72,7 +72,10 @@ internal static class StableBeatmapDatabase
                 if (rankedStatus > 7)
                     throw new InvalidDataException($"Invalid osu!.db ranked status {rankedStatus}.");
 
-                entry.ObjectCount = reader.ReadUInt16() + reader.ReadUInt16() + reader.ReadUInt16();
+                ushort circles = reader.ReadUInt16();
+                ushort sliders = reader.ReadUInt16();
+                ushort spinners = reader.ReadUInt16();
+                entry.ObjectCount = circles + sliders + spinners;
                 entry.LastWriteTimeUtcTicks = reader.ReadInt64();
                 float ar = reader.ReadSingle();
                 float keys = reader.ReadSingle();
@@ -148,6 +151,9 @@ internal static class StableBeatmapDatabase
                 if (entry.Mode == 3)
                 {
                     maniaCount++;
+                    // En osu!.db para Mode=3 (mania): circles = Tap Notes, sliders = Long Notes (cada LN = 1 objeto).
+                    entry.TapNoteCount = circles;
+                    entry.LongNoteCount = sliders;
                     // Raw chart parsing replaces this summary when calculating stars.
                     entry.Hash = hash;
                     entry.AudioFilename = IsFileName(audio) ? audio : string.Empty;

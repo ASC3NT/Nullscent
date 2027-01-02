@@ -12,7 +12,7 @@ namespace Nullscent
         [STAThread]
         public static void Main(string[] args)
         {
-            bool diagnosticRun = args.Length > 0 && (args[0] == "--analytics-bench" || args[0] == "--library-bench" || args[0] == "--replay-bench" || args[0] == "--discord-bench");
+            bool diagnosticRun = args.Length > 0 && (args[0] == "--analytics-bench" || args[0] == "--library-bench" || args[0] == "--replay-bench" || args[0] == "--discord-bench" || args[0] == "--practice-bench" || args[0] == "--settings-bench" || args[0] == "--scores-bench");
 #if DEBUG
             diagnosticRun = diagnosticRun || (args.Length > 0 && (args[0] == "--skin-tests" ||
                 args[0] == "--analytics-visual-smoke" ||
@@ -78,6 +78,21 @@ namespace Nullscent
                 if (args.Length == 1 && args[0] == "--discord-bench")
                 {
                     Core.Discord.Phase8DiscordRpcSelfTests.RunDiscordBenchmark();
+                    return;
+                }
+                if (args.Length == 1 && args[0] == "--practice-bench")
+                {
+                    Core.Practice.Phase9PracticeSelfTests.RunPracticeBenchmark();
+                    return;
+                }
+                if (args.Length == 1 && args[0] == "--settings-bench")
+                {
+                    Core.Settings.Phase9LSettingsDiscoveryTests.RunSettingsBenchmark();
+                    return;
+                }
+                if (args.Length == 1 && args[0] == "--scores-bench")
+                {
+                    Core.Scores.Phase9NUnifiedScoreTests.RunBenchmark();
                     return;
                 }
 #if DEBUG

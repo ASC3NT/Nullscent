@@ -336,6 +336,62 @@ namespace Nullscent.Core.Analytics
             }).ToList();
         }
 
+        public static List<ColumnAnalyticsSummary> ComputeColumnSummariesFromSamples(
+            IReadOnlyList<HitErrorSample> samples, int keyCount, double rate = 1.0)
+        {
+            var result = new List<ColumnAnalyticsSummary>(Math.Max(1, keyCount));
+            if (samples == null || samples.Count == 0 || keyCount <= 0)
+                return result;
+
+            double safeRate = double.IsFinite(rate) && rate > 0 ? rate : 1.0;
+            var hits = new long[keyCount];
+            var misses = new long[keyCount];
+            var taps = new long[keyCount];
+            var heads = new long[keyCount];
+            var tails = new long[keyCount];
+            var sum = new double[keyCount];
+            var sumSq = new double[keyCount];
+
+            for (int i = 0; i < samples.Count; i++)
+            {
+                var s = samples[i];
+                if ((uint)s.Column >= (uint)keyCount) continue;
+                int c = s.Column;
+                if (s.NoteKind == HitNoteKind.Tap) taps[c]++;
+                else if (s.NoteKind == HitNoteKind.LongNoteHead) heads[c]++;
+                else if (s.NoteKind == HitNoteKind.LongNoteTail) tails[c]++;
+
+                if (s.Result == Rulesets.Mania.Judgements.HitResult.Miss || !double.IsFinite(s.OffsetMs))
+                {
+                    misses[c]++;
+                    continue;
+                }
+
+                double normOff = s.OffsetMs / safeRate;
+                hits[c]++;
+                sum[c] += normOff;
+                sumSq[c] += normOff * normOff;
+            }
+
+            for (int c = 0; c < keyCount; c++)
+            {
+                double mean = hits[c] > 0 ? sum[c] / hits[c] : 0.0;
+                double variance = hits[c] > 1 ? Math.Max(0.0, (sumSq[c] / hits[c]) - mean * mean) : 0.0;
+                result.Add(new ColumnAnalyticsSummary
+                {
+                    Column = c,
+                    HitCount = hits[c],
+                    MissCount = misses[c],
+                    MeanOffsetMs = mean,
+                    StdDevMs = Math.Sqrt(variance),
+                    TapCount = taps[c],
+                    LnHeadCount = heads[c],
+                    LnTailCount = tails[c]
+                });
+            }
+            return result;
+        }
+
         public static TimingHistogram ComputeTimingHistogram(
             IReadOnlyList<HitErrorSample>? samples,
             double rate = 1.0,

@@ -131,6 +131,11 @@ namespace Nullscent.Core.Library
                             e.StarHalfTime = reader.ReadDouble();
                             e.StarDoubleTime = reader.ReadDouble();
                         }
+                        if ((flags & 16) != 0)
+                        {
+                            e.TapNoteCount = reader.ReadInt32();
+                            e.LongNoteCount = reader.ReadInt32();
+                        }
                     }
 
                     entries.Add(e);
@@ -206,7 +211,8 @@ namespace Nullscent.Core.Library
                             bool hasBg = e.BackgroundFilename != null;
                             bool hasTags = e.Tags != null;
                             bool hasStars = e.StarNormal.HasValue && e.StarHalfTime.HasValue && e.StarDoubleTime.HasValue;
-                            byte flags = (byte)((hasBg ? 1 : 0) | (hasTags ? 2 : 0) | (e.RatingChecked ? 4 : 0) | (hasStars ? 8 : 0));
+                            bool hasComposition = e.TapNoteCount.HasValue && e.LongNoteCount.HasValue;
+                            byte flags = (byte)((hasBg ? 1 : 0) | (hasTags ? 2 : 0) | (e.RatingChecked ? 4 : 0) | (hasStars ? 8 : 0) | (hasComposition ? 16 : 0));
                             writer.Write(flags);
                             if (hasBg) writer.Write(e.BackgroundFilename!);
                             if (hasTags) writer.Write(e.Tags!);
@@ -216,6 +222,11 @@ namespace Nullscent.Core.Library
                                 writer.Write(e.StarNormal!.Value);
                                 writer.Write(e.StarHalfTime!.Value);
                                 writer.Write(e.StarDoubleTime!.Value);
+                            }
+                            if (hasComposition)
+                            {
+                                writer.Write(e.TapNoteCount!.Value);
+                                writer.Write(e.LongNoteCount!.Value);
                             }
                         }
                     }

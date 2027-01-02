@@ -317,6 +317,7 @@ namespace Nullscent.Core
 
         public bool UseReducedGameplayEffects => Settings.MyPcSucks;
         public bool DrawHitLighting => Settings.ShowHitLighting && !Settings.MyPcSucks;
+        public Practice.ColumnPracticeConfig ColumnPractice => Settings.ColumnPractice;
 
         public bool ShowHitLighting
         {

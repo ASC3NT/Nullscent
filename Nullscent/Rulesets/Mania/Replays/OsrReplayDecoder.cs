@@ -161,14 +161,21 @@ namespace Nullscent.Rulesets.Mania.Replays
             if ((flags & (1 << 1)) != 0) list.Add("EZ");
             if ((flags & (1 << 3)) != 0) list.Add("HD");
             if ((flags & (1 << 4)) != 0) list.Add("HR");
-            if ((flags & (1 << 6)) != 0) list.Add("DT");
+            if ((flags & (1 << 5)) != 0) list.Add("SD");
+            if ((flags & (1 << 9)) != 0) list.Add("NC");
+            else if ((flags & (1 << 6)) != 0) list.Add("DT");
             if ((flags & (1 << 8)) != 0) list.Add("HT");
             if ((flags & (1 << 10)) != 0) list.Add("FL");
             if ((flags & (1 << 11)) != 0) list.Add("AT");
+            if ((flags & (1 << 14)) != 0) list.Add("PF");
+            if ((flags & (1 << 20)) != 0) list.Add("FI");
             if ((flags & (1 << 21)) != 0) list.Add("RD");
+            if ((flags & (1 << 25)) != 0) list.Add("CO");
+            if ((flags & (1 << 29)) != 0) list.Add("V2");
             if ((flags & (1 << 30)) != 0) list.Add("MR");
 
-            double rate = (flags & (1 << 6)) != 0 ? 1.5 : (flags & (1 << 8)) != 0 ? 0.75 : 1.0;
+            double rate = ((flags & (1 << 6)) != 0 || (flags & (1 << 9)) != 0) ? 1.5
+                : (flags & (1 << 8)) != 0 ? 0.75 : 1.0;
             bool isScoreV2 = (flags & (1 << 29)) != 0;
             bool isAuto = (flags & (1 << 11)) != 0;
             return (list.Count > 0 ? string.Join(",", list) : "None", rate, isScoreV2, isAuto);

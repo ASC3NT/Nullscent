@@ -11,6 +11,26 @@ internal sealed record StableLibrary(string Root, string? Songs, string? Skins)
 {
     internal string DatabasePath => Path.Combine(Root, "osu!.db");
 
+    internal static string? DetectDefaultPath()
+    {
+        string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        string progFilesX86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
+        string[] candidates =
+        {
+            string.IsNullOrWhiteSpace(localAppData) ? "" : Path.Combine(localAppData, "osu!"),
+            @"C:\osu!",
+            string.IsNullOrWhiteSpace(progFilesX86) ? "" : Path.Combine(progFilesX86, "osu!")
+        };
+
+        foreach (string dir in candidates)
+        {
+            if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir)) continue;
+            if (File.Exists(Path.Combine(dir, "osu!.exe")) || File.Exists(Path.Combine(dir, "scores.db")) || Directory.Exists(Path.Combine(dir, "Songs")))
+                return dir;
+        }
+        return null;
+    }
+
     internal static StableLibrary Open(string value)
     {
         string path = Path.GetFullPath(Environment.ExpandEnvironmentVariables(value.Trim().Trim('"')));

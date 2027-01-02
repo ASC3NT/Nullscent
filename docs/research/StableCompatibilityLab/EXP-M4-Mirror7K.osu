@@ -1,0 +1,52 @@
+osu file format v14
+
+[General]
+AudioFilename: silence.wav
+AudioLeadIn: 2000
+PreviewTime: 0
+Countdown: 0
+SampleSet: Normal
+StackLeniency: 0.7
+Mode: 3
+LetterboxInBreaks: 0
+SpecialStyle: 0
+WidescreenStoryboard: 0
+
+[Metadata]
+Title: StableCompatibilityLab
+TitleUnicode: StableCompatibilityLab
+Artist: NullscentLab
+ArtistUnicode: NullscentLab
+Creator: NullscentLab
+Version: EXP-M4 Mirror 7K Odd
+Source:
+Tags: nullscent lab compatibility
+BeatmapID: 0
+BeatmapSetID: -1
+
+[Difficulty]
+HPDrainRate: 1
+CircleSize: 7
+OverallDifficulty: 8
+ApproachRate: 5
+SliderMultiplier: 1.4
+SliderTickRate: 1
+
+[TimingPoints]
+0,400,4,1,0,100,1,0
+
+[HitObjects]
+36,192,2000,1,0,0:0:0:0:
+109,192,2600,1,0,0:0:0:0:
+182,192,3200,1,0,0:0:0:0:
+256,192,3800,128,0,4100:0:0:0:0:
+329,192,4800,1,0,0:0:0:0:
+402,192,5400,1,0,0:0:0:0:
+475,192,6000,1,0,0:0:0:0:
+36,192,7000,1,0,0:0:0:0:
+109,192,7600,1,0,0:0:0:0:
+182,192,8200,1,0,0:0:0:0:
+256,192,8800,128,0,9100:0:0:0:0:
+329,192,9800,1,0,0:0:0:0:
+402,192,10400,1,0,0:0:0:0:
+475,192,11000,1,0,0:0:0:0:

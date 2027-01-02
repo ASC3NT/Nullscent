@@ -1,0 +1,54 @@
+osu file format v14
+
+[General]
+AudioFilename: silence.wav
+AudioLeadIn: 2000
+PreviewTime: 0
+Countdown: 0
+SampleSet: Normal
+StackLeniency: 0.7
+Mode: 3
+LetterboxInBreaks: 0
+SpecialStyle: 0
+WidescreenStoryboard: 0
+
+[Metadata]
+Title: StableCompatibilityLab
+TitleUnicode: StableCompatibilityLab
+Artist: NullscentLab
+ArtistUnicode: NullscentLab
+Creator: NullscentLab
+Version: EXP-M1 EarlyMiss Gap90 (4K)
+Source:
+Tags: nullscent lab compatibility
+BeatmapID: 0
+BeatmapSetID: -1
+
+[Difficulty]
+HPDrainRate: 1
+CircleSize: 4
+OverallDifficulty: 8
+ApproachRate: 5
+SliderMultiplier: 1.4
+SliderTickRate: 1
+
+[TimingPoints]
+0,400,4,1,0,100,1,0
+
+[HitObjects]
+64,192,2000,1,0,0:0:0:0:
+64,192,2090,1,0,0:0:0:0:
+64,192,4500,1,0,0:0:0:0:
+64,192,4590,1,0,0:0:0:0:
+64,192,7000,1,0,0:0:0:0:
+64,192,7090,1,0,0:0:0:0:
+64,192,9500,1,0,0:0:0:0:
+64,192,9590,1,0,0:0:0:0:
+64,192,12000,1,0,0:0:0:0:
+64,192,12090,1,0,0:0:0:0:
+64,192,14500,1,0,0:0:0:0:
+64,192,14590,1,0,0:0:0:0:
+64,192,17000,1,0,0:0:0:0:
+64,192,17090,1,0,0:0:0:0:
+64,192,19500,1,0,0:0:0:0:
+64,192,19590,1,0,0:0:0:0:

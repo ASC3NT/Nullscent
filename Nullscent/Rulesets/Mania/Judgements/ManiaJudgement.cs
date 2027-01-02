@@ -308,23 +308,36 @@ namespace Nullscent.Rulesets.Mania.Judgements
         /// <summary>
         /// Evaluates a combined osu!stable ScoreV1 hold-note judgement from head press offset and tail release offset.
         /// Reference: osu-wiki Gameplay/Judgement/osu!mania (HitCircleManiaLong.cs).
+        /// When <paramref name="isOverhold"/> is true (key still held past the late tail window),
+        /// osu!stable evaluates the combined error at the Meh boundary without emitting Miss.
         /// </summary>
-        public HitResult JudgeStableHoldCombined(double headOffset, double tailOffset, bool wasBroken)
+        public HitResult JudgeStableHoldCombined(double headOffset, double tailOffset, bool wasBroken, bool isOverhold = false)
         {
             // The stored +0.5 represents the rounding boundary for one input;
             // do not multiply that half-millisecond when combining two rounded errors.
             double okWindow = StableLimit(HitResult.Ok);
             double mehWindow = StableLimit(HitResult.Meh);
             headOffset = Math.Round(headOffset, MidpointRounding.AwayFromZero);
-            tailOffset = Math.Round(tailOffset, MidpointRounding.AwayFromZero);
 
-            // Late MEH release is impossible -> Miss.
-            if (tailOffset > okWindow)
-                return HitResult.Miss;
+            if (isOverhold)
+            {
+                // Experimentally verified against osu!stable (EXP-M2 Overhold + 656-replay corpus):
+                // holding past the late release boundary evaluates combinedError = |head| + mehWindow
+                // without triggering the late-release Miss guard.
+                tailOffset = mehWindow;
+            }
+            else
+            {
+                tailOffset = Math.Round(tailOffset, MidpointRounding.AwayFromZero);
 
-            // Released before the tail's early MEH window -> not a tail release (treated as hold break).
-            if (tailOffset < -mehWindow)
-                return HitResult.None;
+                // Late MEH release is impossible -> Miss.
+                if (tailOffset > okWindow)
+                    return HitResult.Miss;
+
+                // Released before the tail's early MEH window -> not a tail release (treated as hold break).
+                if (tailOffset < -mehWindow)
+                    return HitResult.None;
+            }
 
             // Releasing during body or missing the head caps the combined judgement at MEH.
             if (wasBroken)

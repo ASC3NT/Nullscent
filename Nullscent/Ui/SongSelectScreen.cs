@@ -7,10 +7,12 @@ using Nullscent.Audio;
 using Nullscent.Beatmap;
 using Nullscent.Config;
 using Nullscent.Core;
+using Nullscent.Core.Scores;
 using Nullscent.Gameplay;
 using Nullscent.IO;
 using Nullscent.Screens;
 using Nullscent.Rulesets.Mania.Mods;
+using Nullscent.UI.SongSelect;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -288,6 +290,8 @@ namespace Nullscent.UI
         private CancellationTokenSource? _previewAudioCancellation;
         private double _previewStart;
         private List<LocalScore> _selectedScores = new();
+        private SongSelectLeftPanelComponent? _leftPanel;
+        private readonly SongSelectLeftPanelState _leftPanelState = new();
         private ManiaGameplayRuleset? _lastRankingsRuleset;
 
         private int MaxCarouselScroll => Math.Max(0, _carouselItems.Count -
@@ -810,23 +814,10 @@ namespace Nullscent.UI
                     _showModsOverlay = true;
                 }
                 bool leftClickNow = currentMouseState.LeftButton == ButtonState.Pressed && _prevMouseState.LeftButton == ButtonState.Released;
-                if (leftClickNow && _songList?.SelectedDifficulty is { } activeDiff)
+                int wheelDelta = currentMouseState.ScrollWheelValue - _prevMouseState.ScrollWheelValue;
+                if (_leftPanel != null && _songList?.SelectedDifficulty is { } activeDiff)
                 {
-                    if (_favButtonBounds.Contains(currentMouseState.Position))
-                        ToggleFavorite(activeDiff);
-                    else if (_practiceListButtonBounds.Contains(currentMouseState.Position))
-                        TogglePracticeList(activeDiff);
-                    else
-                    {
-                        for (int sIdx = 0; sIdx < _visibleScoreCards && sIdx < _selectedScores.Count; sIdx++)
-                        {
-                            if (_scoreCardBounds[sIdx].Contains(currentMouseState.Position))
-                            {
-                                OpenSavedScoreResults(_selectedScores[sIdx], _songList.SelectedBeatmapSet!, activeDiff);
-                                break;
-                            }
-                        }
-                    }
+                    _leftPanel.HandleInput(currentMouseState.Position, leftClickNow, wheelDelta, currentKeyboardState, _previousKeyboardState);
                 }
 
                 // Tecla F1 para abrir mods
@@ -1509,7 +1500,14 @@ namespace Nullscent.UI
                         {
                             string ext = System.IO.Path.GetExtension(file);
                             if (ext.Equals(".nsr", StringComparison.OrdinalIgnoreCase) || ext.Equals(".osr", StringComparison.OrdinalIgnoreCase))
+                            {
+                                if (ext.Equals(".osr", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    UnifiedScoreLibraryService.Instance.ImportOsrFiles(new[] { file });
+                                    _leftPanelState.Invalidate();
+                                }
                                 Volatile.Write(ref _pendingReplayImportPath, file);
+                            }
                             else
                                 _game.FileDropManager.ImportFile(file);
                         }
@@ -1652,8 +1650,10 @@ namespace Nullscent.UI
                     ? $"Estrellas: {progress.Current:N0}/{progress.Total:N0}" + (progress.EstimatedRemaining is { } eta
                         ? $" · ~{FormatDuration(eta)} restantes" : "")
                     : $"Actualizando biblioteca: {progress.Current:N0} mapas revisados";
-                ui.Use(UiType.Section);
-                ui.Font.DrawText(status, 18, screenHeight - 53, palette.Secondary);
+                ui.Use(UiType.Label);
+                var pillRect = new Rectangle(20, screenHeight - 58, Math.Min(360, screenWidth - 40), 20);
+                ui.Font.DrawBox(pillRect, palette.Bar * 0.90f);
+                ui.Font.DrawText(ui.Font.FitText(status, pillRect.Width - 12), pillRect.X + 6, pillRect.Y + 2, palette.Secondary);
             }
         }
 
@@ -1740,14 +1740,7 @@ namespace Nullscent.UI
         // updates and rate changes never need an explicit invalidation pass.
         private readonly Dictionary<double, string> _starLabels = new();
         private readonly Dictionary<(int, double, float, float), (string Keys, string Stats)> _rowLabels = new();
-        private (int Keys, string Name, double Bpm, int Length, int Objects, float Od, float Hp) _details;
-        private string _nameLabel = "", _statsLabel = "", _odLabel = "", _hpLabel = "";
         private readonly Dictionary<(SortMode, GroupMode), string> _sortGroupLabels = new();
-        private readonly (LocalScore? Score, string Text, string Grade)[] _rankLabels = new (LocalScore?, string, string)[3];
-        private readonly Rectangle[] _scoreCardBounds = new Rectangle[3];
-        private int _visibleScoreCards;
-        private Rectangle _favButtonBounds;
-        private Rectangle _practiceListButtonBounds;
 
         private string FormatStars(double? stars)
         {
@@ -1757,190 +1750,108 @@ namespace Nullscent.UI
             return _starLabels[rating] = $"{rating:F2}★";
         }
 
+        private void EnsureLeftPanelInitialized()
+        {
+            if (_leftPanel != null) return;
+            _leftPanel = new SongSelectLeftPanelComponent(_leftPanelState, new SongSelectLeftPanelCallbacks
+            {
+                OpenScoreDetails = score =>
+                {
+                    var diff = _songList?.SelectedDifficulty;
+                    if (diff == null) return;
+                    OpenUnifiedScoreOverlayFor(diff, score, UnifiedScoreHistoryOverlay.OverlayTab.History);
+                },
+                OpenExpandedHistory = () =>
+                {
+                    var diff = _songList?.SelectedDifficulty;
+                    OpenUnifiedScoreOverlayFor(diff, null, UnifiedScoreHistoryOverlay.OverlayTab.History);
+                },
+                ToggleFavorite = () =>
+                {
+                    if (_songList?.SelectedDifficulty is { } d) ToggleFavorite(d);
+                },
+                TogglePracticeList = () =>
+                {
+                    if (_songList?.SelectedDifficulty is { } d) TogglePracticeList(d);
+                },
+                ApplySuggestedRate = rate =>
+                {
+                    SetCustomRate(rate);
+                    _leftPanelState.Invalidate();
+                    _game.Notify($"Velocidad ajustada a {_starRate:0.00}x por sugerencia de práctica.");
+                },
+                SelectBeatmapByPath = path => SelectDifficultyByPath(path),
+                DismissRecommendation = recId =>
+                {
+                    _game.RecommendationEngine.Dismiss(recId);
+                    _leftPanelState.Invalidate();
+                }
+            });
+        }
+
+        private void OpenUnifiedScoreOverlayFor(BeatmapDifficulty? diff, UnifiedScoreEntry? preselect, UnifiedScoreHistoryOverlay.OverlayTab tab)
+        {
+            var candidates = _songList?.FilteredBeatmapSets.SelectMany(s => s.Difficulties).ToList();
+            _game.OpenUnifiedScoreHistory(
+                diff,
+                _starRate,
+                candidates,
+                preselect,
+                tab,
+                onPlayReplay: entry =>
+                {
+                    if (!string.IsNullOrEmpty(entry.ReplayPath) && System.IO.File.Exists(entry.ReplayPath))
+                        Volatile.Write(ref _pendingReplayImportPath, entry.ReplayPath);
+                },
+                onApplyRate: rate =>
+                {
+                    SetCustomRate(rate);
+                    _leftPanelState.Invalidate();
+                },
+                onSelectBeatmapPath: SelectDifficultyByPath);
+        }
+
+        private void SelectDifficultyByPath(string filePath)
+        {
+            if (_songList == null || string.IsNullOrWhiteSpace(filePath)) return;
+            if (_songList.TrySelectDifficultyByPath(filePath))
+            {
+                RebuildCarouselItems();
+                ScrollToSelected(snapSmooth: true);
+                _leftPanelState.Invalidate();
+            }
+        }
+
         private void DrawMetadataPanel(UiContext ui, int screenWidth, int screenHeight, int offsetX)
         {
             if (_songList == null)
                 return;
 
+            EnsureLeftPanelInitialized();
+
             var palette = ui.Theme.Colors;
             int panelX = 20 + offsetX;
             var (panelWidth, _, _) = GetAdaptiveSplit(screenWidth, screenHeight);
-            int panelHeight = screenHeight - 120;
+            int panelHeight = screenHeight - (_game.LibraryIndex.ShowIndexingProgress ? 144 : 120);
             int panelY = 80;
-
             var panelRect = new Rectangle(panelX, panelY, panelWidth, panelHeight);
-            ui.Font.DrawBox(panelRect, palette.Panel);
-            ui.Font.DrawBoxBorder(panelRect, Color.White * 0.1f, 1);
 
             var selectedSet = _songList.SelectedBeatmapSet;
             if (selectedSet == null)
             {
+                ui.Font.DrawBox(panelRect, palette.Panel);
+                ui.Font.DrawBoxBorder(panelRect, palette.Outline, 1);
                 ui.Use(UiType.Lead);
-                ui.Font.DrawTextCentered("No beatmap selected", panelX + panelWidth / 2, panelY + panelHeight / 2, palette.Secondary);
+                ui.Font.DrawTextCentered("Ningún beatmap seleccionado", panelX + panelWidth / 2, panelY + panelHeight / 2, palette.Secondary);
                 return;
             }
 
-            int x = panelX + 20;
-            int y = panelY + 20;
-
-            // Renderizar miniatura del fondo si está disponible (aspecto premium)
-            if (_currentBackgroundTexture != null)
-            {
-                int imgW = panelWidth - 40;
-                int imgH = Math.Min((int)(imgW * 0.40f), Math.Max(70, panelHeight - 280)); // 2.5:1 ratio, compacto en 800x600
-                var destRect = new Rectangle(x, y, imgW, imgH);
-                float ratio = imgW / (float)Math.Max(1, imgH);
-                int sourceWidth = Math.Min(_currentBackgroundTexture.Width, (int)(_currentBackgroundTexture.Height * ratio));
-                int sourceHeight = Math.Min(_currentBackgroundTexture.Height, (int)(_currentBackgroundTexture.Width / ratio));
-                var crop = new Rectangle((_currentBackgroundTexture.Width - sourceWidth) / 2,
-                    (_currentBackgroundTexture.Height - sourceHeight) / 2, Math.Max(1, sourceWidth), Math.Max(1, sourceHeight));
-                _spriteBatch.Draw(_currentBackgroundTexture, destRect, crop, Color.White * 0.85f);
-                ui.Font.DrawBoxBorder(destRect, palette.Accent * 0.7f, 2);
-                y += imgH + 15;
-            }
-
-            // Título y artista
-            ui.Use(UiType.SongTitle);
-            ui.Font.DrawText(ui.Font.FitText(selectedSet.DisplayTitle, panelWidth - 40), x, y, palette.Text);
-            y += 26;
-            ui.Use(UiType.Body);
-            ui.Font.DrawText(ui.Font.FitText(selectedSet.DisplayArtist, panelWidth - 40), x, y, palette.Secondary);
-            y += 24;
-
-            // Metadata de la dificultad seleccionada
             var selectedDiff = _songList.SelectedDifficulty;
-            if (selectedDiff != null)
-            {
-                ui.Use(UiType.Lead);
-                double effectiveBpm = selectedDiff.BPM * _starRate;
-                int effectiveLength = (int)Math.Round(selectedDiff.Length / Math.Max(0.5, _starRate));
-                var details = (selectedDiff.KeyCount, selectedDiff.DifficultyName, effectiveBpm, effectiveLength,
-                    selectedDiff.ObjectCount, selectedDiff.OverallDifficulty, selectedDiff.HPDrainRate);
-                if (_details != details)
-                {
-                    _details = details;
-                    _nameLabel = $"{_details.Keys}K · {_details.Name}";
-                    string rateSuffix = Math.Abs(_starRate - 1.0) >= 0.005 ? $"   |   Rate: {_starRate:0.00}x" : "";
-                    _statsLabel = $"BPM: {_details.Bpm:F0}   |   Length: {FormatTime(_details.Length)}   |   Objects: {_details.Objects}{rateSuffix}";
-                    _odLabel = $"{_details.Od:F1}";
-                    _hpLabel = $"{_details.Hp:F1}";
-                }
-                ui.Font.DrawText(ui.Font.FitText(_nameLabel, panelWidth - 118), x, y, palette.AccentText);
-                ui.Font.DrawTextRight(FormatStars(selectedDiff.StarRatings?.AtRate(_starRate)), panelX + panelWidth - 20, y, palette.Rating);
-                y += 30;
-
-                ui.Use(UiType.Section);
-                ui.Font.DrawText("DIFFICULTY STATS:", x, y, palette.AccentText);
-                y += 20;
-
-                // Dibujar barras de progreso para OD y HP adaptadas al ancho del panel (sin desbordar en 800x600)
-                int innerWidth = Math.Max(160, panelWidth - 40);
-                int halfWidth = (innerWidth - 16) / 2;
-                int statBarW = Math.Clamp(halfWidth - 74, 48, 140);
-                int statBarH = 10;
-                int hpStartX = x + halfWidth + 16;
-
-                // BPM y Duración
-                ui.Use(UiType.Label);
-                ui.Font.DrawText(ui.Font.FitText(_statsLabel, innerWidth), x, y, palette.Secondary);
-                y += 18;
-
-                // Overall Difficulty (OD)
-                ui.Font.DrawText("OD", x, y, palette.Secondary);
-                var odBgRect = new Rectangle(x + 30, y + 3, statBarW, statBarH);
-                ui.Font.DrawBox(odBgRect, palette.Track);
-                var odFillRect = new Rectangle(x + 30, y + 3, (int)(statBarW * Math.Clamp(selectedDiff.OverallDifficulty / 10.0, 0.0, 1.0)), statBarH);
-                ui.Font.DrawBox(odFillRect, palette.Accent);
-                ui.Font.DrawText(_odLabel, x + 30 + statBarW + 8, y, palette.Text);
-
-                // HP Drain
-                ui.Font.DrawText("HP", hpStartX, y, palette.Secondary);
-                var hpBgRect = new Rectangle(hpStartX + 30, y + 3, statBarW, statBarH);
-                ui.Font.DrawBox(hpBgRect, palette.Track);
-                var hpFillRect = new Rectangle(hpStartX + 30, y + 3, (int)(statBarW * Math.Clamp(selectedDiff.HPDrainRate / 10.0, 0.0, 1.0)), statBarH);
-                ui.Font.DrawBox(hpFillRect, palette.Highlight);
-                ui.Font.DrawText(_hpLabel, hpStartX + 30 + statBarW + 8, y, palette.Text);
-
-                y += 24;
-
-                // Botones pulsables de Favorito y Lista de práctica (tamaño destacado)
-                int panelBottom = panelY + panelHeight - 10;
-                var mousePos = _game.GetUiMouseState().Position;
-                bool isFav = PracticeCollectionsStore.Instance.IsFavorite(selectedDiff);
-                bool inPractice = PracticeCollectionsStore.Instance.IsInList(PracticeCollectionsStore.DefaultPracticeList, selectedDiff);
-                int actionBtnW = Math.Max(110, (innerWidth - 12) / 2);
-                int actionBtnH = 34;
-                if (y + actionBtnH <= panelBottom)
-                {
-                    _favButtonBounds = new Rectangle(x, y, actionBtnW, actionBtnH);
-                    _practiceListButtonBounds = new Rectangle(x + actionBtnW + 12, y, actionBtnW, actionBtnH);
-                    bool favHovered = _favButtonBounds.Contains(mousePos);
-                    bool pracHovered = _practiceListButtonBounds.Contains(mousePos);
-                    UiButton.Draw(ui, _favButtonBounds, isFav ? "★ Favorito" : "☆ Favorito",
-                        active: isFav, hovered: favHovered, role: UiType.Section);
-                    ui.Font.DrawBoxBorder(_favButtonBounds, isFav || favHovered ? palette.Accent : palette.Outline, isFav || favHovered ? 2 : 1);
-                    UiButton.Draw(ui, _practiceListButtonBounds, inPractice ? "✓ En Práctica" : "+ Lista Práctica",
-                        active: inPractice, hovered: pracHovered, role: UiType.Section);
-                    ui.Font.DrawBoxBorder(_practiceListButtonBounds, inPractice || pracHovered ? palette.Accent : palette.Outline, inPractice || pracHovered ? 2 : 1);
-                    y += actionBtnH + 12;
-                }
-                else
-                {
-                    _favButtonBounds = Rectangle.Empty;
-                    _practiceListButtonBounds = Rectangle.Empty;
-                }
-
-                // Rankings locales clicables (abren pantalla completa de Results)
-                _visibleScoreCards = 0;
-                if (y + 20 > panelBottom) return;
-                ui.Use(UiType.Section);
-                ui.Font.DrawText(_settings.GameplayRuleset == ManiaGameplayRuleset.Stable
-                    ? "LOCAL RANKINGS · SCOREV1 (clic para ver detalles):" : "LOCAL RANKINGS · NORMALIZED (clic para ver detalles):", x, y, palette.AccentText);
-                y += 22;
-
-                var localScores = _selectedScores;
-                if (localScores.Count == 0)
-                {
-                    if (y + 14 <= panelBottom)
-                    {
-                        ui.Use(UiType.Label);
-                        ui.Font.DrawText(ui.Font.FitText("Sin registros aún (juega este mapa para guardar un récord)", innerWidth), x, y, palette.Muted);
-                    }
-                }
-                else
-                {
-                    int cardH = 36;
-                    int displayCount = Math.Min(3, localScores.Count);
-                    for (int i = 0; i < displayCount; i++)
-                    {
-                        if (y + cardH > panelBottom) break;
-                        var score = localScores[i];
-                        ref var rank = ref _rankLabels[i];
-                        if (rank.Score != score)
-                        {
-                            string modsStr = score.Mods == "None" ? "" : $" +{score.Mods}";
-                            rank = (score, $"#{i + 1}  {score.Score:N0}  ·  {score.Accuracy:F2}%  ·  {score.MaxCombo}x{modsStr}", score.Grade);
-                        }
-
-                        var cardRect = new Rectangle(x, y, innerWidth, cardH);
-                        _scoreCardBounds[i] = cardRect;
-                        _visibleScoreCards = i + 1;
-                        bool cardHovered = cardRect.Contains(mousePos);
-                        ui.Font.DrawBox(cardRect, cardHovered ? palette.Hover : palette.Control);
-                        ui.Font.DrawBoxBorder(cardRect, cardHovered ? palette.Accent : palette.Outline, cardHovered ? 2 : 1);
-
-                        Color gradeColor = score.Grade.Contains("SS") || score.Grade.Contains("S") ? palette.Rating : palette.Secondary;
-                        if (score.Grade.Contains("XH") || score.Grade.Contains("SH")) gradeColor = palette.Highlight;
-
-                        ui.Use(UiType.Section);
-                        ui.Font.DrawText(rank.Grade, cardRect.X + 10, cardRect.Y + 9, gradeColor);
-                        ui.Use(UiType.Label);
-                        ui.Font.DrawText(ui.Font.FitText(rank.Text, Math.Max(60, innerWidth - 110)), cardRect.X + 46, cardRect.Y + 10, palette.Text);
-                        ui.Font.DrawTextRight("Ver >", cardRect.Right - 10, cardRect.Y + 10, cardHovered ? palette.AccentText : palette.Secondary);
-                        y += cardH + 6;
-                    }
-                }
-            }
+            var candidates = _songList.FilteredBeatmapSets.Count > 0
+                ? _songList.FilteredBeatmapSets.SelectMany(s => s.Difficulties).ToList()
+                : null;
+            _leftPanelState.EnsureUpdated(selectedDiff, _starRate, _settings.EnablePracticeRecommendations, _game.RecommendationEngine, candidates);
+            _leftPanel!.Draw(ui, _spriteBatch, panelRect, selectedSet, selectedDiff, _currentBackgroundTexture, _starRate, _game.GetUiMouseState().Position);
         }
 
         internal static (Rectangle ImportButton, Rectangle ModsButton, int SortX, int SearchX) GetTopBarLayout(int screenWidth, int offsetY)

@@ -25,11 +25,42 @@ namespace Nullscent.Rulesets.Mania.UI.Drawables
         public Nullscent.Beatmap.Beatmap? Beatmap { get; set; }
         public double PlaybackRate { get; set; } = 1.0;
 
+        /// <summary>
+        /// Tiempo base de osu!mania para velocidad de scroll 1 sobre el recorrido por defecto (HitPosition 402/480).
+        /// Coincide exactamente con DrawableManiaRuleset.MAX_TIME_RANGE en osu!lazer (11485 ms).
+        /// </summary>
+        public const double OsuMaxTimeRangeMs = 11485.0;
+
+        /// <summary>
+        /// Fracción de recorrido por defecto de osu!stable (HitPosition 402 de 480 == (768 - 124.8) / 768).
+        /// </summary>
+        public const double OsuDefaultHitPositionRatio = 402.0 / 480.0;
+
+        /// <summary>
+        /// Calcula el TimeRange equivalente de osu!mania (en ms) para el recorrido por defecto (HitPosition 402/480).
+        /// Ejemplo: ScrollSpeed 28 -> 11485 / 28 = 410.18 ms.
+        /// </summary>
         internal static double CalculateScrollTime(double scrollSpeedSetting, double playbackRate = 1.0)
         {
-            double baseScrollTime = Math.Clamp(2000.0 - (scrollSpeedSetting - 1.0) * 45.0, 150.0, 2000.0);
+            double safeSpeed = double.IsFinite(scrollSpeedSetting) ? Math.Clamp(scrollSpeedSetting, 1.0, 40.0) : 20.0;
+            double baseScrollTime = OsuMaxTimeRangeMs / safeSpeed;
             double safeRate = double.IsFinite(playbackRate) && playbackRate > 0 ? playbackRate : 1.0;
             return baseScrollTime * safeRate;
+        }
+
+        /// <summary>
+        /// Escala el TimeRange según la distancia real al receptor (HitPosition de la skin o configuración),
+        /// preservando exactamente la misma velocidad visual de caída que osu!mania independientemente de
+        /// HitPosition, dirección (downscroll/upscroll) o resolución.
+        /// </summary>
+        internal static double CalculateEffectiveScrollTime(double scrollSpeedSetting, double playbackRate,
+            double travelPixels, double playfieldHeightPixels)
+        {
+            double baseTime = CalculateScrollTime(scrollSpeedSetting, playbackRate);
+            double safeHeight = Math.Max(1.0, playfieldHeightPixels);
+            double defaultTravel = Math.Max(1.0, safeHeight * OsuDefaultHitPositionRatio);
+            double hitPositionScale = Math.Max(0.05, Math.Abs(travelPixels) / defaultTravel);
+            return baseTime * hitPositionScale;
         }
         public bool IsHiddenActive { get; set; }
         public int CurrentCombo { get; set; }
@@ -187,7 +218,9 @@ namespace Nullscent.Rulesets.Mania.UI.Drawables
         /// </summary>
         protected int CalculateYPosition(double objectTime, double currentTime, double scrollSpeedSetting, int receptorY, bool downScroll, int screenHeight)
         {
-            double scrollTime = CalculateScrollTime(scrollSpeedSetting, PlaybackRate);
+            double playfieldHeight = ScrollBottom > ScrollTop ? (ScrollBottom - ScrollTop) : Math.Max(1, screenHeight);
+            double travel = downScroll ? ScrollTop - receptorY : ScrollBottom - receptorY;
+            double scrollTime = CalculateEffectiveScrollTime(scrollSpeedSetting, PlaybackRate, travel, playfieldHeight);
 
             double timeDiff;
             if (Beatmap != null)
@@ -199,7 +232,6 @@ namespace Nullscent.Rulesets.Mania.UI.Drawables
                 timeDiff = objectTime - currentTime;
             }
 
-            double travel = downScroll ? ScrollTop - receptorY : ScrollBottom - receptorY;
             // Extreme SV can project a cap far beyond the screen. Keep enough
             // offscreen space for LN clipping without overflowing pixel maths.
             double offset = timeDiff / scrollTime * travel;

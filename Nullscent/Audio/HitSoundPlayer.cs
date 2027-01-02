@@ -364,6 +364,30 @@ namespace Nullscent.Audio
                 _activeGameplaySfxChannel = channel;
         }
 
+        public void PlayMetronomeTick(Core.Practice.MetronomeSoundStyle style, Core.Practice.MetronomeTickKind kind, float volume)
+        {
+            if (!_isInitialized || kind == Core.Practice.MetronomeTickKind.None || volume <= 0.001f) return;
+            string name = (style, kind) switch
+            {
+                (Core.Practice.MetronomeSoundStyle.Woodblock, Core.Practice.MetronomeTickKind.Accent) => "metronome-wood-accent",
+                (Core.Practice.MetronomeSoundStyle.Woodblock, Core.Practice.MetronomeTickKind.Beat) => "metronome-wood-beat",
+                (Core.Practice.MetronomeSoundStyle.Woodblock, _) => "metronome-wood-sub",
+                (Core.Practice.MetronomeSoundStyle.Beep, Core.Practice.MetronomeTickKind.Accent) => "metronome-beep-accent",
+                (Core.Practice.MetronomeSoundStyle.Beep, Core.Practice.MetronomeTickKind.Beat) => "metronome-beep-beat",
+                (Core.Practice.MetronomeSoundStyle.Beep, _) => "metronome-beep-sub",
+                (_, Core.Practice.MetronomeTickKind.Accent) => "metronome-click-accent",
+                (_, Core.Practice.MetronomeTickKind.Beat) => "metronome-click-beat",
+                _ => "metronome-click-sub"
+            };
+            PlayGameplaySfx(name, Math.Clamp(volume, 0f, 1f));
+        }
+
+        public void PlayCountdownTick(bool isFinalGo, float volume)
+        {
+            if (!_isInitialized || volume <= 0.001f) return;
+            PlayGameplaySfx(isFinalGo ? "countdown-go" : "countdown-tick", Math.Clamp(volume, 0f, 1f));
+        }
+
         public void PlayApplause()
         {
             if (!_isInitialized) return;

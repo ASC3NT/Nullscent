@@ -23,6 +23,8 @@ x64/
 /Nullscent/hud-layout.json
 /practice-collections.json
 /Nullscent/practice-collections.json
+/practice-data.json
+/Nullscent/practice-data.json
 /theme.json
 /Nullscent/theme.json
 /timing_snapshots.bin
@@ -48,6 +50,7 @@ x64/
 *.nsr
 *.osr
 beatmap-cache.json
+unified-scores-cache.json
 nullscent_log.txt
 *.log
 **/Screenshots/

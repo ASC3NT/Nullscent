@@ -26,6 +26,9 @@ namespace Nullscent.Core
             Library.Phase6LibrarySelfTests.RunAll();
             Rulesets.Mania.Replays.Phase7Replay2SelfTests.RunAll();
             Discord.Phase8DiscordRpcSelfTests.RunAll();
+            Practice.Phase9PracticeSelfTests.RunAll();
+            Settings.Phase9LSettingsDiscoveryTests.RunAll();
+            Scores.Phase9NUnifiedScoreTests.RunAll();
             TestKeyOverlayTracker();
             TestAdaptiveUiLayouts();
             var control = new Rectangle(10, 450, 110, 22);
@@ -559,11 +562,18 @@ namespace Nullscent.Core
             Check(stableLn.TailJudged && stableLn.TailResult == Rulesets.Mania.Judgements.HitResult.Meh,
                 "Stable broken LN released in tail window is capped to Meh (50)");
 
-            var stableAutoMissLn = new LongNote(1000, 1500, 0, 8);
-            Check(stableAutoMissLn.TryJudgeHead(1000, stableWin), "Stable LN head hit for auto-miss test");
-            stableAutoMissLn.CheckTailAutoMiss(1500 + stableWin.WindowFor(Rulesets.Mania.Judgements.HitResult.Ok) + 1.0, stableWin);
-            Check(stableAutoMissLn.TailJudged && stableAutoMissLn.TailResult == Rulesets.Mania.Judgements.HitResult.Miss,
-                "Stable LN held past late OK window auto-misses (late Meh impossible)");
+            var stableOverholdLn = new LongNote(1000, 1500, 0, 8);
+            Check(stableOverholdLn.TryJudgeHead(1000, stableWin), "Stable LN head hit for overhold test");
+            stableOverholdLn.CheckTailAutoMiss(1500 + stableWin.WindowFor(Rulesets.Mania.Judgements.HitResult.Ok) + 1.0, stableWin);
+            Check(stableOverholdLn.TailJudged && stableOverholdLn.TailResult == Rulesets.Mania.Judgements.HitResult.Good,
+                "Stable unbroken LN held past late OK window caps to Good (200), not Miss");
+
+            var stableBrokenMissLn = new LongNote(1000, 1500, 0, 8);
+            Check(stableBrokenMissLn.TryJudgeHead(1000, stableWin), "Stable LN head hit for broken-miss test");
+            stableBrokenMissLn.UpdateHold(isKeyHeld: false);
+            stableBrokenMissLn.CheckTailAutoMiss(1500 + stableWin.WindowFor(Rulesets.Mania.Judgements.HitResult.Ok) + 1.0, stableWin);
+            Check(stableBrokenMissLn.TailJudged && stableBrokenMissLn.TailResult == Rulesets.Mania.Judgements.HitResult.Miss,
+                "Stable broken LN not re-held past late OK window auto-misses");
 
             var lazerLn = new LongNote(1000, 1500, 0, 8);
             var lazerWin = new Rulesets.Mania.Judgements.ManiaHitWindows(8, true, ManiaGameplayRuleset.Lazer);
@@ -821,13 +831,14 @@ namespace Nullscent.Core
             {
                 using var autoLane = new Rulesets.Mania.UI.Column(0, 0, 50, 720, null!, 5, speedMultiplier: rate);
                 var autoScore = new Rulesets.Mania.Scoring.ManiaScoreProcessor(0, 2, 5, false, new());
-                double end = 1000 + 320 * rate;
+                // osu!stable LN body ticks run every 100 ms in chart time (independent of DT/HT rate).
+                double end = 1320.0;
                 autoLane.AddHitObject(new LongNote(1000, end, 0));
-                autoLane.AddHitObject(new LongNote(end, end + 60 * rate, 0));
+                autoLane.AddHitObject(new LongNote(end, end + 60.0, 0));
                 var auto = new Nullscent.Gameplay.ManiaAutoplay(new[]
                 {
                     new HoldNote { StartTime = 1000, EndTime = end, Column = 0 },
-                    new HoldNote { StartTime = end, EndTime = end + 60 * rate, Column = 0 }
+                    new HoldNote { StartTime = end, EndTime = end + 60.0, Column = 0 }
                 }, 4);
                 auto.Advance(2000, (_, time, pressed) =>
                 {
@@ -835,8 +846,8 @@ namespace Nullscent.Core
                     if (pressed) autoLane.OnKeyPress(time, autoScore);
                     else autoLane.OnKeyRelease(time, autoScore);
                 });
-                Check(autoScore.Score == 1_000_000 && autoScore.TotalJudgements == 2 && autoScore.MaxCombo == 7,
-                    $"ScoreV1 Auto scores adjacent LNs once and counts three 100 ms ticks at rate {rate}");
+                Check(autoScore.Score == 1_000_000 && autoScore.TotalJudgements == 2 && autoScore.MaxCombo == 5,
+                    $"ScoreV1 Auto scores adjacent LNs once and counts head + three 100 ms chart-time ticks + next head at rate {rate}");
             }
         }
 

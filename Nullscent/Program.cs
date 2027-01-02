@@ -12,7 +12,7 @@ namespace Nullscent
         [STAThread]
         public static void Main(string[] args)
         {
-            bool diagnosticRun = args.Length > 0 && args[0] == "--analytics-bench";
+            bool diagnosticRun = args.Length > 0 && (args[0] == "--analytics-bench" || args[0] == "--library-bench");
 #if DEBUG
             diagnosticRun = diagnosticRun || (args.Length > 0 && (args[0] == "--skin-tests" ||
                 args[0] == "--analytics-visual-smoke" ||
@@ -63,6 +63,11 @@ namespace Nullscent
                 if (args.Length == 1 && args[0] == "--analytics-bench")
                 {
                     Core.Analytics.Phase5AnalyticsSelfTests.RunScalabilityBenchmark();
+                    return;
+                }
+                if (args.Length == 1 && args[0] == "--library-bench")
+                {
+                    Core.Library.Phase6LibrarySelfTests.RunScalabilityBenchmark();
                     return;
                 }
 #if DEBUG

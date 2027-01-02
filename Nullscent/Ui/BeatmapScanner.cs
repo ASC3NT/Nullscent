@@ -1,6 +1,7 @@
 #nullable enable
 
 using Nullscent.Beatmap;
+using Nullscent.Core.Library;
 using Nullscent.IO;
 using System.Threading;
 using Nullscent.Rulesets.Mania.Difficulty;
@@ -25,6 +26,9 @@ namespace Nullscent.UI
 
     public static class BeatmapScanner
     {
+        private static LibraryMetricsSnapshot? _lastMetrics;
+        public static LibraryMetricsSnapshot? LastMetrics => Volatile.Read(ref _lastMetrics);
+
         public static Task<List<BeatmapSet>> ScanDirectoryAsync(string songsDirectory, Action<int, int>? progressCallback = null) =>
             ScanLibrariesAsync(songsDirectory, null, progressCallback);
 
@@ -57,7 +61,22 @@ namespace Nullscent.UI
             int skipped = 0;
             int dbHits = 0;
             int chartReads = 0;
+            int cacheHits = 0;
+            long bytesRead = 0;
+            double timeToUsableMs = 0;
             TimeSpan lastPublish = TimeSpan.Zero;
+            IReadOnlyDictionary<string, List<string>>? stableCollections = null;
+            if (!string.IsNullOrWhiteSpace(stableDatabase))
+            {
+                string? stableDir = Path.GetDirectoryName(stableDatabase);
+                if (!string.IsNullOrWhiteSpace(stableDir))
+                {
+                    var colRes = StableCollectionDatabase.Read(Path.Combine(stableDir, "collection.db"), cancellation);
+                    if (colRes.CollectionsByHash.Count > 0)
+                        stableCollections = colRes.CollectionsByHash;
+                    bytesRead += colRes.BytesRead;
+                }
+            }
 
             void Report(BeatmapScanPhase phase, int current, int total, TimeSpan? eta = null) =>
                 detailedProgress?.Invoke(new BeatmapScanProgress(phase, current, total, clock.Elapsed, eta));
@@ -68,11 +87,14 @@ namespace Nullscent.UI
                     (published && clock.Elapsed - lastPublish < TimeSpan.FromSeconds(2))))
                     return;
 
-                worker.Run(() => latest = BuildSetsFromEntries(entries, availableAudio, external), cancellation);
+                worker.Run(() => latest = BuildSetsFromEntries(entries, availableAudio, external, stableCollections), cancellation);
                 if (!force && latest!.Count == 0)
                     return;
                 if (!published)
+                {
+                    timeToUsableMs = clock.Elapsed.TotalMilliseconds;
                     Console.WriteLine($"[BeatmapScanner] First list: {latest!.Count} sets in {clock.ElapsedMilliseconds}ms");
+                }
                 published = true;
                 lastPublish = clock.Elapsed;
                 publish?.Invoke(latest!);
@@ -82,18 +104,23 @@ namespace Nullscent.UI
             {
                 if (string.IsNullOrWhiteSpace(cachePath))
                     return;
-                worker.Run(() => BeatmapLibraryCache.TrySave(cachePath, new PersistentBeatmapCache
+                var cachePayload = new PersistentBeatmapCache
                 {
                     RatingAlgorithmVersion = PersistentBeatmapCache.CurrentRatingAlgorithmVersion,
                     LocalRoot = BeatmapLibraryCache.NormalizeRoot(local),
                     ExternalRoot = external == null ? null : BeatmapLibraryCache.NormalizeRoot(external),
                     Entries = entries
-                }), cancellation);
+                };
+                worker.Run(() => LibraryCacheV2.TrySave(cachePath, cachePayload), cancellation);
             }
 
             PersistentBeatmapCache? disk = null;
             if (!string.IsNullOrWhiteSpace(cachePath))
-                worker.Run(() => disk = BeatmapLibraryCache.TryLoad(cachePath, external), cancellation);
+                worker.Run(() =>
+                {
+                    disk = LibraryCacheV2.TryLoad(cachePath, external, out long cacheBytes, out _);
+                    bytesRead += cacheBytes;
+                }, cancellation);
             bool matchingCache = disk != null && BeatmapLibraryCache.MatchesRoots(disk, local, external);
             bool ratingsCompatible = disk?.RatingAlgorithmVersion == PersistentBeatmapCache.CurrentRatingAlgorithmVersion;
             string? normalizedExternal = string.IsNullOrWhiteSpace(external) ? null : BeatmapLibraryCache.NormalizeRoot(external);
@@ -140,6 +167,55 @@ namespace Nullscent.UI
                             seen.Add(entry.FilePath);
                         }
                 }
+                // Arranque rápido desde osu!.db: leer un único archivo secuencial y publicar toda la biblioteca
+                // Mania en Song Select inmediatamente (~100-250 ms) antes de recorrer carpetas en disco.
+                bool instantDbPublished = false;
+                if (!skipExternalDiscovery && !warmRefresh && external != null && stableDatabase != null &&
+                    Directory.Exists(external) && File.Exists(stableDatabase))
+                {
+                    hintsAttempted = true;
+                    worker.Run(() =>
+                    {
+                        hints = StableBeatmapDatabase.Read(stableDatabase, external, cancellation);
+                        if (hints.Count > 0)
+                        {
+                            var previousByHash = new Dictionary<string, CachedBeatmapEntry>(StringComparer.OrdinalIgnoreCase);
+                            foreach (var p in previous.Values)
+                                if (p.Mode == 3 && !string.IsNullOrEmpty(p.Hash))
+                                    previousByHash.TryAdd(p.Hash, p);
+
+                            var dbPreview = new List<CachedBeatmapEntry>(hints.Count);
+                            foreach (var h in hints.Values)
+                            {
+                                if (h.Mode != 3) continue;
+                                if (!string.IsNullOrEmpty(h.Hash) && previousByHash.TryGetValue(h.Hash, out var cachedByHash))
+                                {
+                                    h.StarNormal ??= cachedByHash.StarNormal;
+                                    h.StarHalfTime ??= cachedByHash.StarHalfTime;
+                                    h.StarDoubleTime ??= cachedByHash.StarDoubleTime;
+                                    h.RatingChecked = h.RatingChecked || cachedByHash.RatingChecked;
+                                    h.BackgroundFilename ??= cachedByHash.BackgroundFilename;
+                                }
+                                dbPreview.Add(h);
+                            }
+
+                            if (dbPreview.Count > 0)
+                            {
+                                latest = BuildSetsFromEntries(dbPreview, availableAudio, external, stableCollections);
+                                if (latest.Count > 0)
+                                {
+                                    timeToUsableMs = clock.Elapsed.TotalMilliseconds;
+                                    published = true;
+                                    instantDbPublished = true;
+                                    lastPublish = clock.Elapsed;
+                                    Console.WriteLine($"[BeatmapScanner] Instant osu!.db list: {latest.Count} sets ({dbPreview.Count} mania charts) in {clock.ElapsedMilliseconds}ms");
+                                    publish?.Invoke(latest);
+                                }
+                            }
+                        }
+                    }, cancellation);
+                }
+
                 IEnumerable<string> roots = skipExternalDiscovery
                     ? new[] { local }
                     : new[] { external, local }.OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase);
@@ -173,6 +249,7 @@ namespace Nullscent.UI
                                 if (old != null && old.FileLength == length && old.LastWriteTimeUtcTicks == ticks)
                                 {
                                     entry = old;
+                                    cacheHits++;
                                 }
                                 else
                                 {
@@ -211,8 +288,8 @@ namespace Nullscent.UI
                         int processed = entries.Count + skipped;
                         if ((processed & 63) == 0)
                             Report(BeatmapScanPhase.Discovering, processed, 0);
-                        // A partial directory walk must never replace a working carousel.
-                        if (!forceRescan && (published || entries.Count > 0 && entries[^1].Mode == 3))
+                        // A partial directory walk must never replace a working carousel or an instant osu!.db snapshot.
+                        if (!forceRescan && !instantDbPublished && (published || entries.Count > 0 && entries[^1].Mode == 3))
                             Publish(force: false);
                     }
                 }
@@ -329,6 +406,18 @@ namespace Nullscent.UI
             }
 
             Report(BeatmapScanPhase.Complete, entries.Count, entries.Count, TimeSpan.Zero);
+            Volatile.Write(ref _lastMetrics, new LibraryMetricsSnapshot
+            {
+                TimeToUsableMs = timeToUsableMs > 0 ? timeToUsableMs : clock.Elapsed.TotalMilliseconds,
+                FullIndexMs = clock.Elapsed.TotalMilliseconds,
+                ColdStart = disk == null,
+                OsuFilesOpened = chartReads,
+                BytesRead = bytesRead,
+                ExternalDbReused = dbHits,
+                CacheHits = !needsDiscovery ? entries.Count : cacheHits,
+                CacheMisses = chartReads + dbHits,
+                OfflineProviders = external != null && !Directory.Exists(external) ? 1 : 0
+            });
             return latest!;
         }
 
@@ -337,11 +426,26 @@ namespace Nullscent.UI
             !entry.RatingChecked && !entry.ToStarRatings().HasValue);
 
         private static List<BeatmapSet> BuildSetsFromEntries(List<CachedBeatmapEntry> entries,
-            Dictionary<string, bool> availableAudio, string? external)
+            Dictionary<string, bool> availableAudio, string? external,
+            IReadOnlyDictionary<string, List<string>>? stableCollections = null)
         {
             var contents = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
             var maniaEntries = new List<CachedBeatmapEntry>();
+            var locationsByIndex = new List<List<BeatmapLocation>>();
             var stableIds = new Dictionary<(int, int, string, string, string), int>();
+
+            BeatmapLocation MakeLocation(CachedBeatmapEntry e)
+            {
+                bool isStable = external != null && StableLibrary.Contains(external, e.FilePath);
+                return new BeatmapLocation(
+                    e.FilePath,
+                    e.Directory,
+                    isStable ? LibraryProviderKind.OsuStable : LibraryProviderKind.NullscentLocal,
+                    isStable ? "osu:stable" : "nullscent:local",
+                    e.FileLength,
+                    e.LastWriteTimeUtcTicks,
+                    true);
+            }
 
             bool HasAudio(CachedBeatmapEntry entry)
             {
@@ -363,6 +467,8 @@ namespace Nullscent.UI
                 if (contents.TryGetValue(entry.Hash, out int duplicate) ||
                     stableEntry && stableIds.TryGetValue(identity, out duplicate))
                 {
+                    // Conservar la ubicación física alternativa tras deduplicación (Fase 6)
+                    locationsByIndex[duplicate].Add(MakeLocation(entry));
                     var previous = maniaEntries[duplicate];
                     bool hasAudio = HasAudio(entry);
                     bool previousAudio = HasAudio(previous);
@@ -377,15 +483,20 @@ namespace Nullscent.UI
                 if (stableEntry) stableIds.Add(identity, maniaEntries.Count);
                 contents.Add(entry.Hash, maniaEntries.Count);
                 maniaEntries.Add(entry);
+                locationsByIndex.Add(new List<BeatmapLocation>(1) { MakeLocation(entry) });
             }
 
-            var groupedBeatmaps = maniaEntries
-                .GroupBy(b => (
-                    b.BeatmapSetID,
-                    Folder: b.BeatmapSetID > 0 ? "" : b.Directory.ToUpperInvariant(),
-                    Artist: b.Artist.Trim().ToUpperInvariant(),
-                    Title: b.Title.Trim().ToUpperInvariant(),
-                    MissingTitle: string.IsNullOrWhiteSpace(b.Title) ? b.FilePath : ""))
+            var indexed = new List<(CachedBeatmapEntry Entry, List<BeatmapLocation> Locations)>(maniaEntries.Count);
+            for (int i = 0; i < maniaEntries.Count; i++)
+                indexed.Add((maniaEntries[i], locationsByIndex[i]));
+
+            var groupedBeatmaps = indexed
+                .GroupBy(item => (
+                    item.Entry.BeatmapSetID,
+                    Folder: item.Entry.BeatmapSetID > 0 ? "" : item.Entry.Directory.ToUpperInvariant(),
+                    Artist: item.Entry.Artist.Trim().ToUpperInvariant(),
+                    Title: item.Entry.Title.Trim().ToUpperInvariant(),
+                    MissingTitle: string.IsNullOrWhiteSpace(item.Entry.Title) ? item.Entry.FilePath : ""))
                 .ToList();
 
             Console.WriteLine($"[BeatmapScanner] Found {groupedBeatmaps.Count} beatmap sets");
@@ -393,7 +504,7 @@ namespace Nullscent.UI
             var beatmapSets = new List<BeatmapSet>(groupedBeatmaps.Count);
             foreach (var group in groupedBeatmaps)
             {
-                var first = group.First();
+                var first = group.First().Entry;
                 var set = new BeatmapSet
                 {
                     BeatmapSetID = first.BeatmapSetID,
@@ -406,8 +517,13 @@ namespace Nullscent.UI
                     Creator = first.Creator
                 };
 
-                foreach (var entry in group)
+                foreach (var (entry, locs) in group)
                 {
+                    bool isStable = external != null && StableLibrary.Contains(external, entry.FilePath);
+                    IReadOnlyList<string> cols = stableCollections != null && !string.IsNullOrEmpty(entry.Hash) &&
+                        stableCollections.TryGetValue(entry.Hash, out var foundCols)
+                            ? foundCols
+                            : Array.Empty<string>();
                     set.Difficulties.Add(new BeatmapDifficulty
                     {
                         Hash = entry.Hash,
@@ -424,7 +540,10 @@ namespace Nullscent.UI
                         BackgroundFilename = entry.BackgroundFilename,
                         Tags = entry.Tags ?? string.Empty,
                         PreviewTime = entry.PreviewTime,
-                        StarRatings = entry.ToStarRatings()
+                        StarRatings = entry.ToStarRatings(),
+                        PrimarySource = isStable ? LibraryProviderKind.OsuStable : LibraryProviderKind.NullscentLocal,
+                        AlternateLocations = locs,
+                        Collections = cols
                     });
                 }
 

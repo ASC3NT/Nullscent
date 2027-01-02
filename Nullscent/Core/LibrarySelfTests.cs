@@ -509,8 +509,10 @@ internal static class LibrarySelfTests
             writer.Write(staleManiaStar ? 1 : 0);
             if (staleManiaStar)
             {
-                writer.Write((ushort)0);
-                writer.Write(999d);
+                writer.Write((byte)0x08);
+                writer.Write(0);
+                writer.Write((byte)0x0C);
+                writer.Write(999f);
             }
         }
         Zero(12);

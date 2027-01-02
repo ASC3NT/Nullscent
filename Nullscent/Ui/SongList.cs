@@ -159,6 +159,15 @@ namespace Nullscent.UI
         public int PreviewTime { get; set; } = -1;
 
         public ManiaStarRatings? StarRatings { get; init; }
+
+        /// <summary>Proveedor principal de origen (Fase 6).</summary>
+        public Nullscent.Core.Library.LibraryProviderKind PrimarySource { get; init; } = Nullscent.Core.Library.LibraryProviderKind.NullscentLocal;
+
+        /// <summary>Ubicaciones físicas preservadas tras deduplicación (local + externo).</summary>
+        public IReadOnlyList<Nullscent.Core.Library.BeatmapLocation> AlternateLocations { get; init; } = Array.Empty<Nullscent.Core.Library.BeatmapLocation>();
+
+        /// <summary>Colecciones asociadas (p.ej. collection.db de osu!stable en solo lectura).</summary>
+        public IReadOnlyList<string> Collections { get; init; } = Array.Empty<string>();
     }
 
     /// <summary>
@@ -265,6 +274,21 @@ namespace Nullscent.UI
             _selectedDifficultyIndex = 0;
 
             Console.WriteLine($"[SongList] Loaded {_allBeatmapSets.Count} beatmap sets");
+        }
+
+        /// <summary>
+        /// Aplica un snapshot inmutable ya filtrado y ordenado por AsyncLibraryQueryEngine
+        /// preservando la selección exacta sin ejecutar búsqueda síncrona en el hilo de UI.
+        /// </summary>
+        internal void ApplyAsyncResult(Nullscent.Core.Library.LibraryQueryResult result)
+        {
+            _searchQuery = result.Query;
+            _filteredBeatmapSets = result.FilteredSets;
+            _selectedSetIndex = Math.Clamp(result.PreservedSetIndex, 0, Math.Max(0, _filteredBeatmapSets.Count - 1));
+            var set = SelectedBeatmapSet;
+            _selectedDifficultyIndex = set != null
+                ? Math.Clamp(result.PreservedDifficultyIndex, 0, Math.Max(0, set.Difficulties.Count - 1))
+                : 0;
         }
 
         /// <summary>

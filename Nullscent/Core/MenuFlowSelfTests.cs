@@ -23,6 +23,7 @@ namespace Nullscent.Core
             PlayerData.PlayerDataSelfTests.RunAll();
             Profiles.Phase4SelfTests.RunAll();
             Analytics.Phase5AnalyticsSelfTests.RunAll();
+            Library.Phase6LibrarySelfTests.RunAll();
             TestKeyOverlayTracker();
             TestAdaptiveUiLayouts();
             var control = new Rectangle(10, 450, 110, 22);

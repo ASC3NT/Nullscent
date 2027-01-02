@@ -435,6 +435,7 @@ namespace Nullscent.UI
             _fontRenderer = _game.FontRenderer;
             _fontRenderer?.SetFontSize(18);
             _songList = new SongList();
+            _practiceIndexTask = Task.Run(() => Core.PlayerData.PlayerHistoryService.Instance.BuildBeatmapIndex());
 
             var session = _game.SongSelectState;
             _searchText = session.SearchText;
@@ -476,8 +477,34 @@ namespace Nullscent.UI
                 if (mod is not ManiaModRateAdjust) session.ActiveModTypes.Add(mod.GetType());
         }
 
+        private readonly Core.Library.AsyncLibraryQueryEngine _asyncQueryEngine = new();
+        private Task<Core.Library.LibraryQueryResult>? _pendingQueryTask;
+        private Dictionary<string, Core.PlayerData.BeatmapPracticeAggregate>? _practiceIndex;
+        private Task<Dictionary<string, Core.PlayerData.BeatmapPracticeAggregate>>? _practiceIndexTask;
+
         public void Update(GameTime gameTime)
         {
+            if (_practiceIndexTask != null && _practiceIndexTask.IsCompleted)
+            {
+                var pt = _practiceIndexTask;
+                _practiceIndexTask = null;
+                if (pt.IsCompletedSuccessfully)
+                    _practiceIndex = pt.Result;
+            }
+
+            if (_pendingQueryTask != null && _pendingQueryTask.IsCompleted)
+            {
+                var qt = _pendingQueryTask;
+                _pendingQueryTask = null;
+                if (qt.IsCompletedSuccessfully && _songList != null && qt.Result.Generation == _asyncQueryEngine.CurrentGeneration)
+                {
+                    _songList.ApplyAsyncResult(qt.Result);
+                    RebuildCarouselItems();
+                    ScrollToSelected();
+                    SaveSessionState();
+                }
+            }
+
             if (_pendingGameplay == null)
             {
                 if (_needsRescan)
@@ -1002,6 +1029,28 @@ namespace Nullscent.UI
         private void UpdateSearch()
         {
             if (_songList == null) return;
+            if (_songList.AllBeatmapSets.Count >= 200 || _practiceIndex != null)
+            {
+                var sort = _currentSortMode switch
+                {
+                    SortMode.Title => Core.Library.LibrarySortMode.Title,
+                    SortMode.Stars => Core.Library.LibrarySortMode.DifficultyAsc,
+                    SortMode.BPM => Core.Library.LibrarySortMode.BpmDesc,
+                    SortMode.Length => Core.Library.LibrarySortMode.LengthAsc,
+                    _ => Core.Library.LibrarySortMode.Artist
+                };
+                _pendingQueryTask = _asyncQueryEngine.QueryAsync(
+                    _songList.AllBeatmapSets,
+                    _searchText,
+                    _starRate,
+                    sort,
+                    _practiceIndex,
+                    _songList.SelectedDifficulty?.Hash,
+                    _songList.SelectedDifficulty?.FilePath,
+                    _songList.SelectedBeatmapSet?.GroupKey,
+                    _songList.SelectedDifficultyIndex);
+                return;
+            }
             _songList.SearchQuery = _searchText;
             RebuildCarouselItems();
             ScrollToSelected();
@@ -2201,6 +2250,7 @@ namespace Nullscent.UI
             SaveSessionState();
             _isDisposed = true;
             CancelGameplayLoad();
+            _asyncQueryEngine.Dispose();
             if (_game?.Window != null)
             {
                 _game.Window.TextInput -= OnTextInput;

@@ -123,6 +123,15 @@ namespace Nullscent.UI
         {
             try
             {
+                // Detectar caché binaria v2 por cabecera mágica NSLC en el mismo archivo
+                if (!string.IsNullOrWhiteSpace(path) && File.Exists(path) &&
+                    Nullscent.Core.Library.LibraryCacheV2.IsBinaryV2File(path))
+                {
+                    var v2 = Nullscent.Core.Library.LibraryCacheV2.TryReadBinary(path, out _);
+                    if (v2 != null)
+                        return v2;
+                }
+
                 // v1 builds stored the cache beside the executable. Read that location
                 // as a one-way migration source when the stable user-data cache is empty.
                 bool fromLegacy = false;

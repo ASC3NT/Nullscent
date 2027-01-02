@@ -22,6 +22,7 @@ namespace Nullscent.Core
             Rulesets.Mania.Replays.ReplaySelfTests.RunAll();
             PlayerData.PlayerDataSelfTests.RunAll();
             Profiles.Phase4SelfTests.RunAll();
+            Analytics.Phase5AnalyticsSelfTests.RunAll();
             TestKeyOverlayTracker();
             TestAdaptiveUiLayouts();
             var control = new Rectangle(10, 450, 110, 22);

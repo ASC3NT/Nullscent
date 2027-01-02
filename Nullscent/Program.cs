@@ -12,10 +12,11 @@ namespace Nullscent
         [STAThread]
         public static void Main(string[] args)
         {
-            bool diagnosticRun = false;
+            bool diagnosticRun = args.Length > 0 && args[0] == "--analytics-bench";
 #if DEBUG
-            diagnosticRun = args.Length > 0 && (args[0] == "--skin-tests" ||
-                args[0].StartsWith("--skin-visual-", StringComparison.Ordinal));
+            diagnosticRun = diagnosticRun || (args.Length > 0 && (args[0] == "--skin-tests" ||
+                args[0] == "--analytics-visual-smoke" ||
+                args[0].StartsWith("--skin-visual-", StringComparison.Ordinal)));
 #endif
             if (!diagnosticRun && (args.Length == 0 || args[0].StartsWith("--velo", StringComparison.Ordinal)))
             {
@@ -59,10 +60,21 @@ namespace Nullscent
 
             try
             {
+                if (args.Length == 1 && args[0] == "--analytics-bench")
+                {
+                    Core.Analytics.Phase5AnalyticsSelfTests.RunScalabilityBenchmark();
+                    return;
+                }
 #if DEBUG
                 if (args.Length == 1 && args[0] == "--mania-ln-diagnostics")
                 {
                     Rulesets.Mania.UI.Drawables.LongNoteRenderDiagnostics.EnableGameplayDiagnostics();
+                }
+                if (args.Length == 2 && args[0] == "--analytics-visual-smoke")
+                {
+                    using var analyticsSmoke = new Core.Analytics.AnalyticsVisualSmokeGame(args[1]);
+                    analyticsSmoke.Run();
+                    return;
                 }
                 if (args.Length == 1 && args[0] == "--skin-tests")
                 {

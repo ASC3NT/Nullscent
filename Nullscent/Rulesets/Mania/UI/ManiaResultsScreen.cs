@@ -50,6 +50,8 @@ namespace Nullscent.Rulesets.Mania.UI
         private string? _savedReplayPath;
         private string? _savedBeatmapPath;
         private HitTimingStats _timingStats;
+        private Core.Analytics.NoteKindTimingBreakdown? _noteKindBreakdown;
+        private string? _noteKindSummaryLine;
 
         private TrueTypeFontRenderer? _fontRenderer;
         private KeyboardState _previousKeyboardState;
@@ -129,7 +131,22 @@ namespace Nullscent.Rulesets.Mania.UI
             _pixel.SetData(new[] { Color.White });
             LoadBackground();
 
-            _timingStats = HitTimingStats.Compute(HitErrorSamples, ManiaModRate.From(_activeMods));
+            double effectiveRate = ManiaModRate.From(_activeMods);
+            _timingStats = HitTimingStats.Compute(HitErrorSamples, effectiveRate);
+            if (HitErrorSamples != null && HitErrorSamples.Count > 0)
+            {
+                _noteKindBreakdown = Core.Analytics.PlayerAnalyticsEngine.ComputeNoteKindBreakdown(HitErrorSamples, effectiveRate);
+                var tap = _noteKindBreakdown.Tap;
+                var head = _noteKindBreakdown.LongNoteHead;
+                var tail = _noteKindBreakdown.LongNoteTail;
+                if (head.HitCount + head.MissCount + tail.HitCount + tail.MissCount > 0)
+                {
+                    _noteKindSummaryLine =
+                        $"Tap {tap.MeanOffsetMs:+0.0;-0.0;0.0}ms (UR {tap.UnstableRate:F0})  ·  " +
+                        $"LN Head {head.MeanOffsetMs:+0.0;-0.0;0.0}ms (UR {head.UnstableRate:F0})  ·  " +
+                        $"LN Tail {tail.MeanOffsetMs:+0.0;-0.0;0.0}ms (UR {tail.UnstableRate:F0})";
+                }
+            }
 
             if (_savedScore != null)
             {
@@ -259,6 +276,21 @@ namespace Nullscent.Rulesets.Mania.UI
                 WatchReplay();
             if (IsKeyPressed(currentKeyboardState, Keys.E))
                 ExportReplay();
+            if (IsKeyPressed(currentKeyboardState, Keys.F9))
+            {
+                string? bKey = !string.IsNullOrWhiteSpace(_beatmap?.Hash)
+                    ? _beatmap.Hash
+                    : (!string.IsNullOrWhiteSpace(_savedBeatmapPath) ? _savedBeatmapPath : null);
+                _game.OpenAnalyticsOverlay(
+                    beatmapKey: bKey,
+                    liveSamples: HitErrorSamples,
+                    keyCount: _displayKeyCount,
+                    rate: ManiaModRate.From(_activeMods),
+                    contextLabel: $"{_displayTitle} [{_displayVersion}]",
+                    initialTab: HitErrorSamples != null && HitErrorSamples.Count > 0
+                        ? PlayerAnalyticsOverlay.AnalyticsTab.ColumnsAndTiming
+                        : PlayerAnalyticsOverlay.AnalyticsTab.Dashboard);
+            }
 
             _previousKeyboardState = currentKeyboardState;
         }
@@ -426,7 +458,15 @@ namespace Nullscent.Rulesets.Mania.UI
                 _fontRenderer.SetFontSize(Math.Max(12, (int)MathF.Round(14f * uiScale)));
                 _fontRenderer.DrawTextCentered(analyticsLine, screenWidth / 2, graphY,
                     WithAlpha(UiPalette.Current.AccentText, statsP), 1.0f);
-                graphY += (int)MathF.Round(22f * uiScale);
+                graphY += (int)MathF.Round(20f * uiScale);
+            }
+
+            if (!string.IsNullOrEmpty(_noteKindSummaryLine) && graphY + 18 < graphBottomLimit)
+            {
+                _fontRenderer.SetFontSize(Math.Max(11, (int)MathF.Round(12f * uiScale)));
+                _fontRenderer.DrawTextCentered(_fontRenderer.FitText(_noteKindSummaryLine, Math.Max(140, screenWidth - 80)),
+                    screenWidth / 2, graphY, WithAlpha(UiPalette.Current.Muted, statsP), 1.0f);
+                graphY += (int)MathF.Round(18f * uiScale);
             }
 
             if (_pixel != null && HitErrorSamples != null && HitErrorSamples.Count > 0 && graphY + 36 < graphBottomLimit)
@@ -482,7 +522,7 @@ namespace Nullscent.Rulesets.Mania.UI
             }
 
             _fontRenderer.SetFontSize(Math.Max(13, (int)MathF.Round(16f * uiScale)));
-            _fontRenderer.DrawTextCentered("Enter/Esc: Volver  |  R: Reintentar  |  W: Ver Replay  |  E: Exportar .nsr",
+            _fontRenderer.DrawTextCentered("Enter/Esc: Volver  |  R: Reintentar  |  W: Ver Replay  |  E: Exportar .nsr  |  F9: Analítica",
                 screenWidth / 2, screenHeight - (int)MathF.Round(32f * uiScale),
                 WithAlpha(new Color(180, 180, 200), footerAlpha), 1.0f);
 

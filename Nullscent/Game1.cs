@@ -84,6 +84,8 @@ namespace Nullscent
         private PracticeProfileManager? _profileManager;
         private HudPresetManager? _hudPresetManager;
         private HudEditorOverlay? _hudEditorOverlay;
+        private Core.Analytics.AnalyticsQueryService? _analyticsQueryService;
+        private PlayerAnalyticsOverlay? _analyticsOverlay;
 
         // Control rápido global de volumen
         private readonly VolumeControlOverlay _volumeOverlay = new();
@@ -174,11 +176,14 @@ namespace Nullscent
         public SpriteBatch SpriteBatch => _spriteBatch!;
         public GameStateManager StateManager => _stateManager!;
         public TrueTypeFontRenderer FontRenderer => _fontRenderer!;
+        internal SpriteBatch GameSpriteBatch => _spriteBatch!;
         internal UiContext Ui => new(UiTheme.Current, new UiScale(WindowWidth, WindowHeight), FontRenderer);
         internal ThemeManager ThemeManager => _themeManager;
         internal PracticeProfileManager ProfileManager => _profileManager!;
         internal HudPresetManager HudPresetManager => _hudPresetManager!;
         internal bool IsHudEditorOpen => _hudEditorOverlay?.IsOpen == true;
+        internal bool IsAnalyticsOverlayOpen => _analyticsOverlay?.IsOpen == true;
+        internal void InvalidateAnalyticsCache() => _analyticsQueryService?.Invalidate();
         public AudioEngine AudioEngine => _audioEngine!;
         public HitSoundPlayer HitSoundPlayer => _hitSoundPlayer!;
         public GameSettings Settings => _settings;
@@ -719,6 +724,10 @@ namespace Nullscent
             _settingsOverlay = new SettingsOverlay(this, _inputManager!, _fontRenderer!);
             _settingsOverlay.Initialize();
             _hudEditorOverlay = new HudEditorOverlay(this, _hudPresetManager!, SyncSettingsFromHudLayout);
+            _analyticsQueryService = new Core.Analytics.AnalyticsQueryService(
+                Core.PlayerData.PlayerHistoryService.Instance,
+                NullscentPaths.Current.PlayerHistoryFilePath);
+            _analyticsOverlay = new PlayerAnalyticsOverlay(this, _analyticsQueryService);
 
             Console.WriteLine("[Game1] Content loaded");
         }
@@ -853,6 +862,15 @@ namespace Nullscent
                     _settingsOverlay?.Toggle();
                 }
 
+                // Toggle Analítica del jugador con F9 (solo fuera de gameplay)
+                if (IsActive && keyboardState.IsKeyDown(Keys.F9) && _previousKeyboardState.IsKeyUp(Keys.F9))
+                {
+                    if (_analyticsOverlay?.IsOpen == true)
+                        _analyticsOverlay.Close();
+                    else if (_stateManager?.CurrentScreen is not ManiaGameplayScreen and not ManiaResultsScreen)
+                        OpenAnalyticsOverlay();
+                }
+
                 // Toggle telemetría detallada de rendimiento con F11
                 if (IsActive && keyboardState.IsKeyDown(Keys.F11) && _previousKeyboardState.IsKeyUp(Keys.F11))
                 {
@@ -878,6 +896,14 @@ namespace Nullscent
                 if (_hudEditorOverlay?.IsOpen == true)
                 {
                     _hudEditorOverlay.Update(gameTime);
+                    _audioEngine?.Update();
+                    base.Update(gameTime);
+                    return;
+                }
+
+                if (_analyticsOverlay?.IsOpen == true)
+                {
+                    _analyticsOverlay.Update(gameTime);
                     _audioEngine?.Update();
                     base.Update(gameTime);
                     return;
@@ -1077,6 +1103,10 @@ namespace Nullscent
                 if (_hudEditorOverlay?.IsOpen == true && _spriteBatch != null)
                     _hudEditorOverlay.Draw(_spriteBatch);
 
+                // Dibujar analítica avanzada del jugador si está abierta (0 coste cuando está cerrada)
+                if (_analyticsOverlay?.IsOpen == true && _spriteBatch != null)
+                    _analyticsOverlay.Draw(_spriteBatch);
+
                 // Dibujar transición de fundido
                 if (_transitionAlpha > 0 && _fadeTexture != null && _spriteBatch != null)
                 {
@@ -1108,7 +1138,7 @@ namespace Nullscent
 
                 DrawDisplayTransitionOverlay();
 
-                _menuCursor?.Draw(this, gameTime, SettingsOwnInput || IsHudEditorOpen ||
+                _menuCursor?.Draw(this, gameTime, SettingsOwnInput || IsHudEditorOpen || IsAnalyticsOverlayOpen ||
                     _stateManager?.CurrentScreen is not ManiaGameplayScreen gameplay || gameplay.ShowsMenuCursor);
 
                 if (renderTarget != null)
@@ -1247,7 +1277,29 @@ namespace Nullscent
             }
             if (_settingsOverlay?.IsOpen == true)
                 _settingsOverlay.Toggle();
+            if (_analyticsOverlay?.IsOpen == true)
+                _analyticsOverlay.Close();
             _hudEditorOverlay?.Open();
+        }
+
+        internal void OpenAnalyticsOverlay(
+            string? beatmapKey = null,
+            System.Collections.Generic.IReadOnlyList<Nullscent.Rulesets.Mania.Scoring.HitErrorSample>? liveSamples = null,
+            int keyCount = 4,
+            double rate = 1.0,
+            string? contextLabel = null,
+            PlayerAnalyticsOverlay.AnalyticsTab? initialTab = null)
+        {
+            if (_stateManager?.CurrentScreen is ManiaGameplayScreen)
+            {
+                Notify("Analítica no disponible durante gameplay activo.", NoticeKind.Warning);
+                return;
+            }
+            if (_settingsOverlay?.IsOpen == true)
+                _settingsOverlay.Toggle();
+            if (_hudEditorOverlay?.IsOpen == true)
+                _hudEditorOverlay.CloseWithoutSaving();
+            _analyticsOverlay?.Open(beatmapKey, liveSamples, keyCount, rate, contextLabel, initialTab);
         }
 
         internal void ApplyHudPreset(string presetName)
@@ -2058,6 +2110,7 @@ namespace Nullscent
                 _skinManager?.Dispose();
                 _spriteBatch?.Dispose();
                 Core.PlayerData.PlayerHistoryService.FlushAndDispose();
+                Core.Analytics.TimingSnapshotService.FlushAndDispose();
                 _updateService?.ApplyPendingOnExitIfRequested();
 
                 // Guardar configuración al salir

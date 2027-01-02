@@ -13,6 +13,8 @@ namespace Nullscent.Core.PlayerData
 {
     public interface IPlayerHistoryStore : IDisposable
     {
+        int PendingCount { get; }
+        event Action<PlayAttemptRecord>? AttemptPersisted;
         bool EnqueueAttempt(PlayAttemptRecord record);
         void Flush(int timeoutMs = 5000);
         List<PlayAttemptRecord> ReadAll(out PlayerHistoryReadReport report);
@@ -47,9 +49,11 @@ namespace Nullscent.Core.PlayerData
         private bool _disposed;
 
         public string FilePath => _filePath;
+        public int PendingCount => Math.Max(0, Volatile.Read(ref _pendingCount));
         public long WriteFailureCount => Interlocked.Read(ref _writeFailureCount);
         public string? LastWriteError => Volatile.Read(ref _lastWriteError);
         public event Action<string, Exception>? WriteFailed;
+        public event Action<PlayAttemptRecord>? AttemptPersisted;
 
         public JsonlPlayerHistoryStore(string filePath)
         {
@@ -250,6 +254,7 @@ namespace Nullscent.Core.PlayerData
                 try
                 {
                     AppendLineLocked(record);
+                    try { AttemptPersisted?.Invoke(record); } catch { }
                 }
                 catch (Exception ex)
                 {

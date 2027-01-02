@@ -1544,7 +1544,13 @@ namespace Nullscent.Gameplay
                 ColumnSummaries = HitTimingStats.ComputeColumnSummaries(_hitErrorSamples, _maniaBeatmap.KeyCount, finalRate)
             };
 
-            Core.PlayerData.PlayerHistoryService.RecordAttempt(record);
+            if (Core.PlayerData.PlayerHistoryService.RecordAttempt(record) && _hitErrorSamples.Count > 0)
+            {
+                var timingSnap = Core.Analytics.CompactTimingSnapshot.FromSamples(
+                    record.AttemptId, record.BeatmapIndexKey, _hitErrorSamples, _maniaBeatmap.KeyCount, finalRate);
+                Core.Analytics.TimingSnapshotService.Instance.Enqueue(timingSnap);
+            }
+            _game.InvalidateAnalyticsCache();
         }
 
         private void OnSettingChanged(string key, object? value)

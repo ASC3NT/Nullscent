@@ -77,7 +77,9 @@ jobs:
           $chId = "${{ steps.meta.outputs.channel_id }}"
           $skip = "false"
           $existingRaw = gh release view $tag --repo "${{ github.repository }}" --json isDraft,assets 2>$null
-          if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($existingRaw)) {
+          $viewExit = $LASTEXITCODE
+          $global:LASTEXITCODE = 0
+          if ($viewExit -eq 0 -and -not [string]::IsNullOrWhiteSpace($existingRaw)) {
             $rel = $existingRaw | ConvertFrom-Json
             $hasManifest = @($rel.assets | Where-Object { $_.name -eq "releases.$chId.json" }).Count -gt 0
             if (-not $rel.isDraft -and $hasManifest) {
